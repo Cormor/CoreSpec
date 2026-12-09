@@ -1,0 +1,449 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Threading.Channels;
+using CoreSpec.Native;
+
+namespace CoreSpec.Telemetry;
+
+public sealed record ProcessMeta(string ExePath, string Publisher, string Description, bool IsCritical);
+
+/// <summary>
+/// Bounded asynchronous metadata resolver keyed by (uint Pid, long CreateTime) to prevent PID-reuse mismatch.
+/// Also maintains a low-frequency SCM PID->services map for svchost.exe and on-demand single-process deep inspection.
+/// </summary>
+public sealed class ProcessMetadataCache : IDisposable
+{
+    private readonly record struct ProcKey(uint Pid, long CreateTime);
+    private readonly record struct PathMeta(string Publisher, string Description);
+
+    private readonly ConcurrentDictionary<ProcKey, ProcessMeta> _procCache = new();
+    private readonly ConcurrentDictionary<ProcKey, byte> _enqueued = new();
+    private readonly ConcurrentDictionary<string, PathMeta> _pathCache = new(StringComparer.OrdinalIgnoreCase);
+
+    private readonly Channel<ProcKey> _channel = Channel.CreateBounded<ProcKey>(new BoundedChannelOptions(128)
+    {
+        FullMode = BoundedChannelFullMode.DropOldest,
+        SingleReader = false,
+        SingleWriter = false
+    });
+
+    private readonly CancellationTokenSource _cts = new();
+    private readonly Task[] _workers;
+
+    private volatile Dictionary<uint, List<string>> _servicesByPid = new();
+    private long _lastServiceRefreshTick;
+    private bool _disposed;
+
+    public ProcessMetadataCache()
+    {
+        _workers = new Task[2];
+        for (int i = 0; i < _workers.Length; i++)
+        {
+            _workers[i] = Task.Run(() => WorkerLoopAsync(_cts.Token));
+        }
+    }
+
+    public ProcessMeta? GetOrSchedule(uint pid, long createTime)
+    {
+        if (pid == 0 || pid == 4 || _disposed) return null;
+        var key = new ProcKey(pid, createTime);
+        if (_procCache.TryGetValue(key, out var meta))
+            return meta;
+
+        if (_enqueued.TryAdd(key, 0))
+        {
+            _channel.Writer.TryWrite(key);
+        }
+        return null;
+    }
+
+    public void PruneExited(HashSet<(uint Pid, long CreateTime)> aliveKeys)
+    {
+        foreach (var k in _procCache.Keys)
+        {
+            if (!aliveKeys.Contains((k.Pid, k.CreateTime)))
+            {
+                _procCache.TryRemove(k, out _);
+                _enqueued.TryRemove(k, out _);
+            }
+        }
+        if (_enqueued.Count > aliveKeys.Count + 256)
+        {
+            foreach (var k in _enqueued.Keys)
+            {
+                if (!aliveKeys.Contains((k.Pid, k.CreateTime)))
+                    _enqueued.TryRemove(k, out _);
+            }
+        }
+    }
+
+    public void RefreshServiceMapIfDue()
+    {
+        long now = Environment.TickCount64;
+        if (now - Volatile.Read(ref _lastServiceRefreshTick) < 10_000 && _servicesByPid.Count > 0)
+            return;
+
+        Volatile.Write(ref _lastServiceRefreshTick, now);
+        try
+        {
+            _servicesByPid = ReadActiveServicesByPid();
+        }
+        catch
+        {
+        }
+    }
+
+    public IReadOnlyList<string> GetServicesForPid(uint pid)
+    {
+        var map = _servicesByPid;
+        return map.TryGetValue(pid, out var list) ? list : Array.Empty<string>();
+    }
+
+    public static unsafe Dictionary<uint, List<string>> ReadActiveServicesByPid()
+    {
+        var map = new Dictionary<uint, List<string>>();
+        IntPtr scm = Advapi32Api.OpenSCManagerW(null, null, NativeConstants.SC_MANAGER_ENUMERATE_SERVICE);
+        if (scm == IntPtr.Zero) return map;
+
+        try
+        {
+            uint bytesNeeded = 0;
+            uint returned = 0;
+            uint resumeHandle = 0;
+
+            Advapi32Api.EnumServicesStatusExW(
+                scm,
+                NativeConstants.SC_ENUM_PROCESS_INFO,
+                NativeConstants.SERVICE_WIN32,
+                NativeConstants.SERVICE_ACTIVE,
+                IntPtr.Zero,
+                0,
+                out bytesNeeded,
+                out returned,
+                ref resumeHandle,
+                null);
+
+            if (bytesNeeded == 0 || bytesNeeded > 16 * 1024 * 1024)
+                return map;
+
+            IntPtr buf = Marshal.AllocHGlobal((int)bytesNeeded);
+            try
+            {
+                resumeHandle = 0;
+                if (!Advapi32Api.EnumServicesStatusExW(
+                    scm,
+                    NativeConstants.SC_ENUM_PROCESS_INFO,
+                    NativeConstants.SERVICE_WIN32,
+                    NativeConstants.SERVICE_ACTIVE,
+                    buf,
+                    bytesNeeded,
+                    out _,
+                    out returned,
+                    ref resumeHandle,
+                    null))
+                {
+                    return map;
+                }
+
+                // x64 ENUM_SERVICE_STATUS_PROCESS stride = 56 bytes
+                var entries = (ENUM_SERVICE_STATUS_PROCESS*)buf;
+                for (uint i = 0; i < returned; i++)
+                {
+                    uint pid = entries[i].ServiceStatusProcess.dwProcessId;
+                    if (pid == 0) continue;
+                    string? svcName = Marshal.PtrToStringUni(entries[i].lpServiceName);
+                    if (string.IsNullOrEmpty(svcName)) continue;
+
+                    if (!map.TryGetValue(pid, out var list))
+                    {
+                        list = new List<string>(2);
+                        map[pid] = list;
+                    }
+                    list.Add(svcName);
+                }
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(buf);
+            }
+        }
+        finally
+        {
+            Advapi32Api.CloseServiceHandle(scm);
+        }
+
+        return map;
+    }
+
+    public unsafe ProcessDetailInfo InspectProcessDetail(
+        uint pid,
+        long createTime,
+        string name,
+        string riskLevel,
+        bool isSuspended,
+        IReadOnlyList<NetworkConnectionEntry> connections)
+    {
+        string exePath = "";
+        string cmdLine = "";
+        bool cmdDenied = false;
+        string publisher = "";
+        string description = "";
+        ulong affMask = 0;
+        ulong sysMask = 0;
+        string priorityName = "未知";
+        bool isCritical = false;
+        bool isEcoMode = false;
+
+        var cached = GetOrSchedule(pid, createTime);
+        if (cached != null)
+        {
+            exePath = cached.ExePath;
+            publisher = cached.Publisher;
+            description = cached.Description;
+            isCritical = cached.IsCritical;
+        }
+
+        if (pid > 4)
+        {
+            IntPtr hProc = Kernel32Api.OpenProcess(NativeConstants.PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+            if (hProc != IntPtr.Zero)
+            {
+                try
+                {
+                    // Guard against PID reuse
+                    if (Kernel32Api.GetProcessTimes(hProc, out var ct, out _, out _, out _) &&
+                        (createTime == 0 || ct.ToInt64() == createTime))
+                    {
+                        if (string.IsNullOrEmpty(exePath))
+                        {
+                            exePath = QueryExePath(hProc);
+                            if (!string.IsNullOrEmpty(exePath))
+                            {
+                                var pm = ReadPathMeta(exePath);
+                                publisher = pm.Publisher;
+                                description = pm.Description;
+                            }
+                        }
+
+                        if (Kernel32Api.IsProcessCritical(hProc, out bool crit))
+                            isCritical = crit;
+
+                        if (Kernel32Api.GetProcessAffinityMask(hProc, out nuint pmMask, out nuint smMask))
+                        {
+                            affMask = pmMask;
+                            sysMask = smMask;
+                        }
+
+                        uint pri = Kernel32Api.GetPriorityClass(hProc);
+                        priorityName = PriorityToLabel(pri);
+                        isEcoMode = pri == NativeConstants.IDLE_PRIORITY_CLASS;
+
+                        // On-demand command line via NtQueryInformationProcess(ProcessCommandLineInformation = 60)
+                        (cmdLine, cmdDenied) = QueryCommandLine(hProc);
+                    }
+                    else
+                    {
+                        cmdDenied = true;
+                        cmdLine = "进程已退出或 PID 已复用";
+                    }
+                }
+                finally
+                {
+                    Kernel32Api.CloseHandle(hProc);
+                }
+            }
+            else
+            {
+                cmdDenied = true;
+                cmdLine = "权限不足（受保护或高权限进程，提权后可读）";
+            }
+        }
+        else
+        {
+            cmdDenied = true;
+            cmdLine = "系统内核伪进程（无命令行）";
+        }
+
+        return new ProcessDetailInfo(
+            Pid: pid,
+            CreateTime: createTime,
+            Name: name,
+            ExePath: exePath,
+            CommandLine: cmdLine,
+            CommandLineAccessDenied: cmdDenied,
+            Publisher: publisher,
+            Description: description,
+            AffinityMask: affMask,
+            SystemAffinityMask: sysMask,
+            PriorityName: priorityName,
+            IsCritical: isCritical,
+            IsSuspended: isSuspended,
+            IsEcoMode: isEcoMode,
+            RiskLevel: isCritical ? "L3" : riskLevel,
+            Services: GetServicesForPid(pid),
+            Connections: connections);
+    }
+
+    private async Task WorkerLoopAsync(CancellationToken ct)
+    {
+        try
+        {
+            await foreach (var key in _channel.Reader.ReadAllAsync(ct))
+            {
+                try
+                {
+                    var meta = ResolveProcessMeta(key);
+                    if (meta != null)
+                    {
+                        _procCache[key] = meta;
+                    }
+                }
+                catch
+                {
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private ProcessMeta? ResolveProcessMeta(ProcKey key)
+    {
+        IntPtr hProc = Kernel32Api.OpenProcess(NativeConstants.PROCESS_QUERY_LIMITED_INFORMATION, false, key.Pid);
+        if (hProc == IntPtr.Zero)
+        {
+            return new ProcessMeta("", "", "", false);
+        }
+
+        try
+        {
+            if (!Kernel32Api.GetProcessTimes(hProc, out var ct, out _, out _, out _))
+                return null;
+            if (key.CreateTime != 0 && ct.ToInt64() != key.CreateTime)
+                return null; // PID reused before metadata worker ran
+
+            bool isCrit = false;
+            Kernel32Api.IsProcessCritical(hProc, out isCrit);
+
+            string exePath = QueryExePath(hProc);
+            if (string.IsNullOrEmpty(exePath))
+                return new ProcessMeta("", "", "", isCrit);
+
+            var pm = ReadPathMeta(exePath);
+            return new ProcessMeta(exePath, pm.Publisher, pm.Description, isCrit);
+        }
+        finally
+        {
+            Kernel32Api.CloseHandle(hProc);
+        }
+    }
+
+    private PathMeta ReadPathMeta(string exePath)
+    {
+        if (_pathCache.TryGetValue(exePath, out var existing))
+            return existing;
+
+        string pub = "";
+        string desc = "";
+        try
+        {
+            if (File.Exists(exePath))
+            {
+                var fvi = FileVersionInfo.GetVersionInfo(exePath);
+                pub = (fvi.CompanyName ?? "").Trim();
+                desc = (fvi.FileDescription ?? "").Trim();
+            }
+        }
+        catch
+        {
+        }
+
+        var created = new PathMeta(pub, desc);
+        if (_pathCache.Count < 4096)
+        {
+            _pathCache[exePath] = created;
+        }
+        return created;
+    }
+
+    private static unsafe string QueryExePath(IntPtr hProc)
+    {
+        char* buf = stackalloc char[1024];
+        uint len = 1024;
+        if (Kernel32Api.QueryFullProcessImageNameW(hProc, 0, buf, ref len) && len > 0)
+        {
+            return new string(buf, 0, (int)len);
+        }
+        return "";
+    }
+
+    private static unsafe (string CommandLine, bool AccessDenied) QueryCommandLine(IntPtr hProc)
+    {
+        uint bufSize = 4096;
+        IntPtr buf = Marshal.AllocHGlobal((int)bufSize);
+        try
+        {
+            int status = NtApi.NtQueryInformationProcess(
+                hProc,
+                NativeConstants.ProcessCommandLineInformation,
+                buf,
+                bufSize,
+                out uint needed);
+
+            if ((status == NativeConstants.STATUS_INFO_LENGTH_MISMATCH ||
+                 status == NativeConstants.STATUS_BUFFER_OVERFLOW ||
+                 status == NativeConstants.STATUS_BUFFER_TOO_SMALL) &&
+                needed > bufSize && needed <= 1024 * 1024)
+            {
+                buf = Marshal.ReAllocHGlobal(buf, (IntPtr)needed);
+                bufSize = needed;
+                status = NtApi.NtQueryInformationProcess(
+                    hProc,
+                    NativeConstants.ProcessCommandLineInformation,
+                    buf,
+                    bufSize,
+                    out _);
+            }
+
+            if (status != NativeConstants.STATUS_SUCCESS)
+            {
+                return ("权限不足（需管理员权限或非受保护进程）", true);
+            }
+
+            var us = *(UNICODE_STRING*)buf;
+            if (us.Buffer == IntPtr.Zero || us.Length == 0)
+                return ("", false);
+
+            int chars = Math.Min(us.Length / 2, 16384);
+            string s = Marshal.PtrToStringUni(us.Buffer, chars) ?? "";
+            return (s, false);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buf);
+        }
+    }
+
+    public static string PriorityToLabel(uint priorityClass) => priorityClass switch
+    {
+        NativeConstants.IDLE_PRIORITY_CLASS => "低 / 效率",
+        NativeConstants.BELOW_NORMAL_PRIORITY_CLASS => "低于标准",
+        NativeConstants.NORMAL_PRIORITY_CLASS => "标准",
+        NativeConstants.ABOVE_NORMAL_PRIORITY_CLASS => "高于标准",
+        NativeConstants.HIGH_PRIORITY_CLASS => "高",
+        NativeConstants.REALTIME_PRIORITY_CLASS => "实时",
+        _ => "标准"
+    };
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _channel.Writer.TryComplete();
+        _cts.Cancel();
+        try { Task.WaitAll(_workers, 500); } catch { }
+        _cts.Dispose();
+    }
+}

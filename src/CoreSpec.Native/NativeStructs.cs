@@ -1,0 +1,305 @@
+using System.Runtime.InteropServices;
+
+namespace CoreSpec.Native;
+
+[StructLayout(LayoutKind.Sequential, Size = 48)]
+public struct SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION
+{
+    public long IdleTime;
+    public long KernelTime;
+    public long UserTime;
+    public long DpcTime;
+    public long InterruptTime;
+    public uint InterruptCount;
+    public uint Reserved;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct PERFORMANCE_INFORMATION
+{
+    public uint cb;
+    public nuint CommitTotal;
+    public nuint CommitLimit;
+    public nuint CommitPeak;
+    public nuint PhysicalTotal;
+    public nuint PhysicalAvailable;
+    public nuint SystemCache;
+    public nuint KernelTotal;
+    public nuint KernelPaged;
+    public nuint KernelNonpaged;
+    public nuint PageSize;
+    public uint HandleCount;
+    public uint ProcessCount;
+    public uint ThreadCount;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct PROCESS_MEMORY_COUNTERS_EX
+{
+    public uint cb;
+    public uint PageFaultCount;
+    public nuint PeakWorkingSetSize;
+    public nuint WorkingSetSize;
+    public nuint QuotaPeakPagedPoolUsage;
+    public nuint QuotaPagedPoolUsage;
+    public nuint QuotaPeakNonPagedPoolUsage;
+    public nuint QuotaNonPagedPoolUsage;
+    public nuint PagefileUsage;
+    public nuint PeakPagefileUsage;
+    public nuint PrivateUsage;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct MEMORYSTATUSEX
+{
+    public uint dwLength;
+    public uint dwMemoryLoad;
+    public ulong ullTotalPhys;
+    public ulong ullAvailPhys;
+    public ulong ullTotalPageFile;
+    public ulong ullAvailPageFile;
+    public ulong ullTotalVirtual;
+    public ulong ullAvailVirtual;
+    public ulong ullAvailExtendedVirtual;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct PROCESSOR_POWER_INFORMATION
+{
+    public uint Number;
+    public uint MaxMhz;
+    public uint CurrentMhz;
+    public uint MhzLimit;
+    public uint MaxIdleState;
+    public uint CurrentIdleState;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct PROCESS_POWER_THROTTLING_STATE
+{
+    public uint Version;
+    public uint ControlMask;
+    public uint StateMask;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct UNICODE_STRING
+{
+    public ushort Length;
+    public ushort MaximumLength;
+    public IntPtr Buffer;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct FILETIME
+{
+    public uint dwLowDateTime;
+    public uint dwHighDateTime;
+
+    public long ToInt64() => ((long)dwHighDateTime << 32) | dwLowDateTime;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct PDH_FMT_COUNTERVALUE_DOUBLE
+{
+    public uint CStatus;
+    public uint Padding;
+    public double DoubleValue;
+}
+
+// x64 stride = 24 bytes (szName @ 0, CStatus @ 8, Padding @ 12, DoubleValue @ 16)
+[StructLayout(LayoutKind.Explicit, Size = 24)]
+public struct PDH_FMT_COUNTERVALUE_ITEM_DOUBLE
+{
+    [FieldOffset(0)]
+    public IntPtr szName;
+    [FieldOffset(8)]
+    public uint CStatus;
+    [FieldOffset(16)]
+    public double DoubleValue;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct MIB_TCPROW_OWNER_PID
+{
+    public uint State;
+    public uint LocalAddr;
+    public uint LocalPort;
+    public uint RemoteAddr;
+    public uint RemotePort;
+    public uint OwningPid;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct MIB_TCP6ROW_OWNER_PID
+{
+    public fixed byte LocalAddr[16];
+    public uint LocalScopeId;
+    public uint LocalPort;
+    public fixed byte RemoteAddr[16];
+    public uint RemoteScopeId;
+    public uint RemotePort;
+    public uint State;
+    public uint OwningPid;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct MIB_UDPROW_OWNER_PID
+{
+    public uint LocalAddr;
+    public uint LocalPort;
+    public uint OwningPid;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct MIB_UDP6ROW_OWNER_PID
+{
+    public fixed byte LocalAddr[16];
+    public uint LocalScopeId;
+    public uint LocalPort;
+    public uint OwningPid;
+}
+
+// Official Windows SDK MIB_IF_ROW2 layout (x64, total size = 1352 bytes = 0x548)
+[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+public unsafe struct MIB_IF_ROW2
+{
+    public ulong InterfaceLuid;
+    public uint InterfaceIndex;
+    public Guid InterfaceGuid;
+    public fixed char Alias[257];
+    public fixed char Description[257];
+    public uint PhysicalAddressLength;
+    public fixed byte PhysicalAddress[32];
+    public fixed byte PermanentPhysicalAddress[32];
+    public uint Mtu;
+    public uint Type;
+    public uint TunnelType;
+    public uint MediaType;
+    public uint PhysicalMediumType;
+    public uint AccessType;
+    public uint DirectionType;
+    public byte InterfaceAndOperStatusFlags;
+    public uint OperStatus;
+    public uint AdminStatus;
+    public uint MediaConnectState;
+    public Guid NetworkGuid;
+    public uint ConnectionType;
+    public ulong TransmitLinkSpeed;
+    public ulong ReceiveLinkSpeed;
+    public ulong InOctets;
+    public ulong InUcastPkts;
+    public ulong InNUcastPkts;
+    public ulong InDiscards;
+    public ulong InErrors;
+    public ulong InUnknownProtos;
+    public ulong InUcastOctets;
+    public ulong InMulticastOctets;
+    public ulong InBroadcastOctets;
+    public ulong OutOctets;
+    public ulong OutUcastPkts;
+    public ulong OutNUcastPkts;
+    public ulong OutDiscards;
+    public ulong OutErrors;
+    public ulong OutUcastOctets;
+    public ulong OutMulticastOctets;
+    public ulong OutBroadcastOctets;
+    public ulong OutQLen;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct SERVICE_STATUS_PROCESS
+{
+    public uint dwServiceType;
+    public uint dwCurrentState;
+    public uint dwControlsAccepted;
+    public uint dwWin32ExitCode;
+    public uint dwServiceSpecificExitCode;
+    public uint dwCheckPoint;
+    public uint dwWaitHint;
+    public uint dwProcessId;
+    public uint dwServiceFlags;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct SERVICE_STATUS
+{
+    public uint dwServiceType;
+    public uint dwCurrentState;
+    public uint dwControlsAccepted;
+    public uint dwWin32ExitCode;
+    public uint dwServiceSpecificExitCode;
+    public uint dwCheckPoint;
+    public uint dwWaitHint;
+}
+
+// x64 stride = 56 bytes
+[StructLayout(LayoutKind.Sequential)]
+public struct ENUM_SERVICE_STATUS_PROCESS
+{
+    public IntPtr lpServiceName;
+    public IntPtr lpDisplayName;
+    public SERVICE_STATUS_PROCESS ServiceStatusProcess;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct POINT
+{
+    public int X;
+    public int Y;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct RECT
+{
+    public int Left;
+    public int Top;
+    public int Right;
+    public int Bottom;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct MSLLHOOKSTRUCT
+{
+    public POINT pt;
+    public uint mouseData;
+    public uint flags;
+    public uint time;
+    public nuint dwExtraInfo;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct JOBOBJECT_BASIC_LIMIT_INFORMATION
+{
+    public long PerProcessUserTimeLimit;
+    public long PerJobUserTimeLimit;
+    public uint LimitFlags;
+    public nuint MinimumWorkingSetSize;
+    public nuint MaximumWorkingSetSize;
+    public uint ActiveProcessLimit;
+    public nuint Affinity;
+    public uint PriorityClass;
+    public uint SchedulingClass;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct IO_COUNTERS
+{
+    public ulong ReadOperationCount;
+    public ulong WriteOperationCount;
+    public ulong OtherOperationCount;
+    public ulong ReadTransferCount;
+    public ulong WriteTransferCount;
+    public ulong OtherTransferCount;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+{
+    public JOBOBJECT_BASIC_LIMIT_INFORMATION BasicLimitInformation;
+    public IO_COUNTERS IoInfo;
+    public nuint ProcessMemoryLimit;
+    public nuint JobMemoryLimit;
+    public nuint PeakProcessMemoryUsed;
+    public nuint PeakJobMemoryUsed;
+}

@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "version": "0.1.6",
+  "revision": "bb8872c6e6266a211be87ae0b0d038739a2f4e7d",
+  "definitionSHA256": "362650f513c05f093ef086a0e8564c2fca5971dd909cb7a24606d4892250c7cd",
+  "files": {
+    "NOTICE.txt": "2449c0865c19bc849066e0f89220b2f8ddb37882e751ae0cd84152c25c46f302",
+    "components.css": "5cae308802efa5a668ce6e9f41362b0993eccdeb902b2345c99abf8216c23baa",
+    "components.js": "076c1a62deb5f9199f50e6b611114cb4552a95fcd23db57244f4a6c9f8d50969",
+    "motion.js": "615266fe9377714ff05937c9ec51ffa9eed9ffd39c8361896fb413e99c548f5f",
+    "tokens.css": "eec8bd15d6c790c043bd2fe299b6fe9393f5fca0ee0f7a775029418e2428e3bb"
+  }
+}

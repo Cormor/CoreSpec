@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="bgHex" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#17282C"/>
+      <stop offset="55%" stop-color="#0E171A"/>
+      <stop offset="100%" stop-color="#091012"/>
+    </linearGradient>
+    <linearGradient id="rimCyan" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#9DF4E8"/>
+      <stop offset="50%" stop-color="#5FD4C6"/>
+      <stop offset="100%" stop-color="#297B77"/>
+    </linearGradient>
+    <linearGradient id="coreP" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#9BF5EA"/>
+      <stop offset="100%" stop-color="#35A99D"/>
+    </linearGradient>
+    <linearGradient id="coreGold" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#F7DA84"/>
+      <stop offset="100%" stop-color="#C89328"/>
+    </linearGradient>
+  </defs>
+  <!-- Outer precision hex prism -->
+  <polygon points="128,12 228,70 228,186 128,244 28,186 28,70" fill="url(#bgHex)" stroke="url(#rimCyan)" stroke-width="11" stroke-linejoin="round"/>
+  <!-- Inner optical bevel ring -->
+  <polygon points="128,32 210,80 210,176 128,224 46,176 46,80" fill="none" stroke="#64D6C9" stroke-opacity="0.34" stroke-width="3" stroke-linejoin="round"/>
+  <!-- Crosshair ticks -->
+  <g stroke="#8CE6D7" stroke-width="4" stroke-linecap="round" opacity="0.85">
+    <line x1="128" y1="36" x2="128" y2="54"/>
+    <line x1="128" y1="202" x2="128" y2="220"/>
+    <line x1="48" y1="128" x2="66" y2="128"/>
+    <line x1="190" y1="128" x2="208" y2="128"/>
+  </g>
+  <!-- 2x2 Isometric optical core lattice -->
+  <!-- Top-left P-core prism (tall) -->
+  <rect x="76" y="72" width="44" height="50" rx="8" fill="url(#coreP)"/>
+  <rect x="81" y="77" width="34" height="10" rx="4" fill="#DDFBF7" fill-opacity="0.65"/>
+  <!-- Top-right thermal accent prism -->
+  <rect x="136" y="84" width="44" height="38" rx="8" fill="url(#coreGold)"/>
+  <rect x="141" y="89" width="34" height="9" rx="4" fill="#FFF2C6" fill-opacity="0.65"/>
+  <!-- Bottom-left medium load prism -->
+  <rect x="76" y="136" width="44" height="44" rx="8" fill="#4BA3C7"/>
+  <rect x="81" y="141" width="34" height="9" rx="4" fill="#CBEFFF" fill-opacity="0.5"/>
+  <!-- Bottom-right telemetry prism -->
+  <rect x="136" y="136" width="44" height="44" rx="8" fill="url(#coreP)" fill-opacity="0.88"/>
+  <rect x="141" y="141" width="34" height="9" rx="4" fill="#DDFBF7" fill-opacity="0.55"/>
+  <!-- Center optical reticle dot -->
+  <circle cx="128" cy="128" r="7" fill="#0E171A" stroke="#9DF4E8" stroke-width="3.5"/>
+</svg>

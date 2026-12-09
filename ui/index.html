@@ -1,0 +1,532 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-palette="telemetry" data-theme="dark" data-a11y="standard">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>核鉴 · CoreSpec 系统资源与进程控制台</title>
+  <link rel="stylesheet" href="vendor/lixing-components/tokens.css">
+  <link rel="stylesheet" href="vendor/lixing-components/components.css">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header Bar -->
+    <header class="topbar">
+      <div class="brand-group">
+        <img class="brand-logo" src="assets/corespec-logo.svg" alt="核鉴 CoreSpec Logo">
+        <div>
+          <div class="brand-title">核鉴 · CoreSpec</div>
+          <div class="brand-sub mono" id="cpuBrandLabel">正在连接本地内核遥测引擎...</div>
+        </div>
+      </div>
+
+      <div class="topbar-mid">
+        <div class="status-pill live mono" id="streamStatusPill">● 实时 1Hz</div>
+        <div class="self-guard-pill mono" id="selfGuardPill" title="自身宿主进程 + 归属 WebView2 子进程合并自耗">
+          自耗 CPU <strong id="selfCpuVal">--</strong> · 宿主 <strong id="selfHostMemVal">--</strong> · WV2 <strong id="selfWvMemVal">--</strong>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button class="tool-btn" id="btnFreeze" aria-pressed="false" title="冻结 / 恢复实时采样 (Space)">冻结 Space</button>
+        <div class="seg-group" role="group" aria-label="配色主题">
+          <button class="seg-btn" id="themeCyan" data-theme-preset="cyan" aria-pressed="true">冷青</button>
+          <button class="seg-btn" id="themeGold" data-theme-preset="gold" aria-pressed="false">黑金</button>
+          <button class="seg-btn" id="themeLight" data-theme-preset="light" aria-pressed="false">铂白</button>
+        </div>
+        <button class="tool-btn" id="btnA11y" aria-pressed="false" title="色觉友好模式（叠加形状与高对比配色）">色觉友好</button>
+        <button class="tool-btn" id="btnReducedMotion" aria-pressed="false" title="减少动态效果">减动</button>
+        <button class="tool-btn" id="btnCmdPalette" title="快捷命令面板 (Ctrl+K)">Ctrl+K</button>
+      </div>
+    </header>
+
+    <!-- Suspended-Ledger Crash Recovery Banner -->
+    <div class="recovery-banner" id="recoveryBanner" role="status">
+      <div id="recoveryBannerText">检测到仍有被核鉴挂起的进程处于冻结态。</div>
+      <div style="display:flex;gap:8px;">
+        <button class="tool-btn primary" id="btnResumeAllLedger">一键全部恢复</button>
+        <button class="tool-btn" id="btnDismissBanner">忽略提示</button>
+      </div>
+    </div>
+
+    <!-- Left Navigation Rail -->
+    <nav class="nav-rail" aria-label="主功能导航">
+      <button class="nav-item" data-view="overview" aria-current="page">
+        <span>总览与进程</span>
+        <span class="nav-badge mono" id="badgeProcCount">--</span>
+      </button>
+      <button class="nav-item" data-view="hardware">
+        <span>硬件与性能</span>
+        <span class="nav-badge mono" id="badgeCoreCount">--</span>
+      </button>
+      <button class="nav-item" data-view="network">
+        <span>网络与端口</span>
+        <span class="nav-badge mono" id="badgeNetConn">--</span>
+      </button>
+      <button class="nav-item" data-view="startup">
+        <span>启动与服务</span>
+        <span class="nav-badge mono" id="badgeStartup">--</span>
+      </button>
+      <button class="nav-item" data-view="settings">
+        <span>档案与设置</span>
+        <span class="nav-badge mono" id="badgeSpikes">0</span>
+      </button>
+      <button class="nav-item" data-view="about">
+        <span>口径与架构</span>
+      </button>
+
+      <div class="rail-footer">
+        <div class="health-line health-healthy" id="railHealthTitle">◆ 运行平稳</div>
+        <div id="railHealthDesc">等待遥测数据...</div>
+        <div class="mono" style="margin-top:6px;font-size:11px;" id="railSampleStats">采样 -- ms (P95 --)</div>
+      </div>
+    </nav>
+
+    <!-- Main Content Workspace -->
+    <main class="main-area">
+      <!-- VIEW 1: OVERVIEW & PROCESS COMMAND DECK -->
+      <section class="view-section active" id="view-overview">
+        <div class="overview-top-grid">
+          <!-- 3D Optical Core Matrix -->
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <div class="card-title">
+                  <span>3D 光学多核热力晶格</span>
+                  <span class="tag info mono" id="cpuEquivTag">-- 核</span>
+                </div>
+                <div class="kpi-inline" style="margin-top:4px;">
+                  <span class="kpi-big mono" id="kpiCpuTime">--%</span>
+                  <span class="kpi-meta mono" id="kpiCpuSub">效用 --% · 用户 --% · 内核 --% · DPC --%</span>
+                </div>
+              </div>
+              <div style="display:flex;gap:5px;align-items:center;">
+                <div class="seg-group" id="coreClusterSeg">
+                  <button class="seg-btn" data-cluster="all" aria-pressed="true">全部</button>
+                  <button class="seg-btn" data-cluster="P" aria-pressed="false">P核</button>
+                  <button class="seg-btn" data-cluster="E" aria-pressed="false">E核</button>
+                </div>
+                <button class="tool-btn" id="btnReset3D" title="双击画布也可复位视角">复位</button>
+              </div>
+            </div>
+            <div class="viz-canvas-wrap" id="core3dWrap">
+              <canvas id="canvasCore3D"></canvas>
+              <div class="hover-tooltip mono" id="core3dTooltip"></div>
+            </div>
+            <div class="card-sub" id="core3dHint">左键拖拽 360° 旋转 · 滚轮缩放 · 点击晶柱按核心活跃集群筛选进程（核温无 Ring0 驱动诚实标 N/A）</div>
+          </div>
+
+          <!-- Memory Dual Chamber -->
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <div class="card-title">
+                  <span>物理 RAM vs 虚拟提交双舱</span>
+                  <span class="tag warn mono" id="memInversionTag" style="display:none;">0 倒挂</span>
+                </div>
+                <div class="kpi-inline" style="margin-top:4px;">
+                  <span class="kpi-big mono" id="kpiMemPhys">--%</span>
+                  <span class="kpi-meta mono" id="kpiMemSub">提交 -- / -- GB</span>
+                </div>
+              </div>
+              <button class="tool-btn" id="btnFilterInversion" title="筛选 Commit/WS >= 3x 且 >= 500MB 倒挂进程">查倒挂</button>
+            </div>
+            <div class="viz-canvas-wrap">
+              <canvas id="canvasMemChamber"></canvas>
+            </div>
+            <div class="card-sub">严格区分物理工作集与提交电荷，自动捕捉高虚拟占用大户</div>
+          </div>
+
+          <!-- Disk & Network Stacked Oscilloscopes -->
+          <div class="viz-stack">
+            <div class="card" style="flex:1;">
+              <div class="card-head">
+                <div class="card-title">磁盘对数双极示波器</div>
+                <span class="card-sub mono" id="kpiDiskMini">-- MB/s</span>
+              </div>
+              <div class="viz-canvas-wrap compact">
+                <canvas id="canvasDiskScope"></canvas>
+              </div>
+            </div>
+            <div class="card" style="flex:1;">
+              <div class="card-head">
+                <div class="card-title">网络物理 / 环回频谱</div>
+                <span class="card-sub mono" id="kpiNetMini">-- Mbps</span>
+              </div>
+              <div class="viz-canvas-wrap compact">
+                <canvas id="canvasNetSpec"></canvas>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 60s Native Ring Buffer Timeline Scrubber -->
+        <div class="card timeline-card">
+          <div class="card-head" style="min-height:20px;">
+            <div class="card-title" style="font-size:12px;">60 秒原生历史回放轨（点击 / 拖动定格历史帧，Esc 返回实时）</div>
+            <button class="tool-btn" id="btnBackLive" style="display:none;height:24px;">返回实时 LIVE</button>
+          </div>
+          <div class="timeline-canvas-wrap">
+            <canvas id="canvasTimeline"></canvas>
+          </div>
+        </div>
+
+        <!-- Process Command Deck (Keyed DOM Patch + Hover Order Lock) -->
+        <div class="card" style="flex:1;">
+          <div class="deck-toolbar">
+            <div class="deck-search-wrap">
+              <input class="search-input mono" id="procSearch" type="search" placeholder="搜索进程名 / PID / 服务名 / :端口 (快捷键 /)">
+            </div>
+            <div class="filter-pills" id="categoryPills">
+              <button class="pill-chip" data-cat="all" aria-pressed="true">全部</button>
+              <button class="pill-chip" data-cat="app" aria-pressed="false">应用</button>
+              <button class="pill-chip" data-cat="browser" aria-pressed="false">浏览器</button>
+              <button class="pill-chip" data-cat="dev" aria-pressed="false">开发</button>
+              <button class="pill-chip" data-cat="gpu" aria-pressed="false">图形/AI</button>
+              <button class="pill-chip" data-cat="service" aria-pressed="false">服务</button>
+              <button class="pill-chip" data-cat="inversion" aria-pressed="false">内存倒挂</button>
+              <button class="pill-chip" data-cat="suspended" aria-pressed="false">已挂起</button>
+            </div>
+          </div>
+
+          <div class="order-lock-bar" id="orderLockBar">
+            <span>🔒 悬停锁序已生效（OrderState: HOVER_LOCKED）：行位固定不乱跳，数值持续实时更新</span>
+            <span class="mono" id="orderLockHint">移出列表 400ms 后自动恢复排序</span>
+          </div>
+
+          <div class="table-scroll" id="procTableScroll">
+            <table class="proc-table">
+              <thead>
+                <tr>
+                  <th data-sort="name">进程 / 承载服务 / 风险分级</th>
+                  <th data-sort="pid" class="num-col">PID</th>
+                  <th data-sort="cpu" class="num-col sorted">CPU (等效核) ▼</th>
+                  <th style="width:68px;">15s 趋势</th>
+                  <th data-sort="mem" class="num-col">物理常驻</th>
+                  <th data-sort="commit" class="num-col">虚拟提交 (比值)</th>
+                  <th data-sort="disk" class="num-col">总 IO 读写</th>
+                  <th data-sort="net" class="num-col">连接 / 端口</th>
+                </tr>
+              </thead>
+              <tbody id="procTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 2: HARDWARE & PERFORMANCE + ON-DEMAND GPU -->
+      <section class="view-section" id="view-hardware">
+        <div class="two-col-grid">
+          <div class="card">
+            <div class="card-head">
+              <div class="card-title">CPU 异构拓扑与每核时间片拆解</div>
+              <span class="card-sub mono" id="hwCpuSummary">--</span>
+            </div>
+            <div class="table-scroll" style="max-height:310px;">
+              <table class="proc-table">
+                <thead>
+                  <tr>
+                    <th>核心</th>
+                    <th>集群</th>
+                    <th class="num-col">总负载</th>
+                    <th class="num-col">用户态</th>
+                    <th class="num-col">纯内核</th>
+                    <th class="num-col">DPC</th>
+                    <th class="num-col">ISR</th>
+                    <th class="num-col">等效频率</th>
+                    <th class="num-col">核温</th>
+                  </tr>
+                </thead>
+                <tbody id="hwCoreTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div class="card-title">按需只读 GPU 监视（离开本页自动卸载）</div>
+              <span class="tag info" id="hwGpuSourceTag">按需采集</span>
+            </div>
+            <div id="hwGpuContainer" style="display:flex;flex-direction:column;gap:10px;"></div>
+            <div class="card-sub">仅在本页可见时以只读方式调用 System32 nvml.dll / PDH，零显存分配、不干扰后台渲染。</div>
+          </div>
+        </div>
+
+        <div class="two-col-grid">
+          <div class="card">
+            <div class="card-head">
+              <div class="card-title">内存六分区与提交账本</div>
+              <span class="card-sub mono" id="hwMemSplitNote">--</span>
+            </div>
+            <div class="kv-grid" id="hwMemLedgerGrid"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div class="card-title">固定盘符吞吐、延迟与队列深度</div>
+              <span class="card-sub mono" id="hwDiskCount">--</span>
+            </div>
+            <div class="table-scroll" style="max-height:260px;">
+              <table class="proc-table">
+                <thead>
+                  <tr>
+                    <th>盘符</th>
+                    <th class="num-col">读 MB/s</th>
+                    <th class="num-col">写 MB/s</th>
+                    <th class="num-col">IOPS</th>
+                    <th class="num-col">延迟 ms</th>
+                    <th class="num-col">队列</th>
+                    <th class="num-col">剩余 / 总容量</th>
+                  </tr>
+                </thead>
+                <tbody id="hwDiskTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 3: NETWORK & PORTS -->
+      <section class="view-section" id="view-network">
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title">网络适配器（物理网卡 vs 本地环回分离）</div>
+            <span class="card-sub mono" id="netAdapterSummary">--</span>
+          </div>
+          <div class="three-col-grid" id="netAdaptersGrid"></div>
+        </div>
+
+        <div class="card" style="flex:1;">
+          <div class="deck-toolbar">
+            <div class="deck-search-wrap">
+              <input class="search-input mono" id="netConnSearch" type="search" placeholder="筛选进程名 / :端口 / IP 地址...">
+            </div>
+            <div class="filter-pills" id="netDomainPills">
+              <button class="pill-chip" data-domain="ALL" aria-pressed="true">全部域</button>
+              <button class="pill-chip" data-domain="WAN" aria-pressed="false">公网 WAN</button>
+              <button class="pill-chip" data-domain="LAN" aria-pressed="false">局域网 LAN</button>
+              <button class="pill-chip" data-domain="LOOPBACK" aria-pressed="false">环回 LOOPBACK</button>
+              <button class="pill-chip" data-domain="LISTEN" aria-pressed="false">监听 LISTEN</button>
+            </div>
+          </div>
+          <div class="table-scroll" style="max-height:460px;">
+            <table class="proc-table">
+              <thead>
+                <tr>
+                  <th>进程</th>
+                  <th class="num-col">PID</th>
+                  <th>协议</th>
+                  <th>状态</th>
+                  <th>域</th>
+                  <th>本地地址 : 端口</th>
+                  <th>远端地址 : 端口</th>
+                </tr>
+              </thead>
+              <tbody id="netConnTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 4: STARTUP ITEMS & WINDOWS SERVICES -->
+      <section class="view-section" id="view-startup">
+        <div class="two-col-grid" style="flex:1;">
+          <div class="card">
+            <div class="card-head">
+              <div class="card-title">全景登录启动项（12 字节原生 StartupApproved 无损开关）</div>
+              <button class="tool-btn" id="btnRefreshStartup">刷新</button>
+            </div>
+            <div class="table-scroll" style="max-height:580px;">
+              <table class="proc-table">
+                <thead>
+                  <tr>
+                    <th>名称 / 命令</th>
+                    <th>作用域</th>
+                    <th>状态</th>
+                    <th class="num-col">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="startupTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div class="card-title">Windows 系统服务（含宿主 PID 与关键服务锁）</div>
+              <div style="display:flex;gap:6px;">
+                <input class="search-input mono" id="serviceSearch" style="width:180px;height:28px;" placeholder="搜索服务名...">
+                <button class="tool-btn" id="btnRefreshServices">刷新</button>
+              </div>
+            </div>
+            <div class="table-scroll" style="max-height:580px;">
+              <table class="proc-table">
+                <thead>
+                  <tr>
+                    <th>服务名 / 显示名</th>
+                    <th class="num-col">PID</th>
+                    <th>状态</th>
+                    <th class="num-col">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="serviceTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 5: ARCHIVE & SETTINGS -->
+      <section class="view-section" id="view-settings">
+        <div class="two-col-grid">
+          <div class="card">
+            <div class="card-head">
+              <div class="card-title">运行与低功耗治理设置</div>
+            </div>
+
+            <div class="setting-row">
+              <div>
+                <div class="setting-title">开机登录时静默启动（托盘常驻）</div>
+                <div class="setting-desc" id="autoStartStatusDesc">初始默认关闭；开启后写入 HKCU Run (--minimized)，不弹窗不抢焦点</div>
+              </div>
+              <button class="tool-btn" id="btnToggleAutoStart" aria-pressed="false">已关闭</button>
+            </div>
+
+            <div class="setting-row">
+              <div>
+                <div class="setting-title">L0 系统托盘微图标样式</div>
+                <div class="setting-desc">实时高 DPI 自绘，毫秒切换零句柄泄漏</div>
+              </div>
+              <div class="seg-group" id="trayStyleSeg">
+                <button class="seg-btn" data-tray="bars" aria-pressed="true">四维柱</button>
+                <button class="seg-btn" data-tray="rings" aria-pressed="false">双环</button>
+                <button class="seg-btn" data-tray="matrix" aria-pressed="false">晶阵</button>
+                <button class="seg-btn" data-tray="digits" aria-pressed="false">读数</button>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div>
+                <div class="setting-title">关窗后 WebView2 自动释放阈值</div>
+                <div class="setting-desc">退回托盘后按阈值销毁浏览器子进程，恢复 0 WebView2 极低常驻内存</div>
+              </div>
+              <select class="search-input mono" id="selIdleDispose" style="width:150px;">
+                <option value="0">立即释放</option>
+                <option value="10">空闲 10 秒</option>
+                <option value="20" selected>空闲 20 秒 (默认)</option>
+                <option value="-1">保持挂起不释放</option>
+              </select>
+            </div>
+
+            <div class="setting-row">
+              <div>
+                <div class="setting-title">WebView2 硬件 GPU 加速（默认关闭以保护后台渲染任务）</div>
+                <div class="setting-desc">默认强制 --disable-gpu --disable-gpu-compositing，0 显存占用；修改后重开主控台生效</div>
+              </div>
+              <button class="tool-btn" id="btnToggleGpuAccel" aria-pressed="false">默认关闭</button>
+            </div>
+
+            <div class="setting-row">
+              <div>
+                <div class="setting-title">安全清理 WebView2 缓存目录</div>
+                <div class="setting-desc">先等待 BrowserProcessExited 彻底释放文件锁后再清理 %LOCALAPPDATA%\Lixing\CoreSpec\WebView2</div>
+              </div>
+              <button class="tool-btn danger" id="btnClearCache">卸载并清理缓存</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div class="card-title">异常尖峰自动归档记录（最近 20 条）</div>
+              <span class="card-sub mono" id="spikeCountLabel">0 条</span>
+            </div>
+            <div class="table-scroll" style="max-height:420px;">
+              <table class="proc-table">
+                <thead>
+                  <tr>
+                    <th>时间</th>
+                    <th>类型</th>
+                    <th>触发摘要</th>
+                    <th class="num-col">关联进程</th>
+                  </tr>
+                </thead>
+                <tbody id="spikeTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 6: ABOUT & METRICS TRANSPARENCY -->
+      <section class="view-section" id="view-about">
+        <div class="two-col-grid">
+          <div class="card">
+            <div class="card-head"><div class="card-title">核鉴 · CoreSpec 指标口径与诚实边界声明</div></div>
+            <div style="display:flex;flex-direction:column;gap:8px;color:var(--text-muted);font-size:12.5px;line-height:1.6;">
+              <div><strong style="color:var(--text);">1. CPU 双口径透明：</strong>通过 <span class="mono">NtQuerySystemInformation(8)</span> 计算精确真实时间片（<span class="mono">User + KernelPure + DPC + ISR ≤ 100%</span>）与等效核数，同时通过英文不变量 <span class="mono">PdhAddEnglishCounterW</span> 采集 Windows 睿频效用率 <span class="mono">% Processor Utility</span>。</div>
+              <div><strong style="color:var(--text);">2. 内存物理 vs 提交严格分离：</strong>以 <span class="mono">SYSTEM_PROCESS_INFORMATION</span> 精确 x64 偏移采集每进程私有工作集（物理常驻）与虚拟提交字节数，自动标红 <span class="mono">Commit / PrivateWS ≥ 3×</span> 且 <span class="mono">≥ 500 MB</span> 的虚拟内存倒挂大户。</div>
+              <div><strong style="color:var(--text);">3. 诚实传感器边界：</strong>本应用拒绝安装未签名 Ring0 内核驱动，因此 CPU 核温与磁盘 SMART 温度诚实标 <span class="mono">N/A</span>；NVIDIA GPU 数据仅在切换至「硬件与性能」页时从 <span class="mono">System32\nvml.dll</span> 只读按需读取；普通权限下绝不拿 <span class="mono">OtherTransferCount</span> 冒充单进程网速。</div>
+              <div><strong style="color:var(--text);">4. 零端口与零干扰架构：</strong>主控台全部资产通过 <span class="mono">https://corespec.localhost/</span> 虚拟源从程序集内嵌资源加载，零本地监听端口；WebView2 默认禁用 GPU 合成，L0 托盘与 L1 无焦点悬浮窗 100% 纯原生 GDI+ 绘制。</div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><div class="card-title">四级铁壁安全护栏（L0 / L1 / L2 / L3）</div></div>
+            <div style="display:flex;flex-direction:column;gap:8px;color:var(--text-muted);font-size:12.5px;line-height:1.6;">
+              <div><span class="tag ok">L0 普通应用</span> 支持常规挂起试探、效率模式、核亲和性、优先级与直接结束 / 结束进程树。</div>
+              <div><span class="tag info">L1 可重启壳层</span> 仅限 <span class="mono">explorer.exe</span>，主推「安全重启外壳」并校验新 PID 出现；强杀需长按 1.2 秒确认。</div>
+              <div><span class="tag warn">L2 系统服务与运行库</span> 如 <span class="mono">svchost / vmmemWSL / audiodg</span>，主推可逆挂起试探，结束需长按 1.2 秒防误杀。</div>
+              <div><span class="tag danger">L3 永久铁壁锁</span> 包含 <span class="mono">System / csrss / lsass / wininit / dwm.exe</span>、所有内核 <span class="mono">IsProcessCritical=true</span> 进程以及核鉴自身与 WebView2 子进程；后端单句柄强绑定 <span class="mono">(PID, CreateTime)</span> 防 TOCTOU 复核，永久禁止挂起或结束。</div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Right 5-Tab Process Deep Inspector Drawer -->
+  <div class="drawer-backdrop" id="drawerBackdrop"></div>
+  <aside class="inspector-drawer" id="inspectorDrawer" aria-label="进程深度检查器">
+    <div class="drawer-head">
+      <div style="min-width:0;">
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span class="risk-dot risk-L0" id="drawerRiskDot"></span>
+          <strong style="font-size:15px;" id="drawerProcName">--</strong>
+          <span class="tag mono" id="drawerRiskTag">L0</span>
+        </div>
+        <div class="mono" style="font-size:11.5px;color:var(--text-muted);margin-top:3px;" id="drawerProcSub">PID --</div>
+      </div>
+      <button class="tool-btn" id="btnCloseDrawer" aria-label="关闭检查器">关闭 Esc</button>
+    </div>
+
+    <div class="drawer-tabs" role="tablist">
+      <button class="drawer-tab" role="tab" data-dtab="overview" aria-selected="true">概览与处置</button>
+      <button class="drawer-tab" role="tab" data-dtab="affinity" aria-selected="false">核亲和性</button>
+      <button class="drawer-tab" role="tab" data-dtab="net" aria-selected="false">网络/服务</button>
+      <button class="drawer-tab" role="tab" data-dtab="files" aria-selected="false">文件/路径</button>
+      <button class="drawer-tab" role="tab" data-dtab="diag" aria-selected="false">诊断与权限</button>
+    </div>
+
+    <div class="drawer-body" id="drawerBody"></div>
+  </aside>
+
+  <!-- Ctrl+K Command Palette -->
+  <div class="cmd-modal" id="cmdModal" role="dialog" aria-modal="true" aria-label="快捷命令面板">
+    <div class="cmd-dialog">
+      <div style="padding:10px 12px;border-bottom:1px solid var(--border);">
+        <input class="search-input" id="cmdInput" placeholder="输入命令或视图名（如：冻结、冷青、黑金、网络、启动项、倒挂）...">
+      </div>
+      <div class="cmd-list" id="cmdList"></div>
+    </div>
+  </div>
+
+  <!-- Toast Stack -->
+  <div class="toast-stack" id="toastStack" aria-live="polite"></div>
+
+  <script src="vendor/lixing-components/motion.js"></script>
+  <script src="vendor/lixing-components/components.js"></script>
+  <script src="bridge.js"></script>
+  <script src="viz-renderers.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

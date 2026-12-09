@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "version": "0.1.6",
+  "revision": "bb8872c6e6266a211be87ae0b0d038739a2f4e7d",
+  "definitionSHA256": "362650f513c05f093ef086a0e8564c2fca5971dd909cb7a24606d4892250c7cd",
+  "files": {
+    "definitions.json": "362650f513c05f093ef086a0e8564c2fca5971dd909cb7a24606d4892250c7cd",
+    "tokens.json": "c677d98618e71c31473998780194610e91829e1d39b81843fb49ad80b945e9e3"
+  }
+}
