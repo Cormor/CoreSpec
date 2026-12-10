@@ -154,4 +154,78 @@ public class TelemetryEngineTests
         Assert.Equal(1, replay.ReplayOffsetSec);
         Assert.True(replay.Processes.Count > 0);
     }
+
+    [Fact]
+    public async Task Tier0_RunLoop_RemainsLockedAt1000ms_EvenWhenSampleIntervalIs100ms()
+    {
+        using var engine = new SystemTelemetryEngine();
+        engine.SetSampleIntervalMs(100);
+        Assert.Equal(100, engine.SampleIntervalMs);
+
+        int count = 0;
+        engine.FrameCaptured += _ => Interlocked.Increment(ref count);
+
+        engine.Start();
+        await Task.Delay(2200);
+        int observed = Volatile.Read(ref count);
+
+        Assert.InRange(observed, 1, 3);
+    }
+
+    [Fact]
+    public async Task Tier1_HighFrequency100ms_FrameSeqMonotonic_And_Layer2UsesIndependentProcScanDt()
+    {
+        using var engine = new SystemTelemetryEngine();
+        engine.SetSampleIntervalMs(100);
+        engine.SetTier1Active(true);
+
+        var fastSeqs = new List<long>();
+        var fullSeqs = new List<long>();
+        var scanDts = new List<double>();
+        var sync = new object();
+
+        engine.FastFrameCaptured += fast =>
+        {
+            lock (sync) fastSeqs.Add(fast.FrameSeq);
+        };
+        engine.FrameCaptured += frame =>
+        {
+            lock (sync)
+            {
+                fullSeqs.Add(frame.FrameSeq);
+                scanDts.Add(engine.LastProcessScanDtSec);
+            }
+        };
+
+        engine.Start();
+        await Task.Delay(1500);
+        engine.SetTier1Active(false);
+
+        long[] fastArr;
+        long[] fullArr;
+        double[] dtArr;
+        lock (sync)
+        {
+            fastArr = fastSeqs.ToArray();
+            fullArr = fullSeqs.ToArray();
+            dtArr = scanDts.ToArray();
+        }
+
+        Assert.True(fastArr.Length >= 6, $"Expected >=6 fast frames at 100ms, got {fastArr.Length}");
+        for (int i = 1; i < fastArr.Length; i++)
+            Assert.True(fastArr[i] > fastArr[i - 1], $"Fast FrameSeq not strictly monotonic at {i}: {fastArr[i - 1]} -> {fastArr[i]}");
+
+        Assert.True(fullArr.Length >= 3, $"Expected >=3 full Layer 2 frames, got {fullArr.Length}");
+        for (int i = 1; i < fullArr.Length; i++)
+            Assert.True(fullArr[i] > fullArr[i - 1], $"Full FrameSeq not strictly monotonic at {i}: {fullArr[i - 1]} -> {fullArr[i]}");
+
+        // Layer 2 T_proc >= 200ms: scans after the initial warmup scan must reflect >= 160ms independent step, NOT Layer 1's 50ms tick
+        for (int i = 1; i < dtArr.Length; i++)
+            Assert.True(dtArr[i] >= 0.16, $"Layer 2 procDtSec[{i}] = {dtArr[i]:F3}s must use independent _prevProcScanTicks (>=0.16s)");
+
+        await Task.Delay(150);
+        var finalFull = engine.SampleOnce(forceProcessScan: true);
+        Assert.True(finalFull.FrameSeq > fastArr[^1] && finalFull.FrameSeq > fullArr[^1]);
+        Assert.All(finalFull.AllProcesses, p => Assert.InRange(p.CpuPct, 0.0, 100.0));
+    }
 }

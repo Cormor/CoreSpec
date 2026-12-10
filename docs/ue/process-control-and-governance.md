@@ -3,7 +3,7 @@
 > 归口索引：[docs/ue/README.md](README.md) ｜ 源码：`src/CoreSpec.Control/`
 
 ## 1. 铁壁安全护栏与防 TOCTOU 契约
-- **单句柄身份强绑定（遵循 `delivery.md:118`）**：所有写操作（挂起、恢复、结束、结束进程树、设置亲和性、效率模式、优先级）均须由调用方传入 `(uint pid, long createTime)`。后端使用**单次合并权限 `OpenProcess`**（如 `PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE`）拿到句柄后，**必须在同一句柄上先调用 `GetProcessTimes` 校验 `CreationTime == expectedCreateTime`**；不匹配立即关闭句柄并返回 `PID_REUSED`，绝不先查后关再开。
+- **单句柄身份强绑定与 P0 64 位零容差字符串协议（遵循 `delivery.md:118`）**：所有写操作（挂起、恢复、结束、结束进程树、设置亲和性、效率模式、优先级）均须由调用方传入 `(uint pid, long createTime)`。由于 Windows 64 位 `FILETIME`（~`1.34×10^17`，57 bit）与 `>53` 核 `AffinityMask` 会被 JS IEEE-754 binary64（53 bit）强制舍入导致 `PID_REUSED` 误拦截，跨 JS 边界的全部 7 处 `CreateTime` / `AffinityMask` / `SystemAffinityMask`（`TelemetryModels` 6 字段 + `ControlModels` `SuspendedLedgerEntry.CreateTime` + `HandoffStateStore.ToUiHandoffContextDto` + `MainConsoleHost.focusProcess` + `ProcessController` 4 处 `ControlActionResult.Data`）均通过 `Int64StringJsonConverter` / `UInt64StringJsonConverter`（`[property: JsonConverter(...)]`）统一输出精确十进制字符串并兼容读取 String/Number；`GetLong`/`GetULong` 解析字符串并 `Trim()`。后端使用**单次合并权限 `OpenProcess`**（如 `PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE`）拿到句柄后，**必须在同一句柄上先调用 `GetProcessTimes` 校验 `CreationTime == expectedCreateTime`**；不匹配立即关闭句柄、在日志记录 `expectedCt / actualCt / diff` 并返回 `PID_REUSED`，绝不先查后关再开。
 - **L3 永久不可杀 / 不可挂起护栏（后端硬锁，前端不可绕过）**：
   1. 静态硬锁名单：`PID 0`、`PID 4 (System)`、`Registry`、`Memory Compression`、`Secure System`、`smss.exe`、`csrss.exe`、`wininit.exe`、`winlogon.exe`、`services.exe`、`lsass.exe`、`lsaiso.exe`、`fontdrvhost.exe`，以及 **`dwm.exe`**（强杀/重启 `dwm.exe` 会引发 `DXGI_ERROR_DEVICE_REMOVED` 直接崩掉后台 GPU 图形处理大户，故升级为 L3 保护锁，严禁一键重启！）；
   2. **动态内核临界锁**：在同一句柄上调用 `kernel32.dll!IsProcessCritical(hProc, out bool isCritical)`，凡 `isCritical == true` 一律拦截返回 `BLOCKED_L3`；
@@ -14,7 +14,7 @@
 - **L1 可重启壳层（管理员下「先克隆再终止」脱权防泄漏）**：仅 `explorer.exe` 列为 L1。终止 `explorer.exe` 前，若当前为管理员权限，先复用已核验旧 `explorer.exe` 句柄调用 `OpenProcessToken` + `DuplicateTokenEx` 克隆其真实标准权限主令牌；终止后等待系统自动拉起窗口延长至 **`1500ms`**；若需手动补拉起且当前为管理员权限，按需启用 `SeImpersonatePrivilege` 后通过 `CreateProcessWithTokenW` 以克隆的标准令牌脱权启动 `%SystemRoot%\explorer.exe` 并核实新 PID；**严禁以管理员身份启动 `explorer.exe`**，脱权失败时诚实提示用户按 `Ctrl+Shift+Esc` 启动。
 
 ## 2. 进程控制动作、命令行受限原因与自然中文文案
-- **挂起 / 恢复**：调用 `ntdll.dll!NtSuspendProcess` / `NtResumeProcess`（原子挂起整进程）；每次成功挂起原子写入 `%USERPROFILE%\.lixing\corespec\suspended-ledger.json`（先写 `.tmp` 再 `File.Move(..., overwrite: true)`），恢复后移除该项。正常退出时若账本仍有存活挂起项，自动按 `(pid, createTime)` 恢复并记录日志；崩溃或提权移交（`QUIT_HANDOFF` / `QUIT_HANDOFF_AUTOSTART`）保留存活挂起项由新实例无缝接管。
+- **挂起 / 恢复与内存缓存对账**：调用 `ntdll.dll!NtSuspendProcess` / `NtResumeProcess`（原子挂起整进程）；每次成功挂起原子写入 `%USERPROFILE%\.lixing\corespec\suspended-ledger.json`（先写 `.tmp` 再 `File.Move(..., overwrite: true)`），恢复后移除该项；`SuspendedLedgerStore` 维护内存缓存 + `LastWriteTimeUtc`（空账本 O(1) 零扫描，Layer 2 全量批采顺带调用 `ReconcileAlive(IReadOnlyList<ProcessEntry>)` 完成 O(K) 存活对账，杜绝重复 2MB 进程快照分配与外部退出残留幽灵徽章）。正常退出时若账本仍有存活挂起项，自动按 `(pid, createTime)` 恢复并记录日志；崩溃或提权移交（`QUIT_HANDOFF` / `QUIT_HANDOFF_AUTOSTART`）保留存活挂起项由新实例无缝接管。
 - **结束进程 / 结束进程树**：单进程调用 `TerminateProcess`；进程树先按 `child.CreateTime >= parent.CreateTime` 递归过滤（彻底杜绝因父 PID 复用误杀孤儿无辜进程！），按叶→根顺序逐个校验 L3 与 `(pid, createTime)`，返回逐节点成败明细。
 - **CPU 亲和性**：`SetProcessAffinityMask`（拒绝 0 掩码，与系统可用掩码取交集），执行后回读 `GetProcessAffinityMask` 返回真实生效掩码。
 - **效率模式**：与 Win11 任务管理器对齐，联合设置 `SetProcessInformation(ProcessPowerThrottling = 4, ControlMask=1, StateMask=1/0)` 与 `SetPriorityClass(IDLE / NORMAL)`；回读 `GetProcessInformation` 遇已知平台 `ERROR_INVALID_PARAMETER (0x57)` 时按已受理并结合优先级回读汇报，不误报失败。

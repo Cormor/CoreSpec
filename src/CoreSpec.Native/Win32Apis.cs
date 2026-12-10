@@ -364,6 +364,12 @@ public static class User32Api
     public static extern uint GetDpiForSystem();
 
     [DllImport("user32.dll", ExactSpelling = true)]
+    public static extern int GetSystemMetrics(int nIndex);
+
+    [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
+    public static extern int GetSystemMetricsForDpi(int nIndex, uint dpi);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
     public static extern IntPtr GetForegroundWindow();
 
     [DllImport("user32.dll", ExactSpelling = true)]

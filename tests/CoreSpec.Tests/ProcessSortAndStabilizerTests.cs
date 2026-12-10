@@ -66,14 +66,13 @@ public class ProcessSortAndStabilizerTests
             ExePath: exePath,
             ServicesSummary: services,
             CpuHist: cpuHist ?? new[] { cpu },
-            MemHist: new[] { commit },
             NetDownBytesSec: netDown,
             NetUpBytesSec: netUp,
             NetTotalBytesSec: netDown + netUp,
             NetLoopbackBytesSec: netLoop,
-            NetHist: new[] { netDown + netUp },
             RowState: "normal",
-            AffinityMask: affinityMask);
+            AffinityMask: affinityMask,
+            SparkPeak: (cpuHist != null && cpuHist.Length > 0) ? Math.Max(cpu, cpuHist.Max()) : cpu);
     }
 
     [Theory]
@@ -277,5 +276,21 @@ public class ProcessSortAndStabilizerTests
         Assert.Equal(50, tail.Threads);
         Assert.Equal(250, tail.Handles);
         Assert.Equal(10, tail.ActiveConnections);
+    }
+
+    [Fact]
+    public void ClusterFilter_All_CaseInsensitive_MatchesAllClusters_And_SparkSortsBySparkPeak()
+    {
+        var stabilizer = new ProcessProjectionStabilizer(() => 1000);
+        var p1 = MakeProc(1, "low-now-high-peak.exe", cpu: 2.0, cpuHist: Array.Empty<double>()) with { SparkPeak = 88.5 };
+        var p2 = MakeProc(2, "high-now-low-peak.exe", cpu: 20.0, cpuHist: Array.Empty<double>()) with { SparkPeak = 20.0 };
+
+        foreach (string clusterAll in new[] { "all", "ALL", "" })
+        {
+            var filter = new TelemetryViewFilterSnapshot("all", "", "spark", true, clusterAll, -1, 40, "overview", Array.Empty<string>(), false);
+            var (selected, _) = stabilizer.Project(new[] { p1, p2 }, filter);
+            Assert.Equal(2, selected.Count);
+            Assert.Equal(1u, selected[0].Pid);
+        }
     }
 }

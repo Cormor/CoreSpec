@@ -68,10 +68,13 @@ public sealed class ProcessProjectionStabilizer
             long now = _clockMs();
             PruneTerminatedLocked(now);
 
+            string normCluster = (filter.ClusterFilter ?? "").Trim();
+            if (normCluster.Equals("all", StringComparison.OrdinalIgnoreCase)) normCluster = "";
+
             var fp = new FilterFingerprint(
                 filter.Category ?? "all",
                 (filter.Search ?? "").Trim(),
-                filter.ClusterFilter ?? "",
+                normCluster,
                 filter.CoreFilterIndex,
                 NormalizeSortBy(filter.SortBy),
                 filter.SortDesc);
@@ -410,11 +413,13 @@ public sealed class ProcessProjectionStabilizer
 
     public static double GetSparkPeak(ProcessEntry p)
     {
-        if (p.CpuHist == null || p.CpuHist.Length == 0) return p.CpuPct;
-        double max = p.CpuPct;
-        for (int i = 0; i < p.CpuHist.Length; i++)
+        double max = Math.Max(p.CpuPct, p.SparkPeak);
+        if (p.CpuHist != null && p.CpuHist.Length > 0)
         {
-            if (p.CpuHist[i] > max) max = p.CpuHist[i];
+            for (int i = 0; i < p.CpuHist.Length; i++)
+            {
+                if (p.CpuHist[i] > max) max = p.CpuHist[i];
+            }
         }
         return max;
     }
@@ -447,7 +452,9 @@ public sealed class ProcessProjectionStabilizer
         uint searchPid = 0;
         bool hasSearchPid = !isPortSearch && !string.IsNullOrEmpty(search) && uint.TryParse(search, out searchPid);
 
-        bool hasCluster = !string.IsNullOrEmpty(filter.ClusterFilter);
+        string cluster = (filter.ClusterFilter ?? "").Trim();
+        bool hasCluster = !string.IsNullOrEmpty(cluster) &&
+            !cluster.Equals("all", StringComparison.OrdinalIgnoreCase);
         bool hasCore = !hasCluster && filter.CoreFilterIndex >= 0;
 
         var result = new List<ProcessEntry>(all.Count);
@@ -507,7 +514,7 @@ public sealed class ProcessProjectionStabilizer
                 bool activeNow;
                 if (hasCluster)
                 {
-                    activeNow = filter.ClusterFilter == "E"
+                    activeNow = cluster.Equals("E", StringComparison.OrdinalIgnoreCase)
                         ? (p.IsEcoMode || p.CpuPct >= 0.05)
                         : (!p.IsEcoMode && p.CpuPct >= 0.1);
                 }

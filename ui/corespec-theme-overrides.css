@@ -65,7 +65,20 @@
     --viz-disk-write: #FBBF24;
     --viz-net-down: #2DD4E8;
     --viz-net-up: #E879F9;
+    --viz-danger: #FF808C;
     --viz-net-loopback: #9E9689;
+    --heat-1-bg: #15252D;
+    --heat-1-bg-selected: #223030;
+    --heat-1-bar: #38D4E6;
+    --heat-1-ink: #7EE7F5;
+    --heat-2-bg: #2E220C;
+    --heat-2-bg-selected: #3B2D13;
+    --heat-2-bar: #FBBF24;
+    --heat-2-ink: #FFD566;
+    --heat-3-bg: #36141B;
+    --heat-3-bg-selected: #421D21;
+    --heat-3-bar: #FF808C;
+    --heat-3-ink: #FF9FA8;
   }
 
   /* 2. 冷青深色默认底板 (telemetry/dark) */
@@ -120,7 +133,20 @@
     --viz-disk-write: #FBBF24;
     --viz-net-down: #2DD4E8;
     --viz-net-up: #E879F9;
+    --viz-danger: #FF7D8C;
     --viz-net-loopback: #8CA6C2;
+    --heat-1-bg: #0F2433;
+    --heat-1-bg-selected: #15364A;
+    --heat-1-bar: #38E1F5;
+    --heat-1-ink: #7CEEFF;
+    --heat-2-bg: #2B200B;
+    --heat-2-bg-selected: #322B16;
+    --heat-2-bar: #FBBF24;
+    --heat-2-ink: #FFD25C;
+    --heat-3-bg: #34121B;
+    --heat-3-bg-selected: #3A1C28;
+    --heat-3-bar: #FF7D8C;
+    --heat-3-ink: #FF9AA6;
   }
 
   /* 3. 铂白浅色底板 (telemetry/light，含历史 gold/light 无损兜底) */
@@ -133,12 +159,12 @@
     --border-control: #566A7E;
     --text: #0F1E2B;
     --text-muted: #405669;
-    --accent: #005A6A;
-    --accent-edge: #005A6A;
+    --accent: #00647A;
+    --accent-edge: #00647A;
     --on-accent: #FFFFFF;
-    --accent-fill: #005A6A;
+    --accent-fill: #00738C;
     --on-accent-fill: #FFFFFF;
-    --choice-fill: #005A6A;
+    --choice-fill: #00738C;
     --on-choice-fill: #FFFFFF;
     --selection: #D4EFF5;
     --on-selection: #073842;
@@ -148,34 +174,47 @@
     --row-selected-hover: #CEEAF1;
     --control-hover: #DCE6EE;
     --control-pressed: #CBD9E4;
-    --primary-hover: #004956;
-    --primary-pressed: #003944;
+    --primary-hover: #005D73;
+    --primary-pressed: #004A5C;
     --disabled-fill: #E8EEF3;
     --disabled-text: #4D5E70;
     --disabled-edge: #B9C7D3;
     --focus: #004B59;
     --focus-on-selection: #004B59;
     --data-track: #D2DFE9;
-    --progress-fill: #005A6A;
-    --meter-fill: #005E70;
-    --success: #0A5F39;
+    --progress-fill: #00647A;
+    --meter-fill: #00839E;
+    --success: #046A46;
     --on-success: #FFFFFF;
-    --info: #104F91;
+    --info: #0E58A8;
     --on-info: #FFFFFF;
-    --warning: #824400;
+    --warning: #994800;
     --on-warning: #FFFFFF;
-    --danger: #AD1832;
+    --danger: #BD1737;
     --on-danger: #FFFFFF;
-    --viz-cpu-p: #005E70;
-    --viz-cpu-e: #1D4ED8;
-    --viz-cpu-kernel: #9A4300;
-    --viz-mem-phys: #1554A1;
-    --viz-mem-commit: #6D28D9;
-    --viz-disk-read: #0A5F39;
-    --viz-disk-write: #8A4500;
-    --viz-net-down: #005E70;
-    --viz-net-up: #7E22CE;
+    --viz-cpu-p: #00839E;
+    --viz-cpu-e: #2563EB;
+    --viz-cpu-kernel: #C75B00;
+    --viz-mem-phys: #1D68D8;
+    --viz-mem-commit: #7C3AED;
+    --viz-disk-read: #05855A;
+    --viz-disk-write: #C45E00;
+    --viz-net-down: #00839E;
+    --viz-net-up: #B824B8;
+    --viz-danger: #DC2244;
     --viz-net-loopback: #475569;
+    --heat-1-bg: #DCF1F7;
+    --heat-1-bg-selected: #CDEBF4;
+    --heat-1-bar: #00839E;
+    --heat-1-ink: #00596E;
+    --heat-2-bg: #FEF0D6;
+    --heat-2-bg-selected: #F5E7CC;
+    --heat-2-bar: #C75B00;
+    --heat-2-ink: #8E4100;
+    --heat-3-bg: #FDE2E7;
+    --heat-3-bg-selected: #F3D9E2;
+    --heat-3-bar: #DC2244;
+    --heat-3-ink: #A6122E;
   }
 
   /* 4. 色觉友好·暗覆盖层 (仅改状态/强调/选中/图表色，中性底板与悬停/禁用继承冷青或黑金) */
@@ -216,7 +255,20 @@
     --viz-disk-write: #F0C419;
     --viz-net-down: #56B4E9;
     --viz-net-up: #FF7AC2;
+    --viz-danger: #FF68B8;
     --viz-net-loopback: #A6B5C9;
+    --heat-1-bg: #10253A;
+    --heat-1-bg-selected: #163554;
+    --heat-1-bar: #56B4E9;
+    --heat-1-ink: #75CCFA;
+    --heat-2-bg: #2D2508;
+    --heat-2-bg-selected: #2E2F1A;
+    --heat-2-bar: #F5CA2E;
+    --heat-2-ink: #FFE066;
+    --heat-3-bg: #381228;
+    --heat-3-bg-selected: #351C3A;
+    --heat-3-bar: #FF68B8;
+    --heat-3-ink: #FF6DB8;
   }
 
   /* 5. 黑金 + 色觉友好 行选微调 */
@@ -277,7 +329,20 @@
     --viz-disk-write: #824400;
     --viz-net-down: #005587;
     --viz-net-up: #A31257;
+    --viz-danger: #9E105E;
     --viz-net-loopback: #4A5A6E;
+    --heat-1-bg: #D9EEFA;
+    --heat-1-bg-selected: #C9E6F7;
+    --heat-1-bar: #0072B2;
+    --heat-1-ink: #004F7D;
+    --heat-2-bg: #FDF0D2;
+    --heat-2-bg-selected: #F2E7CB;
+    --heat-2-bar: #B56200;
+    --heat-2-ink: #7A4200;
+    --heat-3-bg: #FBE0EE;
+    --heat-3-bg-selected: #EED8EA;
+    --heat-3-bar: #9E105E;
+    --heat-3-ink: #6E0B42;
   }
 }
 

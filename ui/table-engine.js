@@ -508,16 +508,19 @@
       this._persistTimer = 0;
       this._resizeObserver = null;
       this._userCustomizedWidths = false;
+      this._lastRenderedWidths = new Map();
 
       this.columnsById = new Map();
       this.columnsDef.forEach((def, idx) => {
+        const minW = Math.max(44, def.minWidth || 44);
+        const maxW = Math.min(800, Math.max(minW, def.maxWidth || 800));
         this.columnsById.set(def.id, {
           ...def,
           locked: idx === 0 || Boolean(def.locked),
           visible: idx === 0 ? true : def.defaultVisible !== false,
-          widthPx: clamp(def.defaultWidth || 96, def.minWidth || 48, def.maxWidth || 600),
-          minWidth: Math.max(48, def.minWidth || 48),
-          maxWidth: Math.min(600, def.maxWidth || 600),
+          widthPx: clamp(def.defaultWidth || 96, minW, maxW),
+          minWidth: minW,
+          maxWidth: maxW,
           order: idx
         });
       });
@@ -556,6 +559,7 @@
       return {
         sortBy: this.sortBy,
         sortDesc: this.sortDesc,
+        widthsCustomized: Boolean(this._userCustomizedWidths),
         columns: this.orderedIds.map((id, idx) => {
           const c = this.columnsById.get(id);
           return {
@@ -608,11 +612,15 @@
             col.order = id === primaryId ? -1 : 10000 + this.columnsDef.findIndex(d => d.id === id);
           }
         }
-        this._userCustomizedWidths = customWidth;
+        this._userCustomizedWidths = typeof pref.widthsCustomized === 'boolean'
+          ? pref.widthsCustomized
+          : customWidth;
 
         const sorted = Array.from(this.columnsById.values()).sort((a, b) => a.order - b.order);
         this.orderedIds = sorted.map(c => c.id);
         this._normalizePrimaryFirst();
+      } else if (typeof pref.widthsCustomized === 'boolean') {
+        this._userCustomizedWidths = pref.widthsCustomized;
       }
 
       this.renderHeader();
@@ -684,6 +692,9 @@
     setColumnWidth(colId, widthPx, opts = {}) {
       const col = this.columnsById.get(colId);
       if (!col) return;
+      if (!opts.skipFreeze) {
+        this._freezeRenderedWidths();
+      }
       col.widthPx = clamp(Math.round(widthPx), col.minWidth, col.maxWidth);
       this._userCustomizedWidths = true;
       this.applyColWidths();
@@ -786,21 +797,41 @@
       this.schedulePersist();
     }
 
+    _freezeRenderedWidths() {
+      const containerW = this.scrollEl ? this.scrollEl.clientWidth : 0;
+      if (containerW <= 0) return;
+      const vis = this.getVisibleColumns();
+      for (const col of vis) {
+        let w = this._lastRenderedWidths.get(col.id);
+        if (!Number.isFinite(w) || w <= 0) {
+          const th = this.headRowEl?.querySelector(`th[data-col-id="${col.id}"]`);
+          w = th ? Math.round(th.getBoundingClientRect().width) : col.widthPx;
+        }
+        col.widthPx = clamp(Math.round(w), col.minWidth, col.maxWidth);
+      }
+      this._userCustomizedWidths = true;
+    }
+
     autoFitColumn(colId, opts = {}) {
       const col = this.columnsById.get(colId);
       if (!col || !this.tableEl) return;
+
+      if (!opts.skipFreeze) {
+        this._freezeRenderedWidths();
+      }
 
       const visCols = this.getVisibleColumns();
       const colIdx = visCols.findIndex(c => c.id === colId);
       if (colIdx === -1) return;
 
-      const th = this.headRowEl?.children[colIdx];
+      const th = this.headRowEl?.querySelector(`th[data-col-id="${colId}"]`) || this.headRowEl?.children[colIdx];
       let maxContentW = 0;
 
       if (th) {
         const labelEl = th.querySelector('.th-label');
         if (labelEl) {
-          maxContentW = Math.max(maxContentW, this._measureTextPx(labelEl.textContent || col.label, '700 11.5px "Segoe UI", sans-serif') + 26);
+          const isLast = th.classList.contains('is-last-data-col');
+          maxContentW = Math.max(maxContentW, this._measureTextPx(labelEl.textContent || col.label, '700 11.5px "Segoe UI", sans-serif') + (isLast ? 30 : 26));
         }
       }
 
@@ -810,13 +841,9 @@
         const limit = Math.min(rows.length, 60);
         for (let i = 0; i < limit; i++) {
           const td = rows[i].cells[colIdx];
-          if (!td || td.colSpan > 1) continue;
+          if (!td || td.classList.contains('col-filler') || td.colSpan > 1) continue;
           if (colId === 'spark') {
             maxContentW = Math.max(maxContentW, 76);
-            continue;
-          }
-          if (colId === 'actions') {
-            maxContentW = Math.max(maxContentW, 92);
             continue;
           }
           const cloneLen = this._measureCellContentPx(td);
@@ -833,8 +860,9 @@
     }
 
     autoFitAllColumns() {
+      this._freezeRenderedWidths();
       const vis = this.getVisibleColumns();
-      vis.forEach(c => this.autoFitColumn(c.id, { skipPersist: true }));
+      vis.forEach(c => this.autoFitColumn(c.id, { skipPersist: true, skipFreeze: true }));
       this.schedulePersist();
     }
 
@@ -853,15 +881,52 @@
         const nameMain = procCell.querySelector('.proc-name-main')?.textContent || '';
         const svc = procCell.querySelector('.proc-svc-inline')?.textContent || '';
         const tag = procCell.querySelector('.tag');
-        const tagW = tag && tag.style.display !== 'none' ? (this._measureTextPx(tag.textContent, '700 10.5px "Segoe UI", sans-serif') + 18) : 0;
-        const textW = this._measureTextPx(nameMain + ' ' + svc, '600 12.5px "Segoe UI", sans-serif');
+        const tagW = tag && tag.style.display !== 'none' ? (this._measureTextPx(tag.textContent, '700 10.5px "Segoe UI", sans-serif') + 16) : 0;
+        const textW = this._measureTextPx(nameMain + (svc ? ' ' + svc : ''), '600 12.5px "Segoe UI", sans-serif');
         return 22 + 18 + textW + tagW;
+      }
+
+      const meterCell = td.querySelector('.lx-meter-cell');
+      if (meterCell) {
+        const readout = meterCell.querySelector('.lx-meter-readout');
+        const txt = (readout ? readout.textContent : meterCell.textContent) || '';
+        const hasIconOrHeat = Boolean(meterCell.querySelector('.meter-icon-micro, .heat-glyph')) || td.hasAttribute('data-heat');
+        const font = '600 12px "Cascadia Code", Consolas, monospace';
+        return this._measureTextPx(txt, font) + (hasIconOrHeat ? 16 : 0) + 24;
+      }
+
+      const btns = td.querySelectorAll('button, .tool-btn');
+      if (btns.length > 0) {
+        let sumW = 20;
+        btns.forEach((btn, idx) => {
+          const bw = btn.getBoundingClientRect().width;
+          sumW += bw > 0 ? Math.ceil(bw) : (this._measureTextPx(btn.textContent || '', '600 11.5px "Segoe UI", sans-serif') + 18);
+          if (idx > 0) sumW += 4;
+        });
+        return sumW;
+      }
+
+      const stackedChildren = Array.from(td.children).filter(el => {
+        const disp = getComputedStyle(el).display;
+        return disp === 'block' || disp === 'flex';
+      });
+      if (stackedChildren.length >= 2) {
+        let maxLineW = 0;
+        for (const child of stackedChildren) {
+          const isMonoChild = child.classList.contains('mono') || Boolean(child.querySelector('.mono'));
+          const font = isMonoChild ? '600 11.5px "Cascadia Code", Consolas, monospace' : '600 12.5px "Segoe UI", sans-serif';
+          const tag = child.querySelector?.('.tag');
+          const tagExtra = tag ? 16 : 0;
+          maxLineW = Math.max(maxLineW, this._measureTextPx(child.textContent || '', font) + tagExtra);
+        }
+        return maxLineW + 24;
       }
 
       const txt = td.textContent || '';
       const isMono = td.classList.contains('num-col') || td.classList.contains('mono') || td.querySelector('.mono');
       const font = isMono ? '600 12px "Cascadia Code", Consolas, monospace' : '400 12.5px "Segoe UI", sans-serif';
-      return this._measureTextPx(txt, font) + 24;
+      const tag = td.querySelector('.tag');
+      return this._measureTextPx(txt, font) + (tag ? 16 : 0) + 24;
     }
 
     applyColWidths() {
@@ -871,8 +936,7 @@
       const containerW = this.scrollEl ? this.scrollEl.clientWidth : 0;
       const cols = this.colGroupEl.children;
 
-      // On narrow viewports (e.g. 960x640) without user-customized column widths,
-      // compress proportionally toward each column's minWidth so all columns stay visible.
+      let widths;
       if (containerW > 0 && containerW < baseTotalW && !this._userCustomizedWidths) {
         const minTotalW = vis.reduce((s, c) => s + c.minWidth, 0);
         if (containerW >= minTotalW) {
@@ -880,35 +944,41 @@
           const shrinkAvail = baseTotalW - minTotalW;
           const ratio = shrinkAvail > 0 ? Math.min(1, shrinkNeeded / shrinkAvail) : 0;
           let assigned = 0;
-          const widths = vis.map(c => {
+          widths = vis.map(c => {
             const w = Math.floor(c.widthPx - (c.widthPx - c.minWidth) * ratio);
             assigned += w;
             return w;
           });
-          const rem = containerW - assigned;
-          if (widths.length > 0 && rem > 0) widths[0] += rem;
-          const finalTotal = widths.reduce((a, b) => a + b, 0);
-          this.tableEl.style.setProperty('--table-total-w', `${finalTotal}px`);
-          for (let i = 0; i < vis.length; i++) {
-            if (cols[i]) cols[i].style.width = `${widths[i]}px`;
+          let rem = containerW - assigned;
+          for (let i = 0; i < widths.length && rem > 0; i++) {
+            widths[i] += 1;
+            rem -= 1;
           }
-          return;
+        } else {
+          widths = vis.map(c => Math.round(c.minWidth));
         }
-        this.tableEl.style.setProperty('--table-total-w', `${minTotalW}px`);
-        for (let i = 0; i < vis.length; i++) {
-          if (cols[i]) cols[i].style.width = `${vis[i].minWidth}px`;
-        }
-        return;
+      } else {
+        widths = vis.map(c => Math.round(c.widthPx));
       }
 
-      this.tableEl.style.setProperty('--table-total-w', `${baseTotalW}px`);
-      const extra = containerW > baseTotalW ? (containerW - baseTotalW) : 0;
+      const dataTotalW = widths.reduce((a, b) => a + b, 0);
+      const fillerW = containerW > dataTotalW ? (containerW - dataTotalW) : 0;
+      const tableTotalW = dataTotalW + fillerW;
+
+      this.tableEl.style.setProperty('--table-total-w', `${Math.round(tableTotalW)}px`);
 
       for (let i = 0; i < vis.length; i++) {
         const colEl = cols[i];
-        if (!colEl) continue;
-        const w = i === 0 ? (vis[i].widthPx + extra) : vis[i].widthPx;
-        colEl.style.width = `${Math.round(w)}px`;
+        const w = widths[i];
+        this._lastRenderedWidths.set(vis[i].id, w);
+        if (colEl) {
+          colEl.style.width = `${w}px`;
+        }
+      }
+
+      const fillerCol = cols[vis.length];
+      if (fillerCol && fillerCol.classList.contains('col-filler')) {
+        fillerCol.style.width = `${Math.round(fillerW)}px`;
       }
     }
 
@@ -934,16 +1004,19 @@
       if (!this.colGroupEl || !this.headRowEl) return;
       const vis = this.getVisibleColumns();
 
-      // Rebuild <colgroup>
-      this.colGroupEl.replaceChildren(...vis.map(c => {
+      const colNodes = vis.map(c => {
         const colEl = document.createElement('col');
         colEl.dataset.colId = c.id;
         colEl.style.width = `${c.widthPx}px`;
         return colEl;
-      }));
+      });
+      const fillerCol = document.createElement('col');
+      fillerCol.className = 'col-filler';
+      fillerCol.style.width = '0px';
+      colNodes.push(fillerCol);
+      this.colGroupEl.replaceChildren(...colNodes);
 
-      // Rebuild <thead> <tr>
-      this.headRowEl.replaceChildren(...vis.map((c, visIdx) => {
+      const thNodes = vis.map((c, visIdx) => {
         const th = document.createElement('th');
         th.dataset.colId = c.id;
         if (c.sortable !== false) th.dataset.sort = c.id;
@@ -952,6 +1025,7 @@
         if (c.sortable !== false) classes.push('sortable');
         if (c.align === 'right') classes.push('num-col');
         if (this.sortBy === c.id) classes.push('sorted');
+        if (visIdx === vis.length - 1) classes.push('is-last-data-col');
         th.className = classes.join(' ');
         th.setAttribute('aria-sort', this.sortBy === c.id ? (this.sortDesc ? 'descending' : 'ascending') : 'none');
 
@@ -962,14 +1036,19 @@
         th.appendChild(lbl);
 
         const resizer = document.createElement('span');
-        resizer.className = 'col-resizer';
+        resizer.className = 'col-resizer lx-col-resizer';
         resizer.dataset.resizerFor = c.id;
         this._bindResizer(resizer, th, c);
         th.appendChild(resizer);
 
         this._bindHeaderInteractions(th, c, visIdx);
         return th;
-      }));
+      });
+      const fillerTh = document.createElement('th');
+      fillerTh.className = 'col-filler';
+      fillerTh.setAttribute('aria-hidden', 'true');
+      thNodes.push(fillerTh);
+      this.headRowEl.replaceChildren(...thNodes);
 
       this.applyColWidths();
     }
@@ -980,9 +1059,11 @@
         e.stopPropagation();
         e.preventDefault();
 
+        this._freezeRenderedWidths();
         const startX = e.clientX;
         const startWidth = col.widthPx;
         resizer.classList.add('resizing');
+        resizer.dataset.resizing = 'true';
         try { resizer.setPointerCapture(e.pointerId); } catch (_) {}
 
         const onMove = (me) => {
@@ -994,6 +1075,7 @@
 
         const finish = () => {
           resizer.classList.remove('resizing');
+          delete resizer.dataset.resizing;
           resizer.removeEventListener('pointermove', onMove);
           resizer.removeEventListener('pointerup', finish);
           resizer.removeEventListener('pointercancel', finish);
@@ -1023,7 +1105,7 @@
     _bindHeaderInteractions(th, col, visIdx) {
       // Sort on click (guarded by 250ms suppressSortClick lock)
       th.addEventListener('click', (e) => {
-        if (e.target.closest('.col-resizer')) return;
+        if (e.target.closest('.lx-col-resizer, .col-resizer')) return;
         if (performance.now() < this._suppressSortUntil) return;
         this.sortByColumn(col.id, th);
       });
@@ -1039,7 +1121,7 @@
       if (col.locked || visIdx === 0) return;
 
       th.addEventListener('pointerdown', (e) => {
-        if (e.button !== 0 || e.target.closest('.col-resizer')) return;
+        if (e.button !== 0 || e.target.closest('.lx-col-resizer, .col-resizer')) return;
         const startX = e.clientX;
         const startY = e.clientY;
         let dragging = false;
@@ -1056,7 +1138,7 @@
 
             if (this.scrollEl) {
               indicator = document.createElement('div');
-              indicator.className = 'col-drop-indicator';
+              indicator.className = 'col-drop-indicator lx-col-drop-indicator';
               const theadH = this.headRowEl?.getBoundingClientRect().height || 30;
               indicator.style.top = `${this.scrollEl.scrollTop}px`;
               indicator.style.height = `${theadH}px`;
@@ -1066,7 +1148,7 @@
 
           if (!dragging || !this.headRowEl || !this.scrollEl) return;
 
-          const ths = Array.from(this.headRowEl.children);
+          const ths = Array.from(this.headRowEl.querySelectorAll('th[data-col-id]'));
           const scrollRect = this.scrollEl.getBoundingClientRect();
           const scrollLeft = this.scrollEl.scrollLeft;
 
@@ -1160,6 +1242,10 @@
         onClick: () => this.autoFitColumn(col.id)
       });
       items.push({
+        label: '自动适应全部列宽',
+        onClick: () => this.autoFitAllColumns()
+      });
+      items.push({
         label: col.locked ? '固定主列（不可隐藏）' : '隐藏此列',
         disabled: col.locked,
         onClick: () => this.setColumnVisible(col.id, false)
@@ -1229,8 +1315,7 @@
       if (this.orderedIds.length > 6) {
         const searchInput = document.createElement('input');
         searchInput.type = 'search';
-        searchInput.className = 'search-input';
-        searchInput.style.height = '28px';
+        searchInput.className = 'lx-input search-input col-config-search';
         searchInput.placeholder = '筛选列名或分组...';
         searchInput.addEventListener('input', (e) => {
           query = (e.target.value || '').trim().toLowerCase();

@@ -4,8 +4,8 @@
 
 ## 当前版本与架构基线
 
-- **版本**：`v1.1.0`
-- **交付形态**：Windows x64 自包含免安装单文件 `CoreSpec.exe`（`.NET 6.0` `net6.0-windows` x64 `WinExe`，无黑框，通过 `-p:CoreSpecSingleFile=true` 启用 `<SelfContained>true</SelfContained>` + `<PublishSingleFile>true</PublishSingleFile>` + `<IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>`，常规 `dotnet test` 可直接引用宿主项目零冲突），内嵌前端资源与 `LixingComponents` 锁定导出包（Web `0.1.6` / `bb8872c`）及 `ui/corespec-theme-overrides.css` 高对比主题覆写层，复用 Windows 11 自带 WebView2 Runtime。
+- **版本**：`v1.2.0`
+- **交付形态**：Windows x64 自包含免安装单文件 `CoreSpec.exe`（`.NET 6.0` `net6.0-windows` x64 `WinExe`，无黑框，通过 `-p:CoreSpecSingleFile=true` 启用 `<SelfContained>true</SelfContained>` + `<PublishSingleFile>true</PublishSingleFile>` + `<IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>`，常规 `dotnet test` 可直接引用宿主项目零冲突），内嵌前端资源与 `LixingComponents` 锁定导出包（Web `0.3.1` / `24429b9`）及 `ui/corespec-theme-overrides.css` 纯 Hex 高对比主题覆写层，复用 Windows 11 自带 WebView2 Runtime。
 - **技术栈选型依据（对齐 `delivery.md` 第 5 节）**：
   - 不选 Compose Desktop/JVM：作为系统级资源监视器，常驻托盘态必须满足 `< 0.10% CPU`、`0% GPU`、`< 40 MB` 内存，而 JVM + Skiko 启动即驻留 150+ MB 与常驻 GPU 合成上下文，关窗难以释放且易与后台 GPU 图形大户冲突；
   - 选用 C# `.NET 6` WinForms 纯原生托盘/L1 外壳 + P/Invoke 零分配非托管内核采集（含纯 P/Invoke ETW 实时单进程网速引擎）+ L2 按需创建/关闭销毁 WebView2（默认 `--disable-gpu --disable-gpu-compositing`），实现托盘态 0 WebView2 / 0 GPU 与主控台 3D 光学可视化双赢；严禁引入 WPF。

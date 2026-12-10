@@ -8,6 +8,50 @@
     "selectedRole": "focusOnSelection"
   },
   "components": {
+    "C01": {
+      "parts": [
+        "bar",
+        "title",
+        "minimize",
+        "maximize",
+        "restore",
+        "close"
+      ],
+      "geometry": {
+        "height": "target.default",
+        "buttonWidth": "space.12",
+        "titleInset": "space.4",
+        "icon": "icon.min"
+      },
+      "states": {
+        "default": {
+          "fill": "surface",
+          "edge": "border",
+          "text": "text"
+        },
+        "inactive": {
+          "text": "textMuted"
+        },
+        "closeHover": {
+          "fill": "danger",
+          "text": "onDanger"
+        }
+      },
+      "interaction": {
+        "effect": "requestWindowCommand",
+        "keys": {
+          "activate": [
+            "Enter",
+            "Space"
+          ]
+        },
+        "hostOwnsWindowState": true,
+        "dragRegionExcludesCommands": true
+      },
+      "motion": {
+        "bar": "instant"
+      }
+    },
     "C02": {
       "parts": [
         "icon",
@@ -92,6 +136,9 @@
           "pressed": "selectionPressed",
           "focus": "focusOnSelection"
         }
+      },
+      "motion": {
+        "icon": "instant"
       }
     },
     "C03": {
@@ -133,6 +180,50 @@
         },
         "effect": "toggleExpanded",
         "focusOnClose": "trigger"
+      },
+      "motion": {
+        "indicator": "control",
+        "content": "panel"
+      }
+    },
+    "C04": {
+      "parts": [
+        "trigger",
+        "indicator",
+        "sidebar"
+      ],
+      "geometry": {
+        "width": "target.default",
+        "height": 88,
+        "padding": "space.2",
+        "radius": "radius.md",
+        "border": 1,
+        "indicator": "icon.min"
+      },
+      "states": {
+        "default": {
+          "fill": "surface",
+          "edge": "borderControl",
+          "text": "text"
+        }
+      },
+      "interaction": {
+        "effect": "toggleSidebar",
+        "keys": {
+          "activate": [
+            "Enter",
+            "Space"
+          ]
+        },
+        "focusOnClose": "trigger",
+        "sides": [
+          "left",
+          "right"
+        ]
+      },
+      "motion": {
+        "indicator": "control",
+        "sidebar": "panel"
       }
     },
     "C05": {
@@ -171,6 +262,42 @@
       "interaction": {
         "effect": "editText",
         "preserveDraft": true
+      },
+      "motion": {
+        "label": "instant"
+      }
+    },
+    "C06": {
+      "parts": [
+        "label",
+        "select",
+        "indicator",
+        "optionGroup"
+      ],
+      "geometry": {
+        "height": "target.default",
+        "paddingInline": "space.3",
+        "paddingBlock": "space.2",
+        "gap": "space.2",
+        "indicator": "icon.min",
+        "endInset": 36,
+        "radius": "radius.md",
+        "border": 1
+      },
+      "states": {
+        "default": {
+          "fill": "surface",
+          "edge": "borderControl",
+          "text": "text"
+        }
+      },
+      "interaction": {
+        "effect": "selectNativeOption",
+        "nativeKeyboard": true,
+        "preserveCancel": true
+      },
+      "motion": {
+        "label": "instant"
       }
     },
     "C07": {
@@ -219,6 +346,9 @@
           ]
         },
         "effect": "updateValueDirectly"
+      },
+      "motion": {
+        "label": "instant"
       }
     },
     "C08": {
@@ -254,6 +384,9 @@
           "text": "text",
           "border": "border"
         }
+      },
+      "motion": {
+        "edge": "instant"
       }
     },
     "C09": {
@@ -307,13 +440,17 @@
         },
         "effect": "navigate",
         "currentSeparateFromFocus": true
+      },
+      "motion": {
+        "currentMark": "instant"
       }
     },
     "C10": {
       "parts": [
         "title",
         "content",
-        "actions"
+        "actions",
+        "popover"
       ],
       "geometry": {
         "radius": "radius.lg",
@@ -331,6 +468,41 @@
           "text": "text",
           "edge": "border"
         }
+      },
+      "motion": {
+        "popover": "panel"
+      }
+    },
+    "C11": {
+      "parts": [
+        "icon",
+        "label",
+        "focusRing"
+      ],
+      "geometry": {
+        "icon": "icon.default",
+        "indicator": "icon.min",
+        "height": "target.default",
+        "focusWidth": 3,
+        "focusOffset": 3
+      },
+      "states": {
+        "focus": {
+          "edge": "focus"
+        }
+      },
+      "interaction": {
+        "effect": "exposeOneNamedAction",
+        "keys": {
+          "activate": [
+            "Enter",
+            "Space"
+          ]
+        },
+        "decorativeIconHidden": true
+      },
+      "motion": {
+        "icon": "instant"
       }
     },
     "C12": {
@@ -438,6 +610,141 @@
         "focusOnTab": "continueTraversal",
         "triggerPointerEffect": "toggleOnRelease",
         "outsidePressEffect": "dismissAndPassThrough"
+      },
+      "motion": {
+        "indicator": "control",
+        "popup": "panel"
+      }
+    },
+    "C13": {
+      "parts": [
+        "list",
+        "term",
+        "value",
+        "unit"
+      ],
+      "geometry": {
+        "labelEm": 0.875,
+        "valueEm": 1,
+        "gap": "space.2",
+        "rowGap": "space.3"
+      },
+      "states": {
+        "default": {
+          "term": "textMuted",
+          "value": "text"
+        }
+      },
+      "interaction": {
+        "effect": "presentKeyValue",
+        "preserveZero": true,
+        "wrapLongValues": true
+      },
+      "motion": {
+        "list": "instant"
+      }
+    },
+    "C14": {
+      "parts": [
+        "entry",
+        "icon",
+        "title",
+        "description"
+      ],
+      "geometry": {
+        "height": "target.default",
+        "paddingBlock": "space.3",
+        "paddingInline": "space.4",
+        "icon": "icon.default",
+        "indicator": "icon.min",
+        "radius": "radius.md",
+        "border": 1
+      },
+      "states": {
+        "default": {
+          "fill": "surface",
+          "edge": "borderControl",
+          "text": "text"
+        }
+      },
+      "interaction": {
+        "effect": "navigateOrInvoke",
+        "keys": {
+          "activate": [
+            "Enter",
+            "Space"
+          ]
+        },
+        "secondaryActionOutside": true
+      },
+      "motion": {
+        "entry": "instant"
+      }
+    },
+    "C15": {
+      "parts": [
+        "heading",
+        "title",
+        "description",
+        "actions"
+      ],
+      "geometry": {
+        "title": 24,
+        "description": 14,
+        "gap": "space.2",
+        "actionGap": "space.4",
+        "bodyGap": "space.6"
+      },
+      "states": {
+        "default": {
+          "title": "text",
+          "description": "textMuted"
+        }
+      },
+      "interaction": {
+        "effect": "identifyPage",
+        "wrapActions": true
+      },
+      "motion": {
+        "heading": "instant"
+      }
+    },
+    "C16": {
+      "parts": [
+        "form",
+        "status",
+        "submit",
+        "revert"
+      ],
+      "geometry": {
+        "gap": "space.2",
+        "editorGap": "space.4",
+        "height": "target.default"
+      },
+      "states": {
+        "default": {
+          "text": "text"
+        },
+        "error": {
+          "text": "danger"
+        },
+        "pending": {
+          "text": "textMuted"
+        }
+      },
+      "interaction": {
+        "effect": "submitOrRevertDraft",
+        "keys": {
+          "activate": [
+            "Enter",
+            "Space"
+          ]
+        },
+        "preventDuplicateSubmit": true,
+        "preserveFailedDraft": true
+      },
+      "motion": {
+        "form": "instant"
       }
     },
     "C17": {
@@ -485,6 +792,9 @@
         },
         "focusOnCancel": "trigger",
         "nativeMenu": true
+      },
+      "motion": {
+        "menu": "panel"
       }
     },
     "C18": {
@@ -527,6 +837,9 @@
           ]
         },
         "effect": "toggleChecked"
+      },
+      "motion": {
+        "mark": "control"
       }
     },
     "C19": {
@@ -568,6 +881,9 @@
         },
         "effect": "toggleChecked",
         "appliesImmediately": true
+      },
+      "motion": {
+        "knob": "control"
       }
     },
     "C20": {
@@ -633,6 +949,9 @@
           ]
         },
         "effect": "selectValue"
+      },
+      "motion": {
+        "mark": "control"
       }
     },
     "C21": {
@@ -687,6 +1006,147 @@
         },
         "popup": "C12",
         "preserveDraftUntilCommit": true
+      },
+      "motion": {
+        "popup": "panel"
+      }
+    },
+    "C22": {
+      "parts": [
+        "label",
+        "field",
+        "swatch",
+        "popup",
+        "day"
+      ],
+      "geometry": {
+        "height": "target.default",
+        "paddingInline": "space.3",
+        "radius": "radius.md",
+        "border": 1,
+        "swatchWidth": 80
+      },
+      "states": {
+        "default": {
+          "fill": "surface",
+          "edge": "borderControl",
+          "text": "text"
+        },
+        "selected": {
+          "fill": "selection",
+          "text": "onSelection",
+          "edge": "accentEdge"
+        }
+      },
+      "interaction": {
+        "effect": "chooseDateTimeOrColor",
+        "keys": {
+          "grid": [
+            "ArrowLeft",
+            "ArrowRight",
+            "ArrowUp",
+            "ArrowDown"
+          ],
+          "cancel": [
+            "Escape"
+          ]
+        },
+        "preserveValueOnCancel": true,
+        "distinguishTodayAndSelection": true
+      },
+      "motion": {
+        "label": "instant"
+      }
+    },
+    "C23": {
+      "parts": [
+        "label",
+        "editor",
+        "decrement",
+        "increment",
+        "unit",
+        "error"
+      ],
+      "geometry": {
+        "height": "target.default",
+        "gap": "space.2",
+        "paddingInline": "space.3",
+        "radius": "radius.md",
+        "border": 1
+      },
+      "states": {
+        "default": {
+          "fill": "surface",
+          "edge": "borderControl",
+          "text": "text"
+        },
+        "invalid": {
+          "edge": "danger"
+        },
+        "disabled": {
+          "fill": "disabledFill",
+          "edge": "disabledEdge",
+          "text": "disabledText"
+        }
+      },
+      "interaction": {
+        "effect": "stepBoundedNumber",
+        "keys": {
+          "step": [
+            "ArrowUp",
+            "ArrowDown"
+          ],
+          "activate": [
+            "Enter",
+            "Space"
+          ]
+        },
+        "preserveInvalidDraft": true,
+        "repeatOnHold": true
+      },
+      "motion": {
+        "label": "instant"
+      }
+    },
+    "C24": {
+      "parts": [
+        "zone",
+        "picker",
+        "files",
+        "remove",
+        "status"
+      ],
+      "geometry": {
+        "height": "target.default",
+        "padding": "space.4",
+        "radius": "radius.lg",
+        "border": 1
+      },
+      "states": {
+        "default": {
+          "fill": "surface",
+          "edge": "border",
+          "text": "text"
+        },
+        "dragOver": {
+          "fill": "selection",
+          "edge": "accentEdge",
+          "text": "onSelection"
+        }
+      },
+      "interaction": {
+        "effect": "receiveFiles",
+        "keys": {
+          "activate": [
+            "Enter",
+            "Space"
+          ]
+        },
+        "nativePicker": true,
+        "acceptIsHint": true
+      },
+      "motion": {
+        "zone": "instant"
       }
     },
     "C25": {
@@ -740,6 +1200,218 @@
         },
         "effect": "selectPanel",
         "focusIndependent": true
+      },
+      "motion": {
+        "selectedMark": "control"
+      }
+    },
+    "C26": {
+      "parts": [
+        "navigation",
+        "list",
+        "link",
+        "current",
+        "separator"
+      ],
+      "geometry": {
+        "height": "target.default",
+        "gap": "space.2",
+        "radius": "radius.md"
+      },
+      "states": {
+        "default": {
+          "text": "link"
+        },
+        "current": {
+          "text": "text"
+        }
+      },
+      "interaction": {
+        "effect": "navigatePathOrPage",
+        "keys": {
+          "navigate": [
+            "Enter"
+          ]
+        },
+        "current": "page"
+      },
+      "motion": {
+        "navigation": "instant"
+      }
+    },
+    "C27": {
+      "parts": [
+        "tree",
+        "item",
+        "branch",
+        "indicator",
+        "summary",
+        "content"
+      ],
+      "geometry": {
+        "height": "target.default",
+        "indent": "space.4",
+        "paddingInline": "space.3",
+        "paddingBlock": "space.2",
+        "indicator": "icon.min",
+        "radius": "radius.md",
+        "border": 1
+      },
+      "states": {
+        "default": {
+          "text": "text",
+          "edge": "transparent"
+        },
+        "selected": {
+          "fill": "selection",
+          "text": "onSelection",
+          "edge": "accentEdge"
+        }
+      },
+      "interaction": {
+        "effect": "browseHierarchy",
+        "keys": {
+          "move": [
+            "ArrowUp",
+            "ArrowDown"
+          ],
+          "boundary": [
+            "Home",
+            "End"
+          ],
+          "branch": [
+            "ArrowLeft",
+            "ArrowRight"
+          ],
+          "activate": [
+            "Enter",
+            "Space"
+          ]
+        },
+        "focusIndependent": true,
+        "accordion": {
+          "single": true,
+          "scrollOnExpand": "nearest"
+        }
+      },
+      "motion": {
+        "indicator": "control",
+        "branch": "panel",
+        "content": "panel"
+      }
+    },
+    "C28": {
+      "parts": [
+        "collection",
+        "item",
+        "title",
+        "details",
+        "actions"
+      ],
+      "geometry": {
+        "gap": "space.3",
+        "cardMinWidth": 240,
+        "padding": "space.4",
+        "radius": "radius.lg",
+        "border": 1
+      },
+      "states": {
+        "default": {
+          "fill": "surface",
+          "edge": "border",
+          "text": "text"
+        }
+      },
+      "interaction": {
+        "effect": "browseCollection",
+        "linkAndActionsSeparate": true,
+        "reflowToSingleColumn": true
+      },
+      "motion": {
+        "collection": "instant"
+      }
+    },
+    "C29": {
+      "parts": [
+        "scrim",
+        "panel",
+        "title",
+        "content",
+        "actions"
+      ],
+      "geometry": {
+        "maxWidth": 480,
+        "workMargin": "space.4",
+        "padding": "space.6",
+        "radius": "radius.lg",
+        "border": 1
+      },
+      "states": {
+        "default": {
+          "fill": "surfaceRaised",
+          "edge": "border",
+          "text": "text"
+        },
+        "modal": {
+          "fill": "scrim"
+        }
+      },
+      "interaction": {
+        "effect": "resolveOrDismiss",
+        "keys": {
+          "traverse": [
+            "Tab"
+          ],
+          "cancel": [
+            "Escape"
+          ]
+        },
+        "trapModalFocus": true,
+        "restoreFocus": true,
+        "drawerSides": [
+          "right",
+          "bottom"
+        ]
+      },
+      "motion": {
+        "panel": "panel",
+        "scrim": "panel"
+      }
+    },
+    "C30": {
+      "parts": [
+        "trigger",
+        "tooltip"
+      ],
+      "geometry": {
+        "maxWidth": 256,
+        "gap": 8,
+        "paddingBlock": "space.1",
+        "paddingInline": "space.2",
+        "radius": "radius.sm",
+        "border": 1
+      },
+      "states": {
+        "default": {
+          "fill": "surfaceRaised",
+          "edge": "border",
+          "text": "text"
+        }
+      },
+      "interaction": {
+        "effect": "describeTrigger",
+        "keys": {
+          "dismiss": [
+            "Escape"
+          ]
+        },
+        "singleton": true,
+        "hoverDelayMilliseconds": 450,
+        "hoverable": true,
+        "focusStaysOnTrigger": true
+      },
+      "motion": {
+        "tooltip": "control"
       }
     },
     "C31": {
@@ -779,13 +1451,71 @@
         "effect": "announceResult",
         "persistentWhenActionRequired": true,
         "nativeTransientMessage": true
+      },
+      "motion": {
+        "status": "panel"
       }
     },
     "C32": {
-      "parts": ["label", "track", "fill"],
-      "geometry": {"height": "space.2", "border": 1, "radius": "radius.pill"},
-      "states": {"default": {"track": "dataTrack", "fill": "progressFill", "edge": "borderControl"}},
-      "interaction": {"effect": "displayTaskProgress", "indeterminateWhenTotalUnknown": true}
+      "parts": [
+        "label",
+        "track",
+        "fill"
+      ],
+      "geometry": {
+        "height": "space.2",
+        "border": 1,
+        "radius": "radius.pill"
+      },
+      "states": {
+        "default": {
+          "track": "dataTrack",
+          "fill": "progressFill",
+          "edge": "borderControl"
+        }
+      },
+      "interaction": {
+        "effect": "displayTaskProgress",
+        "indeterminateWhenTotalUnknown": true
+      },
+      "motion": {
+        "fill": "control"
+      }
+    },
+    "C33": {
+      "parts": [
+        "steps",
+        "step",
+        "number",
+        "label"
+      ],
+      "geometry": {
+        "numberEm": 1.5,
+        "gap": "space.2",
+        "stepGap": "space.4",
+        "border": 1,
+        "radius": "radius.pill"
+      },
+      "states": {
+        "default": {
+          "fill": "surface",
+          "edge": "borderControl",
+          "text": "text"
+        },
+        "current": {
+          "fill": "selection",
+          "text": "onSelection",
+          "edge": "accentEdge"
+        }
+      },
+      "interaction": {
+        "effect": "indicateOrNavigateStep",
+        "current": "step",
+        "focusNewStep": true
+      },
+      "motion": {
+        "steps": "instant"
+      }
     },
     "C34": {
       "parts": [
@@ -834,6 +1564,124 @@
       "interaction": {
         "effect": "compareRows",
         "numericAlignment": "end"
+      },
+      "motion": {
+        "heading": "instant"
+      }
+    },
+    "C35": {
+      "parts": [
+        "chip",
+        "avatar",
+        "label",
+        "remove"
+      ],
+      "geometry": {
+        "paddingBlock": "space.1",
+        "paddingInline": "space.2",
+        "textEm": 0.875,
+        "avatarEm": 2,
+        "height": "target.default",
+        "border": 1,
+        "radius": "radius.pill"
+      },
+      "states": {
+        "default": {
+          "fill": "surfaceRaised",
+          "edge": "border",
+          "text": "text"
+        }
+      },
+      "interaction": {
+        "effect": "identifyOrRemove",
+        "keys": {
+          "activate": [
+            "Enter",
+            "Space"
+          ]
+        },
+        "restoreFocusAfterRemove": true
+      },
+      "motion": {
+        "chip": "instant"
+      }
+    },
+    "C36": {
+      "parts": [
+        "divider",
+        "scroll",
+        "primary",
+        "separator",
+        "secondary"
+      ],
+      "geometry": {
+        "divider": 1,
+        "dividerGap": "space.3",
+        "gap": "space.2",
+        "handle": "target.default",
+        "line": 2
+      },
+      "states": {
+        "default": {
+          "edge": "borderControl"
+        },
+        "focus": {
+          "edge": "focus"
+        }
+      },
+      "interaction": {
+        "effect": "resizePrimaryPane",
+        "keys": {
+          "step": [
+            "ArrowLeft",
+            "ArrowRight",
+            "ArrowUp",
+            "ArrowDown"
+          ],
+          "boundary": [
+            "Home",
+            "End"
+          ]
+        },
+        "directManipulation": true,
+        "clickAlternative": true
+      },
+      "motion": {
+        "divider": "instant"
+      }
+    },
+    "C37": {
+      "parts": [
+        "readout",
+        "value",
+        "unit",
+        "freshness"
+      ],
+      "geometry": {
+        "paddingBlock": "space.2",
+        "paddingInline": "space.3",
+        "gap": "space.1",
+        "valueEm": 2,
+        "unitEm": 0.875,
+        "border": 1,
+        "radius": "radius.md"
+      },
+      "states": {
+        "default": {
+          "fill": "surface",
+          "edge": "borderControl",
+          "text": "text"
+        },
+        "stale": {
+          "text": "textMuted"
+        }
+      },
+      "interaction": {
+        "effect": "displayLiveMeasurement",
+        "noFramewiseAnnouncements": true
+      },
+      "motion": {
+        "readout": "instant"
       }
     },
     "C38": {
@@ -864,6 +1712,109 @@
       "interaction": {
         "effect": "displayMeasuredValue",
         "missingDistinctFromZero": true
+      },
+      "motion": {
+        "label": "instant"
+      }
+    },
+    "C39": {
+      "parts": [
+        "list",
+        "item",
+        "handle",
+        "up",
+        "down",
+        "live"
+      ],
+      "geometry": {
+        "gap": "space.2",
+        "padding": "space.2",
+        "height": "target.default",
+        "icon": "icon.default",
+        "border": 1,
+        "radius": "radius.md",
+        "dropEdge": 2
+      },
+      "states": {
+        "default": {
+          "fill": "surface",
+          "edge": "border",
+          "text": "text"
+        },
+        "dropTarget": {
+          "edge": "accentEdge"
+        }
+      },
+      "interaction": {
+        "effect": "moveItemByIdentity",
+        "keys": {
+          "move": [
+            "ArrowUp",
+            "ArrowDown"
+          ],
+          "cancel": [
+            "Escape"
+          ]
+        },
+        "clickAlternative": true,
+        "preserveFocus": true
+      },
+      "motion": {
+        "handle": "instant",
+        "item": "panel"
+      }
+    },
+    "C40": {
+      "parts": [
+        "dialog",
+        "editor",
+        "results",
+        "command",
+        "empty"
+      ],
+      "geometry": {
+        "maxWidth": 480,
+        "padding": "space.6",
+        "gap": "space.2",
+        "height": "target.default",
+        "radius": "radius.lg",
+        "border": 1
+      },
+      "states": {
+        "default": {
+          "fill": "surfaceRaised",
+          "edge": "border",
+          "text": "text"
+        },
+        "active": {
+          "fill": "selection",
+          "text": "onSelection",
+          "edge": "accentEdge"
+        }
+      },
+      "interaction": {
+        "effect": "filterAndInvokeCommand",
+        "keys": {
+          "move": [
+            "ArrowUp",
+            "ArrowDown"
+          ],
+          "boundary": [
+            "Home",
+            "End"
+          ],
+          "execute": [
+            "Enter"
+          ],
+          "cancel": [
+            "Escape"
+          ]
+        },
+        "modal": "C29",
+        "visibleEntry": true
+      },
+      "motion": {
+        "dialog": "panel"
       }
     }
   }

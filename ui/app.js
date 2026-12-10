@@ -71,6 +71,39 @@
   const SHIELD_SOLID_CHECK_SVG = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M8 1.4L2.6 3.5V7.5C2.6 11.1 4.9 13.9 8 14.9C11.1 13.9 13.4 11.1 13.4 7.5V3.5L8 1.4Z" fill="currentColor"/><path d="M5.4 8.2L7.2 10L10.8 6.1" stroke="var(--surface)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>';
   const SHIELD_SMALL_SVG = '<svg width="12" height="12" viewBox="0 0 16 16" fill="none"><path d="M8 1.6L2.8 3.6V7.5C2.8 11 5 13.7 8 14.7C11 13.7 13.2 11 13.2 7.5V3.6L8 1.6Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>';
 
+  const METER_SVG_DISK = '<svg class="meter-icon-micro" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M4.5 12V4m0 0L2.5 6m2-2 2 2M11.5 4v8m0 0-2-2m2 2 2-2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  const METER_SVG_NET = '<svg class="meter-icon-micro" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M5 12V3.5m0 0L2.8 5.7M5 3.5l2.2 2.2M11 4v8.5m0 0-2.2-2.2M11 12.5l2.2-2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  const METER_SVG_VOL = '<svg class="meter-icon-micro" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><ellipse cx="8" cy="4.2" rx="5" ry="2"/><path d="M3 4.2v7.6c0 1.1 2.2 2 5 2s5-.9 5-2V4.2"/></svg>';
+  const METER_SVG_CPU = '<svg class="meter-icon-micro" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1.2"/><path d="M6 2v2M10 2v2M6 12v2M10 12v2M2 6h2M2 10h2M12 6h2M12 10h2"/></svg>';
+  const METER_SVG_MEM = '<svg class="meter-icon-micro" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="2" y="4.5" width="12" height="6" rx="1"/><path d="M5 7v1.5M8 7v1.5M11 7v1.5M4.5 10.5V12.5M8 10.5V12.5M11.5 10.5V12.5"/></svg>';
+  const METER_SVG_COMMIT = '<svg class="meter-icon-micro" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="2.5" y="3" width="11" height="4" rx="1"/><rect x="2.5" y="9" width="11" height="4" rx="1"/></svg>';
+  const ADAPTER_SVG_PHYS = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="2" y="3" width="12" height="8" rx="1.5"/><path d="M5 13h6M8 11v2" stroke-linecap="round"/></svg>';
+  const ADAPTER_SVG_VIRT = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="2" y="2.5" width="7" height="7" rx="1.2"/><rect x="7" y="6.5" width="7" height="7" rx="1.2"/></svg>';
+  const ADAPTER_SVG_LOOP = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M4.5 6.5A4 4 0 0 1 11.5 5M11.5 5h-2M11.5 5v2M11.5 9.5A4 4 0 0 1 4.5 11M4.5 11h2M4.5 11V9" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  const DOMAIN_SVG_WAN = '<svg class="meter-icon-micro" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M2.5 8h11M8 2.5c1.8 1.8 1.8 9.2 0 11M8 2.5c-1.8 1.8-1.8 9.2 0 11"/></svg>';
+  const DOMAIN_SVG_LAN = '<svg class="meter-icon-micro" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true"><rect x="2" y="3" width="5" height="4" rx="0.8"/><rect x="9" y="9" width="5" height="4" rx="0.8"/><path d="M7 5h3v4M9 11H6V7"/></svg>';
+  const DOMAIN_SVG_LOOP = '<svg class="meter-icon-micro" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true"><path d="M4.5 6A3.8 3.8 0 0 1 11.5 5M11.5 10A3.8 3.8 0 0 1 4.5 11" stroke-linecap="round"/></svg>';
+  const DOMAIN_SVG_LISTEN = '<svg class="meter-icon-micro" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true"><circle cx="8" cy="8" r="2"/><path d="M4.8 4.8a4.5 4.5 0 0 0 0 6.4M11.2 4.8a4.5 4.5 0 0 1 0 6.4" stroke-linecap="round"/></svg>';
+
+  const HEAT_RULES = {
+    cpu:         { t1: 10,   t2: 25,   t3: 50 },
+    mem:         { t1: 1536, t2: 4096, t3: 12288 },
+    commitRatio: { t1: 3.0,  t2: 6.0,  t3: 20.0 },
+    disk:        { t1: 20,   t2: 100,  t3: 400 },
+    netRate:     { t1: 1,    t2: 10,   t3: 50 },
+    coreLoad:    { t1: 50,   t2: 70,   t3: 85 },
+    coreDpc:     { t1: 3,    t2: 6,    t3: 10 },
+    coreTemp:    { t1: 65,   t2: 78,   t3: 88 },
+    diskBw:      { t1: 20,   t2: 100,  t3: 400 },
+    diskLat:     { t1: 10,   t2: 25,   t3: 80 },
+    diskQueue:   { t1: 1.5,  t2: 4.0,  t3: 8.0 },
+    volUsedPct:  { t1: 80,   t2: 90,   t3: 95 },
+    connRate:    { t1: 1,    t2: 10,   t3: 50 },
+    threads:     { t1: 100,  t2: 250,  t3: 500 },
+    handles:     { t1: 2000, t2: 5000, t3: 10000 }
+  };
+
+  const SAMPLE_PRESET_MS = [100, 250, 500, 1000, 2000, 5000];
   const AUTOSTART_MODE_LABELS = {
     off: '关闭',
     standard: '标准权限（静默驻留）',
@@ -112,7 +145,7 @@
       l2IdleDisposeSec: 20,
       hardwareGpuAccel: false,
       minimizeToTrayOnClose: true,
-      tablePrefsVersion: 1,
+      tablePrefsVersion: 2,
       tablePrefs: {},
       netTraceMode: 'tier1_only',
       netRateUnit: 'bytes',
@@ -136,6 +169,9 @@
     },
     topology: null,
     snapshot: null,
+    lastFullFrameSeq: 0,
+    lastFastFrameSeq: 0,
+    lastDigitalTextMs: 0,
     sortBy: 'cpu',
     sortDesc: true,
     search: '',
@@ -145,6 +181,12 @@
     netDomain: 'ALL',
     netSearch: '',
     serviceSearch: '',
+    aboutTechExpanded: false,
+    restoredFilters: {
+      proc: false,
+      net: false,
+      service: false
+    },
     startupItems: [],
     services: [],
     // Drawer state
@@ -164,34 +206,34 @@
 
   // ---------- Table Definitions (6 + 1 Tables) ----------
   const PROCESS_COLUMNS = [
-    { id: 'name', label: '进程名称', group: '核心标识', align: 'left', defaultVisible: true, defaultWidth: 192, minWidth: 146, maxWidth: 480, locked: true, defaultSortDesc: false },
-    { id: 'pid', label: 'PID', group: '核心标识', align: 'right', defaultVisible: true, defaultWidth: 74, minWidth: 60, maxWidth: 120, defaultSortDesc: false },
-    { id: 'cpu', label: 'CPU', group: '处理器', align: 'right', defaultVisible: true, defaultWidth: 112, minWidth: 92, maxWidth: 180, defaultSortDesc: true },
-    { id: 'mem', label: '物理内存', group: '内存', align: 'right', defaultVisible: true, defaultWidth: 84, minWidth: 68, maxWidth: 160, defaultSortDesc: true },
-    { id: 'commit', label: '虚拟提交', group: '内存', align: 'right', defaultVisible: true, defaultWidth: 140, minWidth: 104, maxWidth: 200, defaultSortDesc: true },
-    { id: 'disk', label: '磁盘读写', group: '磁盘', align: 'right', defaultVisible: true, defaultWidth: 88, minWidth: 72, maxWidth: 160, defaultSortDesc: true },
-    { id: 'netTotal', label: '网速', group: '网络', align: 'right', defaultVisible: true, defaultWidth: 114, minWidth: 72, maxWidth: 220, defaultSortDesc: true },
-    { id: 'netConns', label: '连接与端口', group: '网络', align: 'right', defaultVisible: true, defaultWidth: 152, minWidth: 92, maxWidth: 240, defaultSortDesc: true },
+    { id: 'name', label: '进程名称', group: '核心标识', align: 'left', defaultVisible: true, defaultWidth: 220, minWidth: 150, maxWidth: 800, locked: true, defaultSortDesc: false },
+    { id: 'pid', label: 'PID', group: '核心标识', align: 'right', defaultVisible: true, defaultWidth: 68, minWidth: 54, maxWidth: 800, defaultSortDesc: false },
+    { id: 'cpu', label: 'CPU', group: '处理器', align: 'right', defaultVisible: true, defaultWidth: 112, minWidth: 94, maxWidth: 800, defaultSortDesc: true },
+    { id: 'mem', label: '物理内存', group: '内存', align: 'right', defaultVisible: true, defaultWidth: 88, minWidth: 74, maxWidth: 800, defaultSortDesc: true },
+    { id: 'commit', label: '虚拟提交', group: '内存', align: 'right', defaultVisible: true, defaultWidth: 94, minWidth: 74, maxWidth: 800, defaultSortDesc: true },
+    { id: 'disk', label: '磁盘读写', group: '磁盘', align: 'right', defaultVisible: true, defaultWidth: 96, minWidth: 96, maxWidth: 800, defaultSortDesc: true },
+    { id: 'netTotal', label: '网速', group: '网络', align: 'right', defaultVisible: true, defaultWidth: 104, minWidth: 96, maxWidth: 800, defaultSortDesc: true },
+    { id: 'netConns', label: '连接与端口', group: '网络', align: 'right', defaultVisible: true, defaultWidth: 148, minWidth: 96, maxWidth: 800, defaultSortDesc: true },
     // Optional 19 columns (total 27)
-    { id: 'spark', label: '15s 趋势', group: '处理器', align: 'left', defaultVisible: false, defaultWidth: 72, minWidth: 64, maxWidth: 140, defaultSortDesc: true },
-    { id: 'cpuUtil', label: '效用率', group: '处理器', align: 'right', defaultVisible: false, defaultWidth: 86, minWidth: 68, maxWidth: 150, defaultSortDesc: true },
-    { id: 'workingSet', label: '总工作集', group: '内存', align: 'right', defaultVisible: false, defaultWidth: 92, minWidth: 74, maxWidth: 160, defaultSortDesc: true },
-    { id: 'commitRatio', label: '提交倍率', group: '内存', align: 'right', defaultVisible: false, defaultWidth: 84, minWidth: 68, maxWidth: 140, defaultSortDesc: true },
-    { id: 'ioRead', label: '读取速率', group: '磁盘', align: 'right', defaultVisible: false, defaultWidth: 92, minWidth: 76, maxWidth: 160, defaultSortDesc: true },
-    { id: 'ioWrite', label: '写入速率', group: '磁盘', align: 'right', defaultVisible: false, defaultWidth: 92, minWidth: 76, maxWidth: 160, defaultSortDesc: true },
-    { id: 'netDown', label: '下载网速', group: '网络', align: 'right', defaultVisible: false, defaultWidth: 96, minWidth: 80, maxWidth: 180, defaultSortDesc: true },
-    { id: 'netUp', label: '上传网速', group: '网络', align: 'right', defaultVisible: false, defaultWidth: 96, minWidth: 80, maxWidth: 180, defaultSortDesc: true },
-    { id: 'netLoopback', label: '环回网速', group: '网络', align: 'right', defaultVisible: false, defaultWidth: 96, minWidth: 80, maxWidth: 180, defaultSortDesc: true },
-    { id: 'threads', label: '线程数', group: '状态与诊断', align: 'right', defaultVisible: false, defaultWidth: 72, minWidth: 58, maxWidth: 120, defaultSortDesc: true },
-    { id: 'handles', label: '句柄数', group: '状态与诊断', align: 'right', defaultVisible: false, defaultWidth: 78, minWidth: 62, maxWidth: 130, defaultSortDesc: true },
-    { id: 'status', label: '运行状态', group: '状态与诊断', align: 'left', defaultVisible: false, defaultWidth: 78, minWidth: 66, maxWidth: 140, defaultSortDesc: true },
-    { id: 'risk', label: '防护等级', group: '状态与诊断', align: 'left', defaultVisible: false, defaultWidth: 88, minWidth: 72, maxWidth: 150, defaultSortDesc: true },
-    { id: 'priority', label: '优先级', group: '状态与诊断', align: 'left', defaultVisible: false, defaultWidth: 82, minWidth: 68, maxWidth: 140, defaultSortDesc: true },
-    { id: 'startTime', label: '启动时间', group: '溯源', align: 'right', defaultVisible: false, defaultWidth: 112, minWidth: 92, maxWidth: 180, defaultSortDesc: true },
-    { id: 'ppid', label: '父 PID', group: '溯源', align: 'right', defaultVisible: false, defaultWidth: 68, minWidth: 54, maxWidth: 120, defaultSortDesc: false },
-    { id: 'publisher', label: '发布者', group: '溯源', align: 'left', defaultVisible: false, defaultWidth: 148, minWidth: 90, maxWidth: 320, defaultSortDesc: false },
-    { id: 'services', label: '承载服务', group: '溯源', align: 'left', defaultVisible: false, defaultWidth: 156, minWidth: 96, maxWidth: 360, defaultSortDesc: false },
-    { id: 'exePath', label: '可执行路径', group: '溯源', align: 'left', defaultVisible: false, defaultWidth: 220, minWidth: 120, maxWidth: 520, defaultSortDesc: false }
+    { id: 'spark', label: '15s 趋势', group: '处理器', align: 'left', defaultVisible: false, defaultWidth: 72, minWidth: 64, maxWidth: 800, defaultSortDesc: true },
+    { id: 'cpuUtil', label: '效用率', group: '处理器', align: 'right', defaultVisible: false, defaultWidth: 86, minWidth: 68, maxWidth: 800, defaultSortDesc: true },
+    { id: 'workingSet', label: '总工作集', group: '内存', align: 'right', defaultVisible: false, defaultWidth: 92, minWidth: 74, maxWidth: 800, defaultSortDesc: true },
+    { id: 'commitRatio', label: '提交倍率', group: '内存', align: 'right', defaultVisible: false, defaultWidth: 84, minWidth: 68, maxWidth: 800, defaultSortDesc: true },
+    { id: 'ioRead', label: '读取速率', group: '磁盘', align: 'right', defaultVisible: false, defaultWidth: 92, minWidth: 76, maxWidth: 800, defaultSortDesc: true },
+    { id: 'ioWrite', label: '写入速率', group: '磁盘', align: 'right', defaultVisible: false, defaultWidth: 92, minWidth: 76, maxWidth: 800, defaultSortDesc: true },
+    { id: 'netDown', label: '下载网速', group: '网络', align: 'right', defaultVisible: false, defaultWidth: 96, minWidth: 80, maxWidth: 800, defaultSortDesc: true },
+    { id: 'netUp', label: '上传网速', group: '网络', align: 'right', defaultVisible: false, defaultWidth: 96, minWidth: 80, maxWidth: 800, defaultSortDesc: true },
+    { id: 'netLoopback', label: '环回网速', group: '网络', align: 'right', defaultVisible: false, defaultWidth: 96, minWidth: 80, maxWidth: 800, defaultSortDesc: true },
+    { id: 'threads', label: '线程数', group: '状态与诊断', align: 'right', defaultVisible: false, defaultWidth: 72, minWidth: 58, maxWidth: 800, defaultSortDesc: true },
+    { id: 'handles', label: '句柄数', group: '状态与诊断', align: 'right', defaultVisible: false, defaultWidth: 78, minWidth: 62, maxWidth: 800, defaultSortDesc: true },
+    { id: 'status', label: '运行状态', group: '状态与诊断', align: 'left', defaultVisible: false, defaultWidth: 78, minWidth: 66, maxWidth: 800, defaultSortDesc: true },
+    { id: 'risk', label: '防护等级', group: '状态与诊断', align: 'left', defaultVisible: false, defaultWidth: 88, minWidth: 72, maxWidth: 800, defaultSortDesc: true },
+    { id: 'priority', label: '优先级', group: '状态与诊断', align: 'left', defaultVisible: false, defaultWidth: 82, minWidth: 68, maxWidth: 800, defaultSortDesc: true },
+    { id: 'startTime', label: '启动时间', group: '溯源', align: 'right', defaultVisible: false, defaultWidth: 112, minWidth: 92, maxWidth: 800, defaultSortDesc: true },
+    { id: 'ppid', label: '父 PID', group: '溯源', align: 'right', defaultVisible: false, defaultWidth: 68, minWidth: 54, maxWidth: 800, defaultSortDesc: false },
+    { id: 'publisher', label: '发布者', group: '溯源', align: 'left', defaultVisible: false, defaultWidth: 148, minWidth: 90, maxWidth: 800, defaultSortDesc: false },
+    { id: 'services', label: '承载服务', group: '溯源', align: 'left', defaultVisible: false, defaultWidth: 156, minWidth: 96, maxWidth: 800, defaultSortDesc: false },
+    { id: 'exePath', label: '可执行路径', group: '溯源', align: 'left', defaultVisible: false, defaultWidth: 220, minWidth: 120, maxWidth: 800, defaultSortDesc: false }
   ];
 
   const PROCESS_PRESETS = [
@@ -222,58 +264,58 @@
   ];
 
   const NET_CONN_COLUMNS = [
-    { id: 'processName', label: '进程', align: 'left', defaultVisible: true, defaultWidth: 168, minWidth: 100, maxWidth: 320, locked: true, defaultSortDesc: false },
-    { id: 'pid', label: 'PID', align: 'right', defaultVisible: true, defaultWidth: 68, minWidth: 52, maxWidth: 110, defaultSortDesc: false },
-    { id: 'protocol', label: '协议', align: 'left', defaultVisible: true, defaultWidth: 68, minWidth: 54, maxWidth: 110, defaultSortDesc: false },
-    { id: 'state', label: '状态', align: 'left', defaultVisible: true, defaultWidth: 102, minWidth: 72, maxWidth: 160, defaultSortDesc: false },
-    { id: 'domain', label: '网络域', align: 'left', defaultVisible: true, defaultWidth: 86, minWidth: 68, maxWidth: 140, defaultSortDesc: false },
-    { id: 'downBytesSec', label: '下载速率', align: 'right', defaultVisible: true, defaultWidth: 94, minWidth: 78, maxWidth: 180, defaultSortDesc: true },
-    { id: 'upBytesSec', label: '上传速率', align: 'right', defaultVisible: true, defaultWidth: 94, minWidth: 78, maxWidth: 180, defaultSortDesc: true },
-    { id: 'localEndpoint', label: '本地地址 : 端口', align: 'left', defaultVisible: true, defaultWidth: 176, minWidth: 120, maxWidth: 360, defaultSortDesc: false },
-    { id: 'remoteEndpoint', label: '远端地址 : 端口', align: 'left', defaultVisible: true, defaultWidth: 186, minWidth: 120, maxWidth: 360, defaultSortDesc: false }
+    { id: 'processName', label: '进程', align: 'left', defaultVisible: true, defaultWidth: 168, minWidth: 100, maxWidth: 800, locked: true, defaultSortDesc: false },
+    { id: 'pid', label: 'PID', align: 'right', defaultVisible: true, defaultWidth: 68, minWidth: 52, maxWidth: 800, defaultSortDesc: false },
+    { id: 'protocol', label: '协议', align: 'left', defaultVisible: true, defaultWidth: 68, minWidth: 54, maxWidth: 800, defaultSortDesc: false },
+    { id: 'state', label: '状态', align: 'left', defaultVisible: true, defaultWidth: 102, minWidth: 72, maxWidth: 800, defaultSortDesc: false },
+    { id: 'domain', label: '网络域', align: 'left', defaultVisible: true, defaultWidth: 94, minWidth: 72, maxWidth: 800, defaultSortDesc: false },
+    { id: 'downBytesSec', label: '下载速率', align: 'right', defaultVisible: true, defaultWidth: 98, minWidth: 78, maxWidth: 800, defaultSortDesc: true },
+    { id: 'upBytesSec', label: '上传速率', align: 'right', defaultVisible: true, defaultWidth: 98, minWidth: 78, maxWidth: 800, defaultSortDesc: true },
+    { id: 'localEndpoint', label: '本地地址 : 端口', align: 'left', defaultVisible: true, defaultWidth: 176, minWidth: 120, maxWidth: 800, defaultSortDesc: false },
+    { id: 'remoteEndpoint', label: '远端地址 : 端口', align: 'left', defaultVisible: true, defaultWidth: 186, minWidth: 120, maxWidth: 800, defaultSortDesc: false }
   ];
 
   const HW_CORE_COLUMNS = [
-    { id: 'label', label: '核心', align: 'left', defaultVisible: true, defaultWidth: 92, minWidth: 72, maxWidth: 160, locked: true, defaultSortDesc: false },
-    { id: 'cluster', label: '类型', align: 'left', defaultVisible: true, defaultWidth: 78, minWidth: 64, maxWidth: 120, defaultSortDesc: false },
-    { id: 'totalPct', label: '总负载', align: 'right', defaultVisible: true, defaultWidth: 76, minWidth: 64, maxWidth: 130, defaultSortDesc: true },
-    { id: 'userPct', label: '用户', align: 'right', defaultVisible: true, defaultWidth: 68, minWidth: 56, maxWidth: 120, defaultSortDesc: true },
-    { id: 'kernelPurePct', label: '内核', align: 'right', defaultVisible: true, defaultWidth: 68, minWidth: 56, maxWidth: 120, defaultSortDesc: true },
-    { id: 'dpcPct', label: 'DPC', align: 'right', defaultVisible: true, defaultWidth: 64, minWidth: 52, maxWidth: 120, defaultSortDesc: true },
-    { id: 'isrPct', label: 'ISR', align: 'right', defaultVisible: true, defaultWidth: 64, minWidth: 52, maxWidth: 120, defaultSortDesc: true },
-    { id: 'freqMhz', label: '频率', align: 'right', defaultVisible: true, defaultWidth: 94, minWidth: 78, maxWidth: 150, defaultSortDesc: true },
-    { id: 'tempC', label: '温度', align: 'right', defaultVisible: true, defaultWidth: 70, minWidth: 58, maxWidth: 120, defaultSortDesc: true }
+    { id: 'label', label: '核心', align: 'left', defaultVisible: true, defaultWidth: 92, minWidth: 72, maxWidth: 800, locked: true, defaultSortDesc: false },
+    { id: 'cluster', label: '类型', align: 'left', defaultVisible: true, defaultWidth: 78, minWidth: 64, maxWidth: 800, defaultSortDesc: false },
+    { id: 'totalPct', label: '总负载', align: 'right', defaultVisible: true, defaultWidth: 82, minWidth: 64, maxWidth: 800, defaultSortDesc: true },
+    { id: 'userPct', label: '用户', align: 'right', defaultVisible: true, defaultWidth: 68, minWidth: 56, maxWidth: 800, defaultSortDesc: true },
+    { id: 'kernelPurePct', label: '内核', align: 'right', defaultVisible: true, defaultWidth: 68, minWidth: 56, maxWidth: 800, defaultSortDesc: true },
+    { id: 'dpcPct', label: 'DPC', align: 'right', defaultVisible: true, defaultWidth: 64, minWidth: 52, maxWidth: 800, defaultSortDesc: true },
+    { id: 'isrPct', label: 'ISR', align: 'right', defaultVisible: true, defaultWidth: 64, minWidth: 52, maxWidth: 800, defaultSortDesc: true },
+    { id: 'freqMhz', label: '频率', align: 'right', defaultVisible: true, defaultWidth: 98, minWidth: 78, maxWidth: 800, defaultSortDesc: true },
+    { id: 'tempC', label: '温度', align: 'right', defaultVisible: true, defaultWidth: 76, minWidth: 58, maxWidth: 800, defaultSortDesc: true }
   ];
 
   const HW_DISK_COLUMNS = [
-    { id: 'drive', label: '盘符', align: 'left', defaultVisible: true, defaultWidth: 110, minWidth: 80, maxWidth: 240, locked: true, defaultSortDesc: false },
-    { id: 'readMbSec', label: '读取', align: 'right', defaultVisible: true, defaultWidth: 96, minWidth: 78, maxWidth: 160, defaultSortDesc: true },
-    { id: 'writeMbSec', label: '写入', align: 'right', defaultVisible: true, defaultWidth: 96, minWidth: 78, maxWidth: 160, defaultSortDesc: true },
-    { id: 'iops', label: 'IOPS', align: 'right', defaultVisible: true, defaultWidth: 72, minWidth: 56, maxWidth: 130, defaultSortDesc: true },
-    { id: 'latencyMs', label: '延迟', align: 'right', defaultVisible: true, defaultWidth: 84, minWidth: 68, maxWidth: 140, defaultSortDesc: true },
-    { id: 'queueDepth', label: '队列', align: 'right', defaultVisible: true, defaultWidth: 68, minWidth: 54, maxWidth: 120, defaultSortDesc: true },
-    { id: 'capacity', label: '可用 / 总容量', align: 'right', defaultVisible: true, defaultWidth: 140, minWidth: 108, maxWidth: 240, defaultSortDesc: true }
+    { id: 'drive', label: '盘符', align: 'left', defaultVisible: true, defaultWidth: 110, minWidth: 80, maxWidth: 800, locked: true, defaultSortDesc: false },
+    { id: 'readMbSec', label: '读取', align: 'right', defaultVisible: true, defaultWidth: 96, minWidth: 78, maxWidth: 800, defaultSortDesc: true },
+    { id: 'writeMbSec', label: '写入', align: 'right', defaultVisible: true, defaultWidth: 96, minWidth: 78, maxWidth: 800, defaultSortDesc: true },
+    { id: 'iops', label: 'IOPS', align: 'right', defaultVisible: true, defaultWidth: 72, minWidth: 56, maxWidth: 800, defaultSortDesc: true },
+    { id: 'latencyMs', label: '延迟', align: 'right', defaultVisible: true, defaultWidth: 84, minWidth: 68, maxWidth: 800, defaultSortDesc: true },
+    { id: 'queueDepth', label: '队列', align: 'right', defaultVisible: true, defaultWidth: 68, minWidth: 54, maxWidth: 800, defaultSortDesc: true },
+    { id: 'capacity', label: '可用 / 总容量', align: 'right', defaultVisible: true, defaultWidth: 146, minWidth: 108, maxWidth: 800, defaultSortDesc: true }
   ];
 
   const STARTUP_COLUMNS = [
-    { id: 'name', label: '名称与启动命令', align: 'left', defaultVisible: true, defaultWidth: 240, minWidth: 140, maxWidth: 420, locked: true, defaultSortDesc: false },
-    { id: 'scope', label: '作用域', align: 'left', defaultVisible: true, defaultWidth: 96, minWidth: 72, maxWidth: 180, defaultSortDesc: false },
-    { id: 'status', label: '状态', align: 'left', defaultVisible: true, defaultWidth: 76, minWidth: 62, maxWidth: 140, defaultSortDesc: true },
-    { id: 'actions', label: '操作', align: 'right', defaultVisible: true, defaultWidth: 88, minWidth: 72, maxWidth: 140, defaultSortDesc: true }
+    { id: 'name', label: '名称与启动命令', align: 'left', defaultVisible: true, defaultWidth: 240, minWidth: 140, maxWidth: 800, locked: true, defaultSortDesc: false },
+    { id: 'scope', label: '作用域', align: 'left', defaultVisible: true, defaultWidth: 96, minWidth: 72, maxWidth: 800, defaultSortDesc: false },
+    { id: 'status', label: '状态', align: 'left', defaultVisible: true, defaultWidth: 76, minWidth: 62, maxWidth: 800, defaultSortDesc: true },
+    { id: 'actions', label: '操作', align: 'right', defaultVisible: true, defaultWidth: 88, minWidth: 72, maxWidth: 800, sortable: false, defaultSortDesc: true }
   ];
 
   const SERVICE_COLUMNS = [
-    { id: 'name', label: '服务名称', align: 'left', defaultVisible: true, defaultWidth: 240, minWidth: 140, maxWidth: 420, locked: true, defaultSortDesc: false },
-    { id: 'pid', label: 'PID', align: 'right', defaultVisible: true, defaultWidth: 72, minWidth: 54, maxWidth: 120, defaultSortDesc: false },
-    { id: 'status', label: '状态', align: 'left', defaultVisible: true, defaultWidth: 84, minWidth: 66, maxWidth: 150, defaultSortDesc: true },
-    { id: 'actions', label: '操作', align: 'right', defaultVisible: true, defaultWidth: 96, minWidth: 72, maxWidth: 150, defaultSortDesc: true }
+    { id: 'name', label: '服务名称', align: 'left', defaultVisible: true, defaultWidth: 240, minWidth: 140, maxWidth: 800, locked: true, defaultSortDesc: false },
+    { id: 'pid', label: 'PID', align: 'right', defaultVisible: true, defaultWidth: 72, minWidth: 54, maxWidth: 800, defaultSortDesc: false },
+    { id: 'status', label: '状态', align: 'left', defaultVisible: true, defaultWidth: 84, minWidth: 66, maxWidth: 800, defaultSortDesc: true },
+    { id: 'actions', label: '操作', align: 'right', defaultVisible: true, defaultWidth: 96, minWidth: 72, maxWidth: 800, sortable: false, defaultSortDesc: true }
   ];
 
   const SPIKE_COLUMNS = [
-    { id: 'time', label: '时间', align: 'left', defaultVisible: true, defaultWidth: 92, minWidth: 72, maxWidth: 160, locked: true, defaultSortDesc: true },
-    { id: 'type', label: '类型', align: 'left', defaultVisible: true, defaultWidth: 74, minWidth: 60, maxWidth: 140, defaultSortDesc: false },
-    { id: 'summary', label: '触发摘要', align: 'left', defaultVisible: true, defaultWidth: 210, minWidth: 120, maxWidth: 420, defaultSortDesc: false },
-    { id: 'process', label: '关联进程', align: 'right', defaultVisible: true, defaultWidth: 140, minWidth: 96, maxWidth: 260, defaultSortDesc: false }
+    { id: 'time', label: '时间', align: 'left', defaultVisible: true, defaultWidth: 92, minWidth: 72, maxWidth: 800, locked: true, defaultSortDesc: true },
+    { id: 'type', label: '类型', align: 'left', defaultVisible: true, defaultWidth: 74, minWidth: 60, maxWidth: 800, defaultSortDesc: false },
+    { id: 'summary', label: '触发摘要', align: 'left', defaultVisible: true, defaultWidth: 210, minWidth: 120, maxWidth: 800, defaultSortDesc: false },
+    { id: 'process', label: '关联进程', align: 'right', defaultVisible: true, defaultWidth: 140, minWidth: 96, maxWidth: 800, defaultSortDesc: false }
   ];
 
   // ---------- Controllers & Renderers ----------
@@ -283,14 +325,22 @@
   let netViz = null;
   let timelineViz = null;
   let idleDisposeSelect = null;
+  const switchInstances = {
+    autoElevate: null,
+    gpuAccel: null,
+    netTrace: null
+  };
 
   const tables = {};
-  const rowDomMap = new Map(); // process key -> { tr, cells }
+  const rowDomMap = new Map(); // process key -> { tr, cells, fillerTd }
+  const keyedTableRows = new Map(); // tableId -> Map(rowKey -> { tr, cells, fillerTd })
+  const heatStateMap = new Map(); // heatCellKey -> { level, upTarget, upSince, downSince }
 
   // On-demand <=30fps rAF scheduler for 3D CoreMatrix only
   let rafId = 0;
   let lastRafTs = 0;
   let waking3D = false;
+  let animSettleFrames = 0;
   const MIN_FRAME_MS = 33.3;
 
   function isOverviewCollapsed() {
@@ -307,36 +357,40 @@
       cancelAnimationFrame(rafId);
       rafId = 0;
     }
+    animSettleFrames = 0;
   }
 
   function wake3D() {
     if (waking3D) return;
-    if (state.lifecyclePaused || state.activeView !== 'overview' || isOverviewCollapsed() || !core3D || !state.snapshot) {
+    if (document.hidden || state.lifecyclePaused || state.activeView !== 'overview' || isOverviewCollapsed() || !core3D || !state.snapshot) {
       stop3DRaf();
       return;
     }
     waking3D = true;
     try {
       const compact = isCompactCanvasMode();
-      // Assign compactMode directly instead of calling setCompactMode(), which calls cb.onWake -> wake3D
+      const dataDriven = (state.settings.sampleIntervalMs || 1000) <= 300;
       core3D.compactMode = Boolean(compact);
 
       if (state.reducedMotion) {
         stop3DRaf();
-        core3D.render(state.snapshot.cpu.cores, Viz.getPalette(), 0.05, true, { compact });
+        core3D.render(state.snapshot.cpu.cores, Viz.getPalette(), 0.05, true, { compact, dataDriven: true });
         return;
       }
 
+      animSettleFrames = 0;
       const stillNeeds = core3D.render(
         state.snapshot.cpu.cores,
         Viz.getPalette(),
         0.04,
         false,
-        { compact }
+        { compact, dataDriven }
       );
       if (stillNeeds && !rafId) {
         lastRafTs = performance.now();
         rafId = requestAnimationFrame(on3DRaf);
+      } else if (!stillNeeds) {
+        stop3DRaf();
       }
     } finally {
       waking3D = false;
@@ -345,7 +399,7 @@
 
   function on3DRaf(ts) {
     rafId = 0;
-    if (state.lifecyclePaused || state.activeView !== 'overview' || isOverviewCollapsed() || !core3D || !state.snapshot) return;
+    if (document.hidden || state.lifecyclePaused || state.activeView !== 'overview' || isOverviewCollapsed() || !core3D || !state.snapshot) return;
 
     const elapsed = ts - lastRafTs;
     if (elapsed < MIN_FRAME_MS) {
@@ -354,15 +408,30 @@
     }
     lastRafTs = ts;
     const compact = isCompactCanvasMode();
+    const intervalMs = state.settings.sampleIntervalMs || 1000;
+    const dataDriven = intervalMs <= 300;
+    if (!dataDriven && !core3D.dragging && ++animSettleFrames > 6) {
+      core3D.render(
+        state.snapshot.cpu.cores,
+        Viz.getPalette(),
+        0.1,
+        true,
+        { compact, dataDriven: true }
+      );
+      animSettleFrames = 0;
+      return;
+    }
     const stillNeeds = core3D.render(
       state.snapshot.cpu.cores,
       Viz.getPalette(),
       Math.min(0.1, elapsed / 1000),
       state.reducedMotion,
-      { compact }
+      { compact, dataDriven }
     );
     if (stillNeeds) {
       rafId = requestAnimationFrame(on3DRaf);
+    } else {
+      animSettleFrames = 0;
     }
   }
 
@@ -424,11 +493,221 @@
     return `${Math.round(mbs * 1024 * 1024)} B/s`;
   }
 
+  function normalizeCreateTime(ct) {
+    if (ct === null || ct === undefined) return '';
+    const s = String(ct).trim();
+    if (!s || s === '0') return '';
+    return s;
+  }
+
+  function parseBigIntSafe(v) {
+    if (typeof v === 'bigint') return v;
+    if (typeof v === 'number') {
+      return Number.isFinite(v) && v >= 0 ? BigInt(Math.trunc(v)) : 0n;
+    }
+    const s = String(v ?? '').trim();
+    if (!s) return 0n;
+    try {
+      return BigInt(s);
+    } catch (_) {
+      return 0n;
+    }
+  }
+
+  function makeProcessKey(pid, createTime) {
+    return `${pid}:${normalizeCreateTime(createTime) || '0'}`;
+  }
+
+  function fmtSampleIntervalLabel(ms) {
+    const sec = clamp(Number(ms) || 1000, 100, 5000) / 1000;
+    return `${sec.toFixed(2).replace(/\.?0+$/, '')}s`;
+  }
+
+  function intervalMsToSliderPos(ms) {
+    const v = clamp(Number(ms) || 1000, 100, 5000);
+    return Math.round(1000 * (Math.log(v / 100) / Math.log(50)));
+  }
+
+  function sliderPosToIntervalMs(pos) {
+    const p = clamp(Number(pos) || 0, 0, 1000) / 1000;
+    const raw = 100 * Math.pow(50, p);
+    return clamp(Math.round(raw / 50) * 50, 100, 5000);
+  }
+
+  function evalHeatRaw(rule, val) {
+    if (!Number.isFinite(val) || val < rule.t1) return 0;
+    if (val >= rule.t3) return 3;
+    if (val >= rule.t2) return 2;
+    return 1;
+  }
+
+  function applyHeatHysteresis(cellKey, raw, belowCurrentThreshold, isReplay, nowMs) {
+    if (isReplay) return raw;
+
+    let st = heatStateMap.get(cellKey);
+    if (!st) {
+      st = { level: 0, upTarget: 0, upSince: 0, downSince: 0 };
+      heatStateMap.set(cellKey, st);
+    }
+
+    if (raw > st.level) {
+      st.downSince = 0;
+      if (st.upTarget !== raw) {
+        st.upTarget = raw;
+        st.upSince = nowMs;
+      }
+      const holdMs = raw === 3 ? 300 : 600;
+      if (nowMs - st.upSince >= holdMs) {
+        st.level = raw;
+        st.upTarget = 0;
+        st.upSince = 0;
+      }
+    } else {
+      st.upTarget = 0;
+      st.upSince = 0;
+      if (st.level > 0) {
+        if (belowCurrentThreshold(st.level)) {
+          if (st.downSince === 0) st.downSince = nowMs;
+          if (nowMs - st.downSince >= 1500) {
+            st.level = raw;
+            st.downSince = 0;
+          }
+        } else {
+          st.downSince = 0;
+        }
+      }
+    }
+    return st.level;
+  }
+
+  function evalCellHeat(cellKey, ruleKeyOrObj, val, isReplay, nowMs) {
+    const rule = typeof ruleKeyOrObj === 'object' && ruleKeyOrObj ? ruleKeyOrObj : HEAT_RULES[ruleKeyOrObj];
+    if (!rule || !Number.isFinite(val)) return 0;
+    const raw = evalHeatRaw(rule, val);
+    return applyHeatHysteresis(cellKey, raw, (lvl) => {
+      const thresh = lvl === 3 ? rule.t3 : (lvl === 2 ? rule.t2 : rule.t1);
+      return val < thresh * 0.95;
+    }, isReplay, nowMs);
+  }
+
+  function evalCommitInversionHeat(cellKey, ratio, commitMb, isReplay, nowMs) {
+    const r = Number(ratio) || 0;
+    const c = Number(commitMb) || 0;
+    let raw = 0;
+    if ((r >= 20 && c >= 1024) || c >= 12288) raw = 3;
+    else if ((r >= 6 && c >= 500) || c >= 4096) raw = 2;
+    else if (r >= 3 && c >= 500) raw = 1;
+
+    return applyHeatHysteresis(cellKey, raw, (lvl) => {
+      if (lvl === 3) return !((r >= 19 && c >= 972.8) || c >= 11673.6);
+      if (lvl === 2) return !((r >= 5.7 && c >= 475) || c >= 3891.2);
+      return !(r >= 2.85 && c >= 475);
+    }, isReplay, nowMs);
+  }
+
+  function applyHeatAttrAndGlyph(td, glyphEl, heatLevel) {
+    const lvl = heatLevel | 0;
+    if (td) {
+      if (td._cachedHeat !== lvl) {
+        td._cachedHeat = lvl;
+        if (lvl > 0) td.setAttribute('data-heat', String(lvl));
+        else td.removeAttribute('data-heat');
+      }
+    }
+    if (glyphEl) {
+      const ch = lvl >= 3 ? '●' : (lvl === 2 ? '▲' : '');
+      if (glyphEl.textContent !== ch) glyphEl.textContent = ch;
+      glyphEl.hidden = !ch;
+    }
+  }
+
+  function quantizeMeter(el, ratio, propName) {
+    if (!el) return;
+    const q = Math.round(clamp(Number(ratio) || 0, 0, 1) * 200);
+    if (el[propName] !== q) {
+      el[propName] = q;
+      el.style.transform = `scaleX(${(q / 200).toFixed(3)})`;
+    }
+  }
+
+  function createMeterCellDom(opts = {}) {
+    const cell = document.createElement('div');
+    cell.className = 'lx-meter-cell';
+
+    const readout = document.createElement('div');
+    readout.className = 'lx-meter-readout';
+
+    let iconEl = null;
+    if (opts.iconHtml) {
+      const iconWrap = document.createElement('span');
+      iconWrap.style.display = 'inline-flex';
+      iconWrap.style.alignItems = 'center';
+      iconWrap.style.flex = 'none';
+      iconWrap.innerHTML = opts.iconHtml;
+      iconEl = iconWrap;
+      readout.appendChild(iconWrap);
+    }
+
+    let dirEl = null;
+    if (opts.dirArrow) {
+      dirEl = document.createElement('span');
+      dirEl.className = 'meter-dir-arrow mono';
+      dirEl.hidden = true;
+      readout.appendChild(dirEl);
+    }
+
+    const textEl = document.createElement('span');
+    textEl.className = 'mono';
+    textEl.style.overflow = 'hidden';
+    textEl.style.textOverflow = 'ellipsis';
+
+    const glyphEl = document.createElement('span');
+    glyphEl.className = 'heat-glyph';
+    glyphEl.hidden = true;
+
+    readout.append(textEl, glyphEl);
+
+    const track = document.createElement('div');
+    track.className = 'lx-meter-track';
+
+    const fill = document.createElement('div');
+    fill.className = 'lx-meter-fill';
+    if (opts.fillColor) fill.style.setProperty('--lx-meter-fill-color', opts.fillColor);
+
+    let fillSec = null;
+    if (opts.dual) {
+      fillSec = document.createElement('div');
+      fillSec.className = 'lx-meter-fill-sec';
+      if (opts.secColor) fillSec.style.setProperty('--lx-meter-fill-sec-color', opts.secColor);
+      track.appendChild(fillSec);
+    }
+
+    let fillTert = null;
+    if (opts.triple) {
+      fillTert = document.createElement('div');
+      fillTert.className = 'lx-meter-fill-tert';
+      if (opts.tertColor) fillTert.style.setProperty('--lx-meter-fill-tert-color', opts.tertColor);
+      track.appendChild(fillTert);
+    }
+
+    track.appendChild(fill);
+    cell.append(readout, track);
+    return { cell, readout, iconEl, dirEl, textEl, glyphEl, track, fill, fillSec, fillTert };
+  }
+
+  function logScaleDiskMb(mbSec) {
+    return clamp(Math.log10(1 + Math.max(0, mbSec)) / 2.8, 0, 1);
+  }
+
+  function logScaleNetBytes(bytesSec) {
+    return clamp(Math.log10(1 + Math.max(0, bytesSec) / 1024) / 5.2, 0, 1);
+  }
+
   function fmtFileTime(fileTime) {
-    const num = Number(fileTime);
-    if (!Number.isFinite(num) || num <= 0) return '-';
-    const ms = Math.floor(num / 10000) - FILETIME_EPOCH_DIFF_MS;
-    if (ms < 946684800000) return '-';
+    const bi = parseBigIntSafe(fileTime);
+    if (bi <= 0n) return '-';
+    const ms = Number(bi / 10000n) - FILETIME_EPOCH_DIFF_MS;
+    if (!Number.isFinite(ms) || ms < 946684800000) return '-';
     const d = new Date(ms);
     if (Number.isNaN(d.getTime())) return '-';
     const now = new Date();
@@ -489,6 +768,8 @@
     root.setAttribute('data-theme', t);
     root.setAttribute('data-a11y', a);
     state.reducedMotion = Boolean(reducedMotion);
+    Viz.invalidatePaletteCache?.();
+    window.LixingComponents?.setReducedMotion?.(state.reducedMotion, document);
 
     const preset = state.settings.themeFollowMode === 'system'
       ? 'system'
@@ -732,12 +1013,14 @@
     const btnAutoElev = document.getElementById('btnToggleAutoElevate');
     const descAutoElev = document.getElementById('autoElevateDesc');
     const autoElevOn = Boolean(state.settings.autoElevateOnManualLaunch);
+    const effAutoElev = !stdUser && autoElevOn;
     if (btnAutoElev) {
       btnAutoElev.disabled = stdUser;
       btnAutoElev.setAttribute('aria-disabled', String(stdUser));
-      btnAutoElev.setAttribute('aria-checked', String(!stdUser && autoElevOn));
     }
-    setText('autoElevateStateLabel', !stdUser && autoElevOn ? '已开启' : '已关闭');
+    if (switchInstances.autoElevate) switchInstances.autoElevate.setChecked(effAutoElev);
+    else if (btnAutoElev) btnAutoElev.setAttribute('aria-checked', String(effAutoElev));
+    setText('autoElevateStateLabel', effAutoElev ? '已开启' : '已关闭');
     if (descAutoElev) {
       descAutoElev.textContent = stdUser
         ? '当前为标准系统账户，不支持启动时自动切换管理员权限，请改用右键「以管理员身份运行」'
@@ -747,13 +1030,15 @@
     // C19 LixingSwitch: 界面硬件加速
     const btnGpu = document.getElementById('btnToggleGpuAccel');
     const gpuOn = Boolean(state.settings.hardwareGpuAccel);
-    if (btnGpu) btnGpu.setAttribute('aria-checked', String(gpuOn));
+    if (switchInstances.gpuAccel) switchInstances.gpuAccel.setChecked(gpuOn);
+    else if (btnGpu) btnGpu.setAttribute('aria-checked', String(gpuOn));
     setText('gpuAccelStateLabel', gpuOn ? '已开启' : '已关闭');
 
     // C19 LixingSwitch: 后台持续记录 60s 网速
     const btnNetTrace = document.getElementById('btnToggleNetTraceMode');
     const netAlwaysOn = state.settings.netTraceMode === 'always_on';
-    if (btnNetTrace) btnNetTrace.setAttribute('aria-checked', String(netAlwaysOn));
+    if (switchInstances.netTrace) switchInstances.netTrace.setChecked(netAlwaysOn);
+    else if (btnNetTrace) btnNetTrace.setAttribute('aria-checked', String(netAlwaysOn));
     setText('netTraceStateLabel', netAlwaysOn ? '后台持续' : '仅开窗');
 
     // C12 LixingSelect: 空闲界面自动释放
@@ -764,20 +1049,44 @@
       if (selIdle) selIdle.value = String(state.settings.l2IdleDisposeSec);
     }
 
-    // C20 LixingSegments: 刷新频率 / 网速单位 / 主题预设 / 托盘图标样式
+    // C07 LixingRangePreset: 刷新频率 (0.1s - 5.0s)
+    const intervalMs = clamp(Number(state.settings.sampleIntervalMs) || 1000, 100, 5000);
+    document.querySelectorAll('#sampleIntervalPills .lx-range-preset__pill').forEach(btn => {
+      const val = Number(btn.dataset.intervalMs);
+      btn.setAttribute('aria-pressed', String(val === intervalMs));
+    });
+    const rangeEl = document.getElementById('rangeSampleInterval');
+    if (rangeEl) {
+      const nextPos = String(intervalMsToSliderPos(intervalMs));
+      if (rangeEl.value !== nextPos) rangeEl.value = nextPos;
+    }
+    const secInput = document.getElementById('inputSampleIntervalSec');
+    if (secInput && document.activeElement !== secInput) {
+      secInput.value = (intervalMs / 1000).toFixed(2).replace(/\.00$/, '.0').replace(/(\.\d)0$/, '$1');
+    }
+    const selfNoteEl = document.getElementById('sampleIntervalSelfNote');
+    if (selfNoteEl) {
+      selfNoteEl.textContent = intervalMs < 500
+        ? '高频模式（< 0.5s）：以极轻快照刷新 60s 波形与速率，完整进程树仍按稳态节奏采集以控制自耗'
+        : (intervalMs <= 1000
+          ? '标准节奏：兼顾全量进程细节与极低后台占用'
+          : '低功耗节奏：进一步降低采样与界面重绘频率');
+    }
+
+    // C20 LixingSegments: 网速单位 / 主题预设 / 托盘图标样式
     const setRadio = (name, val) => {
       document.querySelectorAll(`input[type="radio"][name="${name}"]`).forEach(r => {
         r.checked = String(r.value) === String(val);
       });
     };
 
-    setRadio('sampleIntervalMs', state.settings.sampleIntervalMs || 1000);
     setRadio('netRateUnit', state.settings.netRateUnit || 'bytes');
     const themePreset = state.settings.themeFollowMode === 'system'
       ? 'system'
       : (state.settings.theme === 'light' ? 'light' : (state.settings.palette === 'gold' ? 'gold' : 'cyan'));
     setRadio('themePreset', themePreset);
     setRadio('trayStyle', state.settings.trayStyle || 'bars');
+    updateStreamBadge();
   }
 
   function setAutoStartMode(mode, repairPath = false) {
@@ -824,7 +1133,7 @@
   function updateOverviewHeaderNarrowCards() {
     document.querySelectorAll('.overview-top-grid > .card, .overview-top-grid .viz-stack > .card').forEach(card => {
       const w = card.clientWidth;
-      card.classList.toggle('is-narrow-card', w > 0 && w < 290);
+      card.classList.toggle('is-narrow-card', w > 0 && w < 275);
     });
   }
 
@@ -847,6 +1156,7 @@
 
     updateOverviewHeaderNarrowCards();
     if (eff === 'collapsed') stop3DRaf();
+    if (state.snapshot) updateOverviewKpis(state.snapshot, { updateText: true });
     redrawEventDrivenCanvases();
     wake3D();
   }
@@ -1008,7 +1318,7 @@
       netSearch: state.netSearch || '',
       serviceSearch: state.serviceSearch || '',
       selectedPid: overrides.selectedPid ?? (state.selectedProc?.pid || 0),
-      selectedCreateTime: overrides.selectedCreateTime ?? (state.selectedProc?.createTime || 0),
+      selectedCreateTime: normalizeCreateTime(overrides.selectedCreateTime ?? state.selectedProc?.createTime),
       drawerTab: overrides.drawerTab || state.drawerTab || 'overview',
       wasReplayReset: state.streamState === 'REPLAY' && state.replayOffsetSec > 0,
       highlightTarget: overrides.highlightTarget || null
@@ -1083,11 +1393,13 @@
     const liveSusp = (state.snapshot?.processes || []).filter(p => p.isSuspended);
     const mergedMap = new Map();
     state.suspendedLedger.forEach(item => {
-      const k = `${item.pid}:${item.createTime}`;
-      mergedMap.set(k, { key: k, pid: item.pid, createTime: item.createTime, name: item.name });
+      const ct = normalizeCreateTime(item.createTime);
+      const k = makeProcessKey(item.pid, ct);
+      mergedMap.set(k, { key: k, pid: item.pid, createTime: ct, name: item.name });
     });
     liveSusp.forEach(p => {
-      mergedMap.set(p.key, { key: p.key, pid: p.pid, createTime: p.createTime, name: p.name });
+      const ct = normalizeCreateTime(p.createTime);
+      mergedMap.set(p.key, { key: p.key, pid: p.pid, createTime: ct, name: p.name });
     });
     const list = Array.from(mergedMap.values());
 
@@ -1126,10 +1438,11 @@
         btn.style.padding = '0 8px';
         btn.textContent = '恢复';
         btn.addEventListener('click', () => {
-          Bridge.invoke('process.resume', { pid: item.pid, createTime: item.createTime, name: item.name }).then(res => {
+          const ct = normalizeCreateTime(item.createTime);
+          Bridge.invoke('process.resume', { pid: item.pid, createTime: ct, name: item.name }).then(res => {
             showToast(res.message || (res.ok ? '已恢复运行' : res.errorCode), res.ok ? 'ok' : 'err');
             if (res.ok) {
-              state.suspendedLedger = state.suspendedLedger.filter(x => !(x.pid === item.pid && x.createTime === item.createTime));
+              state.suspendedLedger = state.suspendedLedger.filter(x => !(x.pid === item.pid && normalizeCreateTime(x.createTime) === ct));
               updateSuspendedPill(Math.max(0, state.suspendedLedgerCount - 1));
               Portal.closeAllPopups({ restoreFocus: false });
               syncHostViewState();
@@ -1226,11 +1539,65 @@
 
   let viewSyncSeq = 0;
 
+  const DISCRETE_WS_KEYS = new Set([
+    'activeView', 'railCollapsed', 'clusterFilter', 'coreFilterIndex',
+    'timelineMetric', 'processCategory', 'netDomain', 'aboutTechExpanded',
+    'drawerTab', 'flyoutSortBy', 'flyoutPinned'
+  ]);
+  let wsDebounceTimer = 0;
+  let wsPendingPatch = {};
+
+  function flushPendingWorkspacePatch() {
+    clearTimeout(wsDebounceTimer);
+    wsDebounceTimer = 0;
+    if (Object.keys(wsPendingPatch).length === 0) return Promise.resolve({ ok: true });
+    const payload = { ...wsPendingPatch, immediate: true };
+    wsPendingPatch = {};
+    if (!Bridge.hasHost()) return Promise.resolve({ ok: true });
+    return Bridge.invoke('workspace.save', payload);
+  }
+
+  function saveWorkspacePatch(patch, opts = {}) {
+    if (!patch || typeof patch !== 'object') return Promise.resolve({ ok: true });
+    const isDiscrete = opts.immediate === true || Object.keys(patch).some(k => DISCRETE_WS_KEYS.has(k));
+    if (isDiscrete) {
+      const merged = { ...wsPendingPatch, ...patch, immediate: true };
+      wsPendingPatch = {};
+      clearTimeout(wsDebounceTimer);
+      wsDebounceTimer = 0;
+      if (!Bridge.hasHost()) return Promise.resolve({ ok: true });
+      return Bridge.invoke('workspace.save', merged);
+    }
+    Object.assign(wsPendingPatch, patch);
+    clearTimeout(wsDebounceTimer);
+    wsDebounceTimer = setTimeout(() => {
+      flushPendingWorkspacePatch();
+    }, 300);
+    return Promise.resolve({ ok: true });
+  }
+
+  function updateSearchClearButtons() {
+    const toggleClear = (btnId, val) => {
+      const b = document.getElementById(btnId);
+      if (b) b.hidden = !(val && String(val).length > 0);
+    };
+    toggleClear('btnClearProcSearch', state.search);
+    toggleClear('btnClearNetSearch', state.netSearch);
+    toggleClear('btnClearServiceSearch', state.serviceSearch);
+
+    document.getElementById('procSearchWrap')?.classList.toggle('is-restored-filter', Boolean(state.restoredFilters.proc && state.search));
+    document.getElementById('categoryPills')?.classList.toggle('is-restored-filter', Boolean(state.restoredFilters.proc && state.category !== 'all'));
+    document.getElementById('netSearchWrap')?.classList.toggle('is-restored-filter', Boolean(state.restoredFilters.net && state.netSearch));
+    document.getElementById('netDomainPills')?.classList.toggle('is-restored-filter', Boolean(state.restoredFilters.net && state.netDomain !== 'ALL'));
+    document.getElementById('serviceSearchWrap')?.classList.toggle('is-restored-filter', Boolean(state.restoredFilters.service && state.serviceSearch));
+  }
+
   function syncHostViewState(opts = {}) {
     const seq = ++viewSyncSeq;
     const pinnedKeys = Array.isArray(opts.pinnedKeys)
       ? opts.pinnedKeys
       : (state.orderState === 'HOVER_LOCKED' ? state.lockedOrderKeys.slice(0, 100) : []);
+    const netCtrl = tables.networkConn;
 
     return Bridge.invoke('view.state', {
       activeView: state.activeView,
@@ -1239,9 +1606,14 @@
       search: state.search,
       category: state.category,
       selectedKey: state.selectedKey,
+      drawerTab: state.drawerTab,
       clusterFilter: state.clusterFilter,
       coreFilterIndex: state.coreFilterIndex,
       replayOffsetSec: state.replayOffsetSec,
+      netDomain: state.netDomain,
+      netSearch: state.netSearch,
+      netSortBy: netCtrl?.sortBy || 'downBytesSec',
+      netSortDesc: netCtrl?.sortDesc ?? true,
       pinnedKeys,
       resetStabilizer: Boolean(opts.resetStabilizer)
     }).then(res => {
@@ -1249,7 +1621,7 @@
       if (res.ok && res.data) {
         if (state.streamState === 'REPLAY' && !res.data.isReplay) return res;
         if (state.streamState !== 'REPLAY' && res.data.isReplay) return res;
-        onTelemetrySnapshot(res.data, false);
+        onTelemetrySnapshot(res.data, false, { forceTextUpdate: true });
       }
       return res;
     });
@@ -1265,23 +1637,27 @@
     const streamAttr = state.streamState === 'REPLAY' ? 'replay' : (state.streamState === 'FROZEN' ? 'paused' : 'live');
     if (shell) shell.setAttribute('data-stream-mode', streamAttr);
 
+    const rateLbl = fmtSampleIntervalLabel(state.settings.sampleIntervalMs);
     if (pill) {
       pill.classList.remove('live', 'frozen', 'replay');
       if (state.streamState === 'REPLAY') {
         pill.classList.add('replay');
-        pill.textContent = `◀ 历史回放 -${state.replayOffsetSec}s`;
+        pill.textContent = `◀ 回放 -${state.replayOffsetSec}s`;
       } else if (state.streamState === 'FROZEN') {
         pill.classList.add('frozen');
-        pill.textContent = '❚❚ 已暂停';
+        pill.textContent = '❚❚ 已暂停 ▾';
       } else {
         pill.classList.add('live');
-        pill.textContent = '● 实时';
+        pill.textContent = `● 实时 · ${rateLbl} ▾`;
       }
     }
 
     if (btnFreeze) {
       btnFreeze.setAttribute('aria-pressed', String(state.streamState === 'FROZEN'));
-      btnFreeze.textContent = state.streamState === 'FROZEN' ? '恢复 Space' : '暂停 Space';
+      const freezeLbl = document.getElementById('btnFreezeLabel');
+      const lblTxt = state.streamState === 'FROZEN' ? '恢复' : '暂停';
+      if (freezeLbl) freezeLbl.textContent = lblTxt;
+      else btnFreeze.textContent = `${lblTxt} Space`;
     }
 
     if (btnExitReplay) {
@@ -1294,8 +1670,93 @@
     }
   }
 
-  function switchView(viewName) {
+  function openStreamStatusPopover(anchorEl) {
+    const targetAnchor = anchorEl || document.getElementById('streamStatusPill');
+    const wrap = document.createElement('div');
+    wrap.style.width = '286px';
+    wrap.style.display = 'flex';
+    wrap.style.flexDirection = 'column';
+    wrap.style.gap = '10px';
+
+    const curMs = clamp(Number(state.settings.sampleIntervalMs) || 1000, 100, 5000);
+    const s = state.snapshot?.self;
+    const totalMb = s ? ((s.hostPrivateWsMb || 0) + (s.webViewPrivateWsMb || 0)).toFixed(0) : '--';
+    const selfText = s
+      ? `自身 CPU ${s.selfCpuPct.toFixed(2)}% · 内存 ${totalMb} MB · 采样 ${s.sampleDurationMs.toFixed(1)} ms`
+      : '正在采集自耗指标...';
+
+    const head = document.createElement('div');
+    head.style.display = 'flex';
+    head.style.alignItems = 'center';
+    head.style.justifyContent = 'space-between';
+    head.innerHTML = `<strong style="font-size:13px;">采样状态与频率</strong><span class="tag mono">${esc(fmtSampleIntervalLabel(curMs))}</span>`;
+
+    const actionRow = document.createElement('div');
+    actionRow.style.display = 'flex';
+    actionRow.style.gap = '6px';
+    const pauseBtn = document.createElement('button');
+    pauseBtn.type = 'button';
+    pauseBtn.className = 'tool-btn';
+    pauseBtn.style.flex = '1';
+    pauseBtn.textContent = state.streamState === 'REPLAY'
+      ? '返回实时波形'
+      : (state.streamState === 'FROZEN' ? '▶ 恢复实时采集' : '❚❚ 暂停实时采集');
+    pauseBtn.addEventListener('click', () => {
+      Portal.closeAllPopups({ restoreFocus: false });
+      toggleFreeze();
+    });
+    actionRow.appendChild(pauseBtn);
+
+    const pillsLabel = document.createElement('div');
+    pillsLabel.style.fontSize = '11.5px';
+    pillsLabel.style.color = 'var(--text-muted)';
+    pillsLabel.textContent = '快捷刷新间隔';
+
+    const pillsGrid = document.createElement('div');
+    pillsGrid.className = 'lx-range-preset__pills';
+    SAMPLE_PRESET_MS.forEach(ms => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'lx-range-preset__pill';
+      btn.setAttribute('aria-pressed', String(ms === curMs));
+      btn.textContent = fmtSampleIntervalLabel(ms);
+      btn.addEventListener('click', () => {
+        saveSettingsPatch({ sampleIntervalMs: ms });
+        Portal.closeAllPopups({ restoreFocus: false });
+      });
+      pillsGrid.appendChild(btn);
+    });
+
+    const note = document.createElement('div');
+    note.className = 'portal-menu-info mono';
+    note.textContent = selfText;
+
+    const btnMore = document.createElement('button');
+    btnMore.type = 'button';
+    btnMore.className = 'tool-btn';
+    btnMore.textContent = '前往性能设置（支持 0.1–5.0s 微调）';
+    btnMore.addEventListener('click', () => {
+      Portal.closeAllPopups({ restoreFocus: false });
+      switchView('settings');
+    });
+
+    wrap.append(head, actionRow, pillsLabel, pillsGrid, note, btnMore);
+    Portal.openPopover({
+      anchorEl: targetAnchor,
+      triggerEl: targetAnchor,
+      toggle: true,
+      preferY: 'bottom',
+      preferX: 'left',
+      offset: 8,
+      pad: 10,
+      ariaLabel: '采样频率与自耗状态',
+      content: wrap
+    });
+  }
+
+  function switchView(viewName, opts = {}) {
     Portal.closeAllPopups({ restoreFocus: false });
+    const prevView = state.activeView;
     state.activeView = viewName;
 
     const mainArea = document.getElementById('mainArea');
@@ -1309,6 +1770,12 @@
       sec.classList.toggle('active', sec.id === `view-${viewName}`);
     });
 
+    if (prevView === 'network' && viewName !== 'network') {
+      const netBody = document.getElementById('netConnTableBody');
+      if (netBody) netBody.replaceChildren();
+      keyedTableRows.delete('netConnTableBody');
+    }
+
     if (viewName !== 'overview') {
       stop3DRaf();
     } else {
@@ -1320,6 +1787,9 @@
       Object.values(tables).forEach(ctrl => ctrl?.applyColWidths?.());
     });
 
+    if (!opts.skipSave) {
+      saveWorkspacePatch({ activeView: viewName });
+    }
     syncHostViewState();
 
     if (viewName === 'startup') {
@@ -1345,9 +1815,33 @@
   }
 
   // ---------- Telemetry Ingestion ----------
-  function onTelemetrySnapshot(snap, pushHistoryCharts = true) {
+  function onTelemetrySnapshot(snap, pushHistoryCharts = true, opts = {}) {
     if (!snap) return;
-    state.snapshot = snap;
+    const fSeq = Number(snap.frameSeq ?? snap.FrameSeq ?? 0);
+    const layer1Fresh = fSeq === 0 || fSeq >= state.lastFastFrameSeq || Boolean(snap.isReplay) || opts.forceTextUpdate;
+    if (fSeq > state.lastFullFrameSeq) state.lastFullFrameSeq = fSeq;
+
+    if (!state.snapshot || layer1Fresh) {
+      state.snapshot = snap;
+    } else {
+      // Preserve newer Layer-1 fast scalars/waveforms/health while updating Layer 2/3 payloads
+      state.snapshot = {
+        ...snap,
+        healthLevel: state.snapshot.healthLevel,
+        healthReason: state.snapshot.healthReason,
+        cpu: snap.cpu ? { ...snap.cpu, timePct: state.snapshot.cpu?.timePct ?? snap.cpu.timePct, utilityPct: state.snapshot.cpu?.utilityPct ?? snap.cpu.utilityPct, equivCores: state.snapshot.cpu?.equivCores ?? snap.cpu.equivCores, userPct: state.snapshot.cpu?.userPct ?? snap.cpu.userPct, kernelPurePct: state.snapshot.cpu?.kernelPurePct ?? snap.cpu.kernelPurePct, dpcPct: state.snapshot.cpu?.dpcPct ?? snap.cpu.dpcPct, cores: state.snapshot.cpu?.cores ?? snap.cpu.cores } : state.snapshot.cpu,
+        memory: state.snapshot.memory ?? snap.memory,
+        disk: snap.disk ? { ...snap.disk, totalReadMbSec: state.snapshot.disk?.totalReadMbSec ?? snap.disk.totalReadMbSec, totalWriteMbSec: state.snapshot.disk?.totalWriteMbSec ?? snap.disk.totalWriteMbSec, totalIops: state.snapshot.disk?.totalIops ?? snap.disk.totalIops, maxLatencyMs: state.snapshot.disk?.maxLatencyMs ?? snap.disk.maxLatencyMs } : state.snapshot.disk,
+        network: snap.network ? {
+          ...snap.network,
+          physicalDownMbps: state.snapshot.network?.physicalDownMbps ?? snap.network.physicalDownMbps,
+          physicalUpMbps: state.snapshot.network?.physicalUpMbps ?? snap.network.physicalUpMbps,
+          loopbackDownMbps: state.snapshot.network?.loopbackDownMbps ?? snap.network.loopbackDownMbps,
+          loopbackUpMbps: state.snapshot.network?.loopbackUpMbps ?? snap.network.loopbackUpMbps
+        } : state.snapshot.network
+      };
+    }
+    const activeSnap = state.snapshot;
 
     if (snap.network) {
       const prevElev = state.isElevated;
@@ -1373,11 +1867,11 @@
     }
 
     const brandEl = document.getElementById('cpuBrandLabel');
-    if (brandEl && snap.cpu) {
-      const topoStr = snap.cpu.isHeterogeneous
-        ? `${snap.cpu.pCoreCount}P+${snap.cpu.eCoreCount}E (${snap.cpu.logicalCores}核)`
-        : `${snap.cpu.logicalCores} 逻辑核`;
-      brandEl.textContent = `${snap.cpu.brand} · ${topoStr}`;
+    if (brandEl && activeSnap.cpu) {
+      const topoStr = activeSnap.cpu.isHeterogeneous
+        ? `${activeSnap.cpu.pCoreCount}P+${activeSnap.cpu.eCoreCount}E (${activeSnap.cpu.logicalCores}核)`
+        : `${activeSnap.cpu.logicalCores} 逻辑核`;
+      brandEl.textContent = `${activeSnap.cpu.brand} · ${topoStr}`;
     }
 
     if (snap.self) {
@@ -1387,17 +1881,17 @@
     }
 
     setText('badgeProcCount', String(snap.totalProcessCount ?? '--'));
-    setText('badgeCoreCount', `${snap.cpu?.logicalCores ?? '--'}核`);
-    setText('badgeNetConn', String((snap.network?.activeTcpCount || 0) + (snap.network?.activeUdpCount || 0)));
+    setText('badgeCoreCount', `${activeSnap.cpu?.logicalCores ?? '--'}核`);
+    setText('badgeNetConn', String(snap.network?.totalConnectionCount ?? ((snap.network?.activeTcpCount || 0) + (snap.network?.activeUdpCount || 0))));
     setText('badgeSpikes', String((snap.spikes || []).length));
 
     const rhTitle = document.getElementById('railHealthTitle');
     if (rhTitle) {
-      rhTitle.className = `health-line health-${snap.healthLevel || 'healthy'}`;
+      rhTitle.className = `health-line health-${activeSnap.healthLevel || 'healthy'}`;
       const symEl = rhTitle.querySelector('.health-symbol');
       const txtEl = rhTitle.querySelector('.health-text');
-      const sym = snap.healthLevel === 'crit' ? '●' : (snap.healthLevel === 'warn' ? '▲' : '◆');
-      const txt = snap.healthLevel === 'crit' ? '负载危急' : (snap.healthLevel === 'warn' ? '压力偏高' : '运行平稳');
+      const sym = activeSnap.healthLevel === 'crit' ? '●' : (activeSnap.healthLevel === 'warn' ? '▲' : '◆');
+      const txt = activeSnap.healthLevel === 'crit' ? '负载危急' : (activeSnap.healthLevel === 'warn' ? '压力偏高' : '运行平稳');
       if (symEl && txtEl) {
         if (symEl.textContent !== sym) symEl.textContent = sym;
         if (txtEl.textContent !== txt) txtEl.textContent = txt;
@@ -1405,30 +1899,38 @@
         rhTitle.textContent = `${sym} ${txt}`;
       }
     }
-    setText('railHealthDesc', snap.healthReason || '');
+    setText('railHealthDesc', activeSnap.healthReason || '');
 
-    if (pushHistoryCharts && !snap.isReplay) {
-      if (diskViz && snap.disk) diskViz.pushSample(snap.disk.totalReadMbSec, snap.disk.totalWriteMbSec);
-      if (netViz && snap.network) {
+    if (layer1Fresh && pushHistoryCharts && !snap.isReplay) {
+      if (diskViz && activeSnap.disk) diskViz.pushSample(activeSnap.disk.totalReadMbSec, activeSnap.disk.totalWriteMbSec);
+      if (netViz && activeSnap.network) {
         netViz.pushSample(
-          snap.network.physicalDownMbps,
-          snap.network.physicalUpMbps,
-          (snap.network.loopbackDownMbps || 0) + (snap.network.loopbackUpMbps || 0)
+          activeSnap.network.physicalDownMbps,
+          activeSnap.network.physicalUpMbps,
+          (activeSnap.network.loopbackDownMbps || 0) + (activeSnap.network.loopbackUpMbps || 0)
         );
       }
     }
 
-    updateAboutDiagnostics(snap);
+    updateAboutDiagnostics(activeSnap);
+
+    const nowMs = performance.now();
+    const allowDigitalText = Boolean(opts.forceTextUpdate) ||
+      (state.settings.sampleIntervalMs || 1000) >= 250 ||
+      (nowMs - state.lastDigitalTextMs >= 250);
+    if (allowDigitalText) state.lastDigitalTextMs = nowMs;
 
     if (state.activeView === 'overview') {
-      updateOverviewKpis(snap);
-      redrawEventDrivenCanvases();
-      wake3D();
-      patchProcessTable(snap);
+      updateOverviewKpis(activeSnap, { updateText: allowDigitalText });
+      if (layer1Fresh) {
+        redrawEventDrivenCanvases();
+        wake3D();
+      }
+      patchProcessTable(snap, { updateText: allowDigitalText });
     } else if (state.activeView === 'hardware') {
-      renderHardwareView(snap);
+      renderHardwareView(activeSnap);
     } else if (state.activeView === 'network') {
-      renderNetworkView(snap);
+      renderNetworkView(activeSnap);
     } else if (state.activeView === 'settings') {
       renderSpikesTable(snap.spikes || []);
     }
@@ -1447,6 +1949,87 @@
     }
   }
 
+  function onFastTelemetry(fast) {
+    if (state.streamState !== 'LIVE' || state.lifecyclePaused || !fast) return;
+    const seq = Number(fast.frameSeq ?? 0);
+    if (seq > 0 && seq <= Math.max(state.lastFastFrameSeq, state.lastFullFrameSeq)) return;
+    state.lastFastFrameSeq = seq;
+
+    if (!state.snapshot) state.snapshot = {};
+    const prevNet = state.snapshot.network || {};
+    state.snapshot = {
+      ...state.snapshot,
+      frameSeq: seq,
+      healthLevel: fast.healthLevel ?? state.snapshot.healthLevel,
+      healthReason: fast.healthReason ?? state.snapshot.healthReason,
+      cpu: fast.cpu ? { ...(state.snapshot.cpu || {}), ...fast.cpu } : state.snapshot.cpu,
+      memory: fast.memory ? { ...(state.snapshot.memory || {}), ...fast.memory } : state.snapshot.memory,
+      disk: fast.disk ? { ...(state.snapshot.disk || {}), ...fast.disk } : state.snapshot.disk,
+      network: fast.network ? { ...prevNet, ...fast.network } : prevNet
+    };
+
+    const activeSnap = state.snapshot;
+    if (diskViz && activeSnap.disk) {
+      diskViz.pushSample(activeSnap.disk.totalReadMbSec, activeSnap.disk.totalWriteMbSec);
+    }
+    if (netViz && activeSnap.network) {
+      netViz.pushSample(
+        activeSnap.network.physicalDownMbps,
+        activeSnap.network.physicalUpMbps,
+        (activeSnap.network.loopbackDownMbps || 0) + (activeSnap.network.loopbackUpMbps || 0)
+      );
+    }
+
+    const rhTitle = document.getElementById('railHealthTitle');
+    if (rhTitle) {
+      rhTitle.className = `health-line health-${activeSnap.healthLevel || 'healthy'}`;
+      const symEl = rhTitle.querySelector('.health-symbol');
+      const txtEl = rhTitle.querySelector('.health-text');
+      const sym = activeSnap.healthLevel === 'crit' ? '●' : (activeSnap.healthLevel === 'warn' ? '▲' : '◆');
+      const txt = activeSnap.healthLevel === 'crit' ? '负载危急' : (activeSnap.healthLevel === 'warn' ? '压力偏高' : '运行平稳');
+      if (symEl && txtEl) {
+        if (symEl.textContent !== sym) symEl.textContent = sym;
+        if (txtEl.textContent !== txt) txtEl.textContent = txt;
+      }
+    }
+    setText('railHealthDesc', activeSnap.healthReason || '');
+
+    const nowMs = performance.now();
+    const allowDigitalText = (state.settings.sampleIntervalMs || 1000) >= 250 ||
+      (nowMs - state.lastDigitalTextMs >= 250);
+    if (allowDigitalText) state.lastDigitalTextMs = nowMs;
+
+    if (state.activeView === 'overview') {
+      updateOverviewKpis(activeSnap, { updateText: allowDigitalText });
+      redrawEventDrivenCanvases();
+      wake3D();
+
+      // Patch only existing rowDomMap network rates in-place (NEVER add/remove/reorder rows!)
+      const pidRates = fast.pidNetRates;
+      if (pidRates && typeof pidRates === 'object') {
+        const netActive = activeSnap.network?.perProcessNetStatus === 'active';
+        const visCols = tables.process ? tables.process.getVisibleColumns() : PROCESS_COLUMNS.slice(0, 8);
+        const visNetCols = visCols.filter(c => c.id === 'netTotal' || c.id === 'netDown' || c.id === 'netUp' || c.id === 'netLoopback');
+        if (visNetCols.length > 0 && netActive) {
+          for (const entry of rowDomMap.values()) {
+            const p = entry.tr._lastProc;
+            if (!p) continue;
+            const tuple = pidRates[String(p.pid)];
+            if (!Array.isArray(tuple)) continue;
+            p.netDownBytesSec = Number(tuple[0]) || 0;
+            p.netUpBytesSec = Number(tuple[1]) || 0;
+            p.netLoopbackBytesSec = Number(tuple[2]) || 0;
+            p.netTotalBytesSec = p.netDownBytesSec + p.netUpBytesSec + p.netLoopbackBytesSec;
+            for (const col of visNetCols) {
+              const td = entry.cells.get(col.id);
+              if (td) updateCellContent(col.id, td, p, false, true, true, nowMs, allowDigitalText);
+            }
+          }
+        }
+      }
+    }
+  }
+
   function updateAboutDiagnostics(snap) {
     if (!snap) return;
     if (snap.self) {
@@ -1459,75 +2042,94 @@
         ? `运行中 · ${(snap.network.etwEventsPerSec || 0).toFixed(0)} 事件/秒 · 丢失 ${snap.network.etwEventsLost || 0}`
         : (st === 'elevation_required' ? '未开启（需管理员权限）' : (st === 'paused_tier0' ? '后台已休眠' : (snap.network.perProcessNetError || '未启用')));
       setText('diagEtwStats', etwTxt);
-      setText('diagRuntimeStats', `${snap.network.isElevated ? '管理员权限' : '标准用户权限'} · 采样间隔 ${(state.settings.sampleIntervalMs / 1000).toFixed(0)} 秒`);
+      setText('diagRuntimeStats', `${snap.network.isElevated ? '管理员权限' : '标准用户权限'} · 采样间隔 ${fmtSampleIntervalLabel(state.settings.sampleIntervalMs)}`);
     }
   }
 
-  function updateOverviewKpis(snap) {
+  function updateOverviewKpis(snap, opts = {}) {
+    const updateText = opts.updateText !== false;
     const cpu = snap.cpu;
     const mem = snap.memory;
     const disk = snap.disk;
     const net = snap.network;
 
     if (cpu) {
-      setText('cpuEquivTag', `${cpu.equivCores.toFixed(2)} / ${cpu.logicalCores} 核`);
-      setText('kpiCpuTime', `${cpu.timePct.toFixed(1)}%`);
-      setText('kpiCpuSub', `效用 ${cpu.utilityPct.toFixed(0)}% · 用户 ${cpu.userPct.toFixed(1)}% · 内核 ${cpu.kernelPurePct.toFixed(1)}% · DPC ${cpu.dpcPct.toFixed(1)}%`);
-      setText('collapsedCpuVal', `${cpu.timePct.toFixed(1)}%`);
+      quantizeMeter(document.getElementById('collapsedCpuFill'), (cpu.timePct || 0) / 100, '_qMeter');
+      if (updateText) {
+        setText('cpuEquivTag', `${cpu.equivCores.toFixed(2)} / ${cpu.logicalCores} 核`);
+        setText('kpiCpuTime', `${cpu.timePct.toFixed(1)}%`);
+        setText('kpiCpuSub', `效用 ${cpu.utilityPct.toFixed(0)}% · 用户 ${cpu.userPct.toFixed(1)}% · 内核 ${cpu.kernelPurePct.toFixed(1)}% · DPC ${cpu.dpcPct.toFixed(1)}%`);
+        setText('collapsedCpuVal', `${cpu.timePct.toFixed(1)}%`);
+      }
     }
 
     if (mem) {
-      setText('kpiMemPhys', `${mem.physicalUsedPct.toFixed(1)}%`);
-      const memCard = document.getElementById('kpiMemSub')?.closest('.card');
-      const isNarrowMem = window.innerWidth <= 1060 || memCard?.classList.contains('is-narrow-card');
-      const memSubStr = isNarrowMem
-        ? `提交 ${mem.commitChargeGb.toFixed(1)}/${mem.commitLimitGb.toFixed(0)}G`
-        : `物理 ${mem.physicalUsedGb.toFixed(1)}/${mem.physicalTotalGb.toFixed(0)}G · 提交 ${mem.commitChargeGb.toFixed(1)}/${mem.commitLimitGb.toFixed(0)}G`;
-      setText('kpiMemSub', memSubStr);
-      setText('collapsedMemVal', `${mem.physicalUsedPct.toFixed(1)}%`);
+      quantizeMeter(document.getElementById('collapsedMemFill'), (mem.physicalUsedPct || 0) / 100, '_qMeter');
+      if (updateText) {
+        setText('kpiMemPhys', `${mem.physicalUsedPct.toFixed(1)}%`);
+        const memCard = document.getElementById('kpiMemSub')?.closest('.card');
+        const isNarrowMem = window.innerWidth <= 1060 || memCard?.classList.contains('is-narrow-card');
+        const memSubStr = isNarrowMem
+          ? `提交 ${mem.commitChargeGb.toFixed(1)}/${mem.commitLimitGb.toFixed(0)}G`
+          : `物理 ${mem.physicalUsedGb.toFixed(1)}/${mem.physicalTotalGb.toFixed(0)}G · 提交 ${mem.commitChargeGb.toFixed(1)}/${mem.commitLimitGb.toFixed(0)}G`;
+        setText('kpiMemSub', memSubStr);
+        setText('collapsedMemVal', `${mem.physicalUsedPct.toFixed(1)}%`);
 
-      const invTag = document.getElementById('memInversionTag');
-      if (invTag) {
-        if (mem.inversionCount > 0) {
-          invTag.hidden = false;
-          invTag.textContent = `▲ ${mem.inversionCount} 高提交`;
-        } else {
-          invTag.hidden = true;
+        const invTag = document.getElementById('memInversionTag');
+        if (invTag) {
+          if (mem.inversionCount > 0) {
+            invTag.hidden = false;
+            invTag.textContent = `▲ ${mem.inversionCount} 高提交`;
+          } else {
+            invTag.hidden = true;
+          }
         }
       }
     }
 
     if (disk) {
-      const diskStr = fmtDiskRate((disk.totalReadMbSec || 0) + (disk.totalWriteMbSec || 0));
-      setText('kpiDiskMini', `${diskStr} · ${(disk.maxLatencyMs || 0).toFixed(1)}ms`);
-      setText('collapsedDiskVal', diskStr);
+      const diskRate = (disk.totalReadMbSec || 0) + (disk.totalWriteMbSec || 0);
+      quantizeMeter(document.getElementById('collapsedDiskFill'), logScaleDiskMb(diskRate), '_qMeter');
+      if (updateText) {
+        const diskStr = fmtDiskRate(diskRate);
+        const effMode = getEffectiveHeaderMode();
+        const diskCardW = document.getElementById('kpiDiskMini')?.closest('.card')?.clientWidth || 0;
+        const conciseDiskMini = effMode === 'compact' || (diskCardW > 0 && diskCardW < 340);
+        setText('kpiDiskMini', conciseDiskMini ? diskStr : `${diskStr} · ${(disk.maxLatencyMs || 0).toFixed(1)}ms`);
+        setText('collapsedDiskVal', diskStr);
+      }
     }
 
     if (net) {
-      const physStr = fmtNetRateMbps((net.physicalDownMbps || 0) + (net.physicalUpMbps || 0), state.settings.netRateUnit);
-      const loopStr = fmtNetRateMbps((net.loopbackDownMbps || 0) + (net.loopbackUpMbps || 0), state.settings.netRateUnit);
-      setText('kpiNetMini', `${physStr} · 环回 ${loopStr}`);
-      setText('collapsedNetVal', physStr);
+      const physMbps = (net.physicalDownMbps || 0) + (net.physicalUpMbps || 0);
+      quantizeMeter(document.getElementById('collapsedNetFill'), logScaleNetBytes((physMbps * 1_000_000) / 8), '_qMeter');
+      if (updateText) {
+        const physStr = fmtNetRateMbps(physMbps, state.settings.netRateUnit);
+        const loopStr = fmtNetRateMbps((net.loopbackDownMbps || 0) + (net.loopbackUpMbps || 0), state.settings.netRateUnit);
+        const effMode = getEffectiveHeaderMode();
+        setText('kpiNetMini', effMode === 'compact' ? physStr : `${physStr} · 环回 ${loopStr}`);
+        setText('collapsedNetVal', physStr);
+      }
     }
   }
 
   function redrawEventDrivenCanvases() {
     if (!state.snapshot || state.activeView !== 'overview') return;
     const pal = Viz.getPalette();
-    const compact = isCompactCanvasMode();
+    const compactPanels = getEffectiveHeaderMode() === 'compact';
     const collapsed = isOverviewCollapsed();
 
     if (!collapsed) {
-      if (memViz) memViz.render(state.snapshot.memory, pal, { compact });
+      const diskCardNarrow = document.getElementById('kpiDiskMini')?.closest('.card')?.classList.contains('is-narrow-card');
+      const netCardNarrow = document.getElementById('kpiNetMini')?.closest('.card')?.classList.contains('is-narrow-card');
+      if (memViz) memViz.render(state.snapshot.memory, pal, { compact: compactPanels });
       if (diskViz) {
-        const diskData = state.snapshot.isReplay
-          ? state.snapshot.disk
-          : state.snapshot.disk;
-        diskViz.render(diskData, pal, { compact });
+        diskViz.render(state.snapshot.disk, pal, { compact: compactPanels, narrowCard: Boolean(diskCardNarrow) });
       }
       if (netViz) {
         netViz.render(state.snapshot.network, pal, {
-          compact,
+          compact: compactPanels,
+          narrowCard: Boolean(netCardNarrow),
           netRateUnit: state.settings.netRateUnit
         });
       }
@@ -1571,9 +2173,15 @@
       const badge = document.createElement('span');
       badge.className = 'tag';
       badge.hidden = true;
+      const badgeLabel = document.createElement('span');
+      badgeLabel.className = 'tag-label';
+      badgeLabel.hidden = true;
+      const badgeVal = document.createElement('span');
+      badgeVal.className = 'tag-val';
+      badge.append(badgeLabel, badgeVal);
       wrap.append(dot, nameSpan, svcSpan, badge);
       td.appendChild(wrap);
-      td._refs = { dot, nameSpan, svcSpan, badge };
+      td._refs = { dot, nameSpan, svcSpan, badge, badgeLabel, badgeVal };
     } else if (colId === 'spark') {
       const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
       svg.setAttribute('class', 'spark-svg');
@@ -1590,6 +2198,43 @@
       tag.className = 'tag';
       td.appendChild(tag);
       td._refs = { tag };
+    } else if (colId === 'cpu') {
+      const m = createMeterCellDom({ fillColor: 'var(--viz-cpu-p)' });
+      td.appendChild(m.cell);
+      td._refs = m;
+    } else if (colId === 'mem') {
+      const m = createMeterCellDom({ fillColor: 'var(--viz-mem-phys)' });
+      td.appendChild(m.cell);
+      td._refs = m;
+    } else if (colId === 'commit') {
+      const m = createMeterCellDom({
+        dual: true,
+        fillColor: 'var(--viz-mem-phys)',
+        secColor: 'var(--viz-mem-commit)'
+      });
+      td.appendChild(m.cell);
+      td._refs = m;
+    } else if (colId === 'disk' || colId === 'ioRead' || colId === 'ioWrite') {
+      const m = createMeterCellDom({
+        iconHtml: colId === 'disk' ? null : METER_SVG_DISK,
+        dirArrow: colId === 'disk',
+        dual: colId === 'disk',
+        fillColor: colId === 'ioWrite' ? 'var(--viz-disk-write)' : 'var(--viz-disk-read)',
+        secColor: colId === 'disk' ? 'var(--viz-disk-write)' : undefined
+      });
+      td.appendChild(m.cell);
+      td._refs = m;
+    } else if (colId === 'netTotal' || colId === 'netDown' || colId === 'netUp' || colId === 'netLoopback') {
+      const col = colId === 'netUp' ? 'var(--viz-net-up)' : (colId === 'netLoopback' ? 'var(--viz-net-loopback)' : 'var(--viz-net-down)');
+      const m = createMeterCellDom({
+        iconHtml: colId === 'netTotal' ? null : METER_SVG_NET,
+        dirArrow: colId === 'netTotal',
+        dual: colId === 'netTotal',
+        fillColor: col,
+        secColor: colId === 'netTotal' ? 'var(--viz-net-up)' : undefined
+      });
+      td.appendChild(m.cell);
+      td._refs = m;
     }
     return td;
   }
@@ -1598,8 +2243,13 @@
     const tr = document.createElement('tr');
     tr.dataset.key = p.key;
     const cells = new Map();
+    const fillerTd = document.createElement('td');
+    fillerTd.className = 'col-filler';
+    fillerTd.setAttribute('aria-hidden', 'true');
+    tr.appendChild(fillerTd);
 
-    syncRowVisibleColumns(tr, cells);
+    const entry = { tr, cells, fillerTd };
+    syncRowVisibleColumns(entry);
 
     tr.addEventListener('click', () => {
       const current = (state.snapshot?.processes || []).find(x => x.key === tr.dataset.key) || tr._lastProc;
@@ -1611,40 +2261,46 @@
       openInspectorDrawer(current, tr);
     });
 
-    return { tr, cells };
+    return entry;
   }
 
-  function syncRowVisibleColumns(tr, cells) {
+  function syncRowVisibleColumns(entry) {
+    const { tr, cells, fillerTd } = entry;
     const visCols = tables.process ? tables.process.getVisibleColumns() : PROCESS_COLUMNS.slice(0, 8);
     const visSet = new Set(visCols.map(c => c.id));
 
-    // Remove hidden cells from DOM without destroying row or cached cells
     for (const [id, td] of cells.entries()) {
-      if (!visSet.has(id) && td.parentNode === tr) {
-        tr.removeChild(td);
+      if (!visSet.has(id)) {
+        if (td.parentNode === tr) tr.removeChild(td);
+        cells.delete(id);
       }
     }
 
-    let prevTd = null;
+    if (fillerTd.parentNode !== tr || tr.lastElementChild !== fillerTd) {
+      tr.appendChild(fillerTd);
+    }
+
     for (const col of visCols) {
       let td = cells.get(col.id);
       if (!td) {
         td = createCellForColumn(col.id);
         cells.set(col.id, td);
       }
-      const expectedNext = prevTd ? prevTd.nextSibling : tr.firstChild;
-      if (td !== expectedNext) {
-        tr.insertBefore(td, expectedNext);
-      }
-      prevTd = td;
+      tr.insertBefore(td, fillerTd);
     }
   }
 
-  function updateCellContent(colId, td, p, isReplay, netActive, replayNetRecorded) {
+  function updateCellContent(colId, td, p, isReplay, netActive, replayNetRecorded, nowMs = performance.now(), allowText = true) {
     if (isReplay && REPLAY_UNSUPPORTED_COLS.has(colId)) {
+      applyHeatAttrAndGlyph(td, td._refs?.glyphEl, 0);
       if (colId === 'status' || colId === 'risk') {
         td._refs.tag.className = 'tag';
         td._refs.tag.textContent = '-';
+      } else if (td._refs?.textEl) {
+        if (td._refs.textEl.textContent !== '-') td._refs.textEl.textContent = '-';
+        td.style.color = 'var(--text-muted)';
+        quantizeMeter(td._refs.fill, 0, '_qFill');
+        if (td._refs.fillSec) quantizeMeter(td._refs.fillSec, 0, '_qSec');
       } else {
         if (td.textContent !== '-') td.textContent = '-';
         td.style.color = 'var(--text-muted)';
@@ -1652,11 +2308,13 @@
       return;
     }
 
+    const shouldWriteText = allowText || !td._hasTextInit;
+    td._hasTextInit = true;
     td.style.color = '';
 
     switch (colId) {
       case 'name': {
-        const { dot, nameSpan, svcSpan, badge } = td._refs;
+        const { dot, nameSpan, svcSpan, badge, badgeLabel, badgeVal } = td._refs;
         dot.className = `risk-dot risk-${p.riskLevel || 'L0'}`;
         if (nameSpan.textContent !== p.name) nameSpan.textContent = p.name;
 
@@ -1671,21 +2329,39 @@
         if (p.rowState === 'grace_exited') {
           badge.hidden = false;
           badge.className = 'tag warn';
-          badge.textContent = '已退出';
+          badgeLabel.hidden = true;
+          if (badgeLabel.textContent !== '') badgeLabel.textContent = '';
+          if (badgeVal.textContent !== '已退出') badgeVal.textContent = '已退出';
+          if (badge.hasAttribute('title')) badge.removeAttribute('title');
         } else if (p.rowState === 'grace_leaving') {
           badge.hidden = false;
           badge.className = 'tag';
-          badge.textContent = '静默';
+          badgeLabel.hidden = true;
+          if (badgeLabel.textContent !== '') badgeLabel.textContent = '';
+          if (badgeVal.textContent !== '静默') badgeVal.textContent = '静默';
+          if (badge.hasAttribute('title')) badge.removeAttribute('title');
         } else if (p.isSuspended) {
           badge.hidden = false;
           badge.className = 'tag info';
-          badge.textContent = '已挂起';
+          badgeLabel.hidden = true;
+          if (badgeLabel.textContent !== '') badgeLabel.textContent = '';
+          if (badgeVal.textContent !== '已挂起') badgeVal.textContent = '已挂起';
+          if (badge.hasAttribute('title')) badge.removeAttribute('title');
         } else if (p.isCommitInversion) {
+          const ratioTxt = `${(p.commitRatio || 0).toFixed(1)}×`;
+          const fullTitle = `高提交 ${ratioTxt}`;
           badge.hidden = false;
           badge.className = 'tag warn';
-          badge.textContent = `高提交 ${p.commitRatio.toFixed(1)}×`;
+          badgeLabel.hidden = false;
+          if (badgeLabel.textContent !== '高提交 ') badgeLabel.textContent = '高提交 ';
+          if (badgeVal.textContent !== ratioTxt) badgeVal.textContent = ratioTxt;
+          if (badge.title !== fullTitle) badge.title = fullTitle;
         } else {
           badge.hidden = true;
+          badgeLabel.hidden = true;
+          if (badgeLabel.textContent !== '') badgeLabel.textContent = '';
+          if (badgeVal.textContent !== '') badgeVal.textContent = '';
+          if (badge.hasAttribute('title')) badge.removeAttribute('title');
         }
         break;
       }
@@ -1693,39 +2369,66 @@
         if (td.textContent !== String(p.pid)) td.textContent = String(p.pid);
         break;
       case 'ppid':
-        td.style.color = '';
         if (td.textContent !== String(p.parentPid || '-')) td.textContent = String(p.parentPid || '-');
         break;
       case 'cpu': {
-        const txt = `${(p.cpuPct || 0).toFixed(1)}% (${(p.equivCores || 0).toFixed(1)}核)`;
-        if (td.textContent !== txt) td.textContent = txt;
-        td.style.color = p.cpuPct >= 25 ? 'var(--danger)' : (p.cpuPct >= 8 ? 'var(--warning)' : '');
+        const pct = p.cpuPct || 0;
+        const heat = evalCellHeat(`proc:${p.key}:cpu`, 'cpu', pct, isReplay, nowMs);
+        applyHeatAttrAndGlyph(td, td._refs.glyphEl, heat);
+        quantizeMeter(td._refs.fill, pct / 100, '_qFill');
+        if (shouldWriteText) {
+          const txt = `${pct.toFixed(1)}% (${(p.equivCores || 0).toFixed(1)}核)`;
+          if (td._refs.textEl.textContent !== txt) td._refs.textEl.textContent = txt;
+        }
         break;
       }
       case 'cpuUtil': {
-        td.style.color = '';
-        const txt = `${(p.cpuUtilityPct || 0).toFixed(1)}%`;
-        if (td.textContent !== txt) td.textContent = txt;
+        if (shouldWriteText) {
+          const txt = `${(p.cpuUtilityPct || 0).toFixed(1)}%`;
+          if (td.textContent !== txt) td.textContent = txt;
+        }
         break;
       }
       case 'spark':
         td._refs.poly.setAttribute('points', buildSparklinePoints(p.cpuHist));
         break;
       case 'mem': {
-        const txt = fmtMb(p.privateWsMb);
-        if (td.textContent !== txt) td.textContent = txt;
+        const wsMb = p.privateWsMb || 0;
+        const hostMb = Math.max(1024, (state.snapshot?.memory?.physicalTotalGb || 16) * 1024);
+        const memRule = {
+          t1: Math.max(hostMb * 0.08, 1536),
+          t2: Math.max(hostMb * 0.15, 4096),
+          t3: Math.max(hostMb * 0.30, 12288)
+        };
+        const heat = evalCellHeat(`proc:${p.key}:mem`, memRule, wsMb, isReplay, nowMs);
+        applyHeatAttrAndGlyph(td, td._refs.glyphEl, heat);
+        const rawRatio = clamp(wsMb / hostMb, 0, 1);
+        const barRatio = hostMb >= 32768 ? Math.sqrt(rawRatio) : Math.min(1, wsMb / Math.min(hostMb, 8192));
+        quantizeMeter(td._refs.fill, barRatio, '_qFill');
+        if (shouldWriteText) {
+          const txt = fmtMb(wsMb);
+          if (td._refs.textEl.textContent !== txt) td._refs.textEl.textContent = txt;
+        }
         break;
       }
       case 'workingSet': {
-        td.style.color = '';
-        const txt = fmtMb(p.workingSetMb);
-        if (td.textContent !== txt) td.textContent = txt;
+        if (shouldWriteText) {
+          const txt = fmtMb(p.workingSetMb);
+          if (td.textContent !== txt) td.textContent = txt;
+        }
         break;
       }
       case 'commit': {
-        const txt = `${fmtMb(p.commitMb)}${p.isCommitInversion ? ` (${p.commitRatio.toFixed(1)}×)` : ''}`;
-        if (td.textContent !== txt) td.textContent = txt;
-        td.style.color = p.isCommitInversion ? 'var(--warning)' : '';
+        const wsRatio = clamp(Math.log10(1 + (p.privateWsMb || 0) / 64) / 2.6, 0, 1);
+        const comRatio = clamp(Math.log10(1 + (p.commitMb || 0) / 64) / 2.6, 0, 1);
+        const heat = evalCommitInversionHeat(`proc:${p.key}:commitRatio`, p.commitRatio || 1, p.commitMb || 0, isReplay, nowMs);
+        applyHeatAttrAndGlyph(td, td._refs.glyphEl, heat);
+        quantizeMeter(td._refs.fill, wsRatio, '_qFill');
+        quantizeMeter(td._refs.fillSec, Math.max(wsRatio, comRatio), '_qSec');
+        if (shouldWriteText) {
+          const txt = fmtMb(p.commitMb);
+          if (td._refs.textEl.textContent !== txt) td._refs.textEl.textContent = txt;
+        }
         break;
       }
       case 'commitRatio': {
@@ -1734,22 +2437,36 @@
         td.style.color = p.isCommitInversion ? 'var(--warning)' : '';
         break;
       }
-      case 'disk': {
-        const txt = fmtDiskRate((p.ioReadMbSec || 0) + (p.ioWriteMbSec || 0));
-        if (td.textContent !== txt) td.textContent = txt;
-        td.style.color = ((p.ioReadMbSec || 0) + (p.ioWriteMbSec || 0)) < 0.05 ? 'var(--text-muted)' : '';
-        break;
-      }
-      case 'ioRead': {
-        const txt = fmtDiskRate(p.ioReadMbSec || 0);
-        if (td.textContent !== txt) td.textContent = txt;
-        td.style.color = (p.ioReadMbSec || 0) < 0.05 ? 'var(--text-muted)' : '';
-        break;
-      }
+      case 'disk':
+      case 'ioRead':
       case 'ioWrite': {
-        const txt = fmtDiskRate(p.ioWriteMbSec || 0);
-        if (td.textContent !== txt) td.textContent = txt;
-        td.style.color = (p.ioWriteMbSec || 0) < 0.05 ? 'var(--text-muted)' : '';
+        const rRate = p.ioReadMbSec || 0;
+        const wRate = p.ioWriteMbSec || 0;
+        const rate = colId === 'ioRead' ? rRate : (colId === 'ioWrite' ? wRate : (rRate + wRate));
+        const heat = evalCellHeat(`proc:${p.key}:${colId}`, 'disk', rate, isReplay, nowMs);
+        applyHeatAttrAndGlyph(td, td._refs.glyphEl, heat);
+        const totScale = logScaleDiskMb(rate);
+        if (colId === 'disk' && td._refs.fillSec) {
+          const rShare = rate > 0.001 ? (rRate / rate) : 0;
+          quantizeMeter(td._refs.fill, totScale * rShare, '_qFill');
+          quantizeMeter(td._refs.fillSec, totScale, '_qSec');
+        } else {
+          quantizeMeter(td._refs.fill, totScale, '_qFill');
+        }
+        if (td._refs.iconEl) td._refs.iconEl.hidden = rate < 0.05;
+        if (td._refs.dirEl) {
+          let arrow = '';
+          if (rate >= 0.05) {
+            arrow = wRate > rRate * 1.5 && wRate >= 0.05 ? '↗' : (rRate > wRate * 1.5 && rRate >= 0.05 ? '↘' : '⇅');
+          }
+          if (td._refs.dirEl.textContent !== arrow) td._refs.dirEl.textContent = arrow;
+          td._refs.dirEl.hidden = !arrow;
+        }
+        if (shouldWriteText) {
+          const txt = fmtDiskRate(rate);
+          if (td._refs.textEl.textContent !== txt) td._refs.textEl.textContent = txt;
+        }
+        td.style.color = (rate < 0.05 && heat === 0) ? 'var(--text-muted)' : '';
         break;
       }
       case 'netTotal':
@@ -1758,17 +2475,47 @@
       case 'netLoopback': {
         const canShowRate = isReplay ? replayNetRecorded : netActive;
         if (!canShowRate) {
+          applyHeatAttrAndGlyph(td, td._refs.glyphEl, 0);
+          quantizeMeter(td._refs.fill, 0, '_qFill');
+          if (td._refs.fillSec) quantizeMeter(td._refs.fillSec, 0, '_qSec');
+          if (td._refs.iconEl) td._refs.iconEl.hidden = true;
+          if (td._refs.dirEl) td._refs.dirEl.hidden = true;
           const fallbackTxt = isReplay ? '未记录' : '需管理员';
-          if (td.textContent !== fallbackTxt) td.textContent = fallbackTxt;
+          if (td._refs.textEl.textContent !== fallbackTxt) td._refs.textEl.textContent = fallbackTxt;
           td.style.color = 'var(--text-muted)';
           td.style.opacity = '1';
         } else {
-          const val = colId === 'netDown' ? p.netDownBytesSec
-            : (colId === 'netUp' ? p.netUpBytesSec
-              : (colId === 'netLoopback' ? p.netLoopbackBytesSec : p.netTotalBytesSec));
-          const txt = fmtNetRateBytes(val || 0, state.settings.netRateUnit);
-          if (td.textContent !== txt) td.textContent = txt;
-          td.style.color = (val || 0) < 1024 ? 'var(--text-muted)' : '';
+          const dVal = p.netDownBytesSec || 0;
+          const uVal = p.netUpBytesSec || 0;
+          const val = colId === 'netDown' ? dVal
+            : (colId === 'netUp' ? uVal
+              : (colId === 'netLoopback' ? (p.netLoopbackBytesSec || 0) : (p.netTotalBytesSec || 0)));
+          const mbSec = val / (1024 * 1024);
+          const heat = evalCellHeat(`proc:${p.key}:${colId}`, 'netRate', mbSec, isReplay, nowMs);
+          applyHeatAttrAndGlyph(td, td._refs.glyphEl, heat);
+          const totScale = logScaleNetBytes(val);
+          if (colId === 'netTotal' && td._refs.fillSec) {
+            const du = dVal + uVal;
+            const dShare = du > 0 ? (dVal / du) : 0;
+            quantizeMeter(td._refs.fill, totScale * dShare, '_qFill');
+            quantizeMeter(td._refs.fillSec, totScale, '_qSec');
+          } else {
+            quantizeMeter(td._refs.fill, totScale, '_qFill');
+          }
+          if (td._refs.iconEl) td._refs.iconEl.hidden = val < 1024;
+          if (td._refs.dirEl) {
+            let arrow = '';
+            if (val >= 1024) {
+              arrow = dVal > uVal * 1.5 && dVal >= 1024 ? '↓' : (uVal > dVal * 1.5 && uVal >= 1024 ? '↑' : '⇅');
+            }
+            if (td._refs.dirEl.textContent !== arrow) td._refs.dirEl.textContent = arrow;
+            td._refs.dirEl.hidden = !arrow;
+          }
+          if (shouldWriteText) {
+            const txt = fmtNetRateBytes(val, state.settings.netRateUnit);
+            if (td._refs.textEl.textContent !== txt) td._refs.textEl.textContent = txt;
+          }
+          td.style.color = (val < 1024 && heat === 0) ? 'var(--text-muted)' : '';
           td.style.opacity = '';
         }
         break;
@@ -1786,14 +2533,20 @@
         td.style.color = p.activeConnections > 0 ? '' : 'var(--text-muted)';
         break;
       }
-      case 'threads':
+      case 'threads': {
+        const thHeat = evalCellHeat(`proc:${p.key}:threads`, 'threads', p.threads || 0, isReplay, nowMs);
+        applyHeatAttrAndGlyph(td, null, thHeat);
         td.style.color = '';
         if (td.textContent !== String(p.threads || 0)) td.textContent = String(p.threads || 0);
         break;
-      case 'handles':
+      }
+      case 'handles': {
+        const hHeat = evalCellHeat(`proc:${p.key}:handles`, 'handles', p.handles || 0, isReplay, nowMs);
+        applyHeatAttrAndGlyph(td, null, hHeat);
         td.style.color = '';
         if (td.textContent !== String(p.handles || 0)) td.textContent = String(p.handles || 0);
         break;
+      }
       case 'status': {
         const tag = td._refs.tag;
         if (p.rowState === 'grace_exited') {
@@ -1858,7 +2611,7 @@
     }
   }
 
-  function updateProcessRowContent(entry, p, visCols, isReplay, netActive, replayNetRecorded) {
+  function updateProcessRowContent(entry, p, visCols, isReplay, netActive, replayNetRecorded, nowMs, allowText) {
     const { tr, cells } = entry;
     tr._lastProc = p;
     tr.classList.toggle('selected', state.selectedKey === p.key);
@@ -1866,28 +2619,29 @@
     tr.classList.toggle('row-grace-leaving', p.rowState === 'grace_leaving');
     tr.classList.toggle('row-grace-exited', p.rowState === 'grace_exited');
 
-    // Only update visible columns (0 DOM updates on hidden columns)
     for (const col of visCols) {
       const td = cells.get(col.id);
-      if (td) updateCellContent(col.id, td, p, isReplay, netActive, replayNetRecorded);
+      if (td) updateCellContent(col.id, td, p, isReplay, netActive, replayNetRecorded, nowMs, allowText);
     }
   }
 
   function syncAllProcessRowColumns() {
     for (const entry of rowDomMap.values()) {
-      syncRowVisibleColumns(entry.tr, entry.cells);
+      syncRowVisibleColumns(entry);
     }
     if (state.snapshot) {
-      patchProcessTable(state.snapshot);
+      patchProcessTable(state.snapshot, { updateText: true });
     }
   }
 
-  function patchProcessTable(snap) {
+  function patchProcessTable(snap, opts = {}) {
     const tbody = document.getElementById('procTableBody');
     const scrollEl = document.getElementById('procTableScroll');
     const emptyEl = document.getElementById('procEmptyState');
     if (!tbody || !snap) return;
 
+    const nowMs = performance.now();
+    const allowText = opts.updateText !== false;
     const prevScrollTop = scrollEl ? scrollEl.scrollTop : 0;
     const rawProcs = (snap.processes || []).filter(p => !state.terminatedKeys.has(p.key));
     const byKey = new Map(rawProcs.map(p => [p.key, p]));
@@ -1914,7 +2668,6 @@
           orderedProcs.push(p);
           seen.add(k);
         } else if (rowDomMap.has(k)) {
-          // NEVER delete locked DOM rows on IPC frame race
           const existing = rowDomMap.get(k);
           if (existing.tr._lastProc) {
             orderedProcs.push({ ...existing.tr._lastProc, rowState: 'grace_leaving' });
@@ -1943,7 +2696,7 @@
         entry = createProcessRow(p);
         rowDomMap.set(p.key, entry);
       }
-      updateProcessRowContent(entry, p, visCols, isReplay, netActive, replayNetRecorded);
+      updateProcessRowContent(entry, p, visCols, isReplay, netActive, replayNetRecorded, nowMs, allowText);
 
       const expectedNext = prevNode ? prevNode.nextSibling : tbody.firstChild;
       if (entry.tr !== expectedNext) {
@@ -1959,6 +2712,10 @@
       if (!activeKeys.has(k)) {
         if (entry.tr.parentNode === tbody) tbody.removeChild(entry.tr);
         rowDomMap.delete(k);
+        const prefix = `proc:${k}:`;
+        for (const hk of heatStateMap.keys()) {
+          if (hk.startsWith(prefix)) heatStateMap.delete(hk);
+        }
       }
     }
 
@@ -1966,9 +2723,18 @@
       scrollEl.scrollTop = prevScrollTop;
     }
 
-    // Empty state & Fixed 28px Footer Bar
     if (emptyEl) {
       emptyEl.hidden = orderedProcs.length > 0;
+      if (orderedProcs.length === 0) {
+        const msgEl = document.getElementById('procEmptyMessage');
+        if (msgEl) {
+          msgEl.textContent = state.restoredFilters.proc
+            ? '当前显示的是上次保存的筛选条件，未匹配到进程'
+            : '没有匹配的进程';
+        }
+        const clearBtn = document.getElementById('btnClearProcFilters');
+        if (clearBtn) clearBtn.classList.toggle('primary', Boolean(state.restoredFilters.proc));
+      }
     }
 
     const tail = snap.tail || {};
@@ -2086,14 +2852,15 @@
     updateDrawerHeader(proc);
     renderDrawerTabContent();
 
-    Bridge.invoke('process.inspect', { pid: proc.pid, createTime: proc.createTime }).then(res => {
+    Bridge.invoke('process.inspect', { pid: proc.pid, createTime: normalizeCreateTime(proc.createTime) }).then(res => {
       if (state.selectedKey !== proc.key) return;
       if (res.ok && res.data) {
         state.selectedDetail = res.data;
-        state.affinityDraftMask = BigInt(res.data.affinityMask || 0);
+        state.affinityDraftMask = parseBigIntSafe(res.data.affinityMask);
         renderDrawerTabContent();
       }
     });
+    saveWorkspacePatch({ drawerTab: state.drawerTab });
     syncHostViewState();
   }
 
@@ -2137,6 +2904,11 @@
     setText('dLiveWs', fmtMb(p.privateWsMb));
     setText('dLiveCommit', `${fmtMb(p.commitMb)} (${(p.commitRatio || 1).toFixed(1)}×)`);
     setText('dLiveIo', `读 ${(p.ioReadMbSec || 0).toFixed(2)} / 写 ${(p.ioWriteMbSec || 0).toFixed(2)} MB/s`);
+    quantizeMeter(document.getElementById('dLiveCpuBar'), (p.cpuPct || 0) / 100, '_qMeter');
+    const hostMb = Math.max(1024, (state.snapshot?.memory?.physicalTotalGb || 16) * 1024);
+    quantizeMeter(document.getElementById('dLiveWsBar'), Math.min(1, (p.privateWsMb || 0) / Math.min(hostMb, 8192)), '_qMeter');
+    quantizeMeter(document.getElementById('dLiveCommitBar'), Math.min(1, (p.commitMb || 0) / Math.min(hostMb * 1.5, 16384)), '_qMeter');
+    quantizeMeter(document.getElementById('dLiveIoBar'), logScaleDiskMb((p.ioReadMbSec || 0) + (p.ioWriteMbSec || 0)), '_qMeter');
   }
 
   function bindHoldButton(btn, holdMs, onComplete) {
@@ -2200,10 +2972,26 @@
         ${replayGuardHtml}
         ${drawerRecSlotHtml}
         <div class="kv-grid">
-          <div class="kv-box"><div class="kv-label">处理器占用与等效核</div><div class="kv-val mono" id="dLiveCpu">${(p.cpuPct || 0).toFixed(2)}% (${(p.equivCores || 0).toFixed(2)} 核)</div></div>
-          <div class="kv-box"><div class="kv-label">物理内存</div><div class="kv-val mono" id="dLiveWs">${fmtMb(p.privateWsMb)}</div></div>
-          <div class="kv-box"><div class="kv-label">虚拟提交</div><div class="kv-val mono" id="dLiveCommit">${fmtMb(p.commitMb)} (${(p.commitRatio || 1).toFixed(1)}×)</div></div>
-          <div class="kv-box"><div class="kv-label">磁盘 / 文件读写速率</div><div class="kv-val mono" id="dLiveIo">读 ${(p.ioReadMbSec || 0).toFixed(2)} / 写 ${(p.ioWriteMbSec || 0).toFixed(2)} MB/s</div></div>
+          <div class="kv-box drawer-kpi-box">
+            <div class="drawer-kpi-head">${METER_SVG_CPU}<span>处理器占用与等效核</span></div>
+            <div class="kv-val mono" id="dLiveCpu">${(p.cpuPct || 0).toFixed(2)}% (${(p.equivCores || 0).toFixed(2)} 核)</div>
+            <div class="lx-meter-track"><div class="lx-meter-fill" id="dLiveCpuBar" style="--lx-meter-fill-color:var(--viz-cpu-p);transform:scaleX(${clamp((p.cpuPct || 0) / 100, 0, 1).toFixed(3)})"></div></div>
+          </div>
+          <div class="kv-box drawer-kpi-box">
+            <div class="drawer-kpi-head">${METER_SVG_MEM}<span>物理内存</span></div>
+            <div class="kv-val mono" id="dLiveWs">${fmtMb(p.privateWsMb)}</div>
+            <div class="lx-meter-track"><div class="lx-meter-fill" id="dLiveWsBar" style="--lx-meter-fill-color:var(--viz-mem-phys);transform:scaleX(${clamp((p.privateWsMb || 0) / Math.min(Math.max(1024, (state.snapshot?.memory?.physicalTotalGb || 16) * 1024), 8192), 0, 1).toFixed(3)})"></div></div>
+          </div>
+          <div class="kv-box drawer-kpi-box">
+            <div class="drawer-kpi-head">${METER_SVG_COMMIT}<span>虚拟提交</span></div>
+            <div class="kv-val mono" id="dLiveCommit">${fmtMb(p.commitMb)} (${(p.commitRatio || 1).toFixed(1)}×)</div>
+            <div class="lx-meter-track"><div class="lx-meter-fill" id="dLiveCommitBar" style="--lx-meter-fill-color:var(--viz-mem-commit);transform:scaleX(${clamp((p.commitMb || 0) / Math.min(Math.max(1024, (state.snapshot?.memory?.physicalTotalGb || 16) * 1024) * 1.5, 16384), 0, 1).toFixed(3)})"></div></div>
+          </div>
+          <div class="kv-box drawer-kpi-box">
+            <div class="drawer-kpi-head">${METER_SVG_DISK}<span>磁盘 / 文件读写速率</span></div>
+            <div class="kv-val mono" id="dLiveIo">读 ${(p.ioReadMbSec || 0).toFixed(2)} / 写 ${(p.ioWriteMbSec || 0).toFixed(2)} MB/s</div>
+            <div class="lx-meter-track"><div class="lx-meter-fill" id="dLiveIoBar" style="--lx-meter-fill-color:var(--viz-disk-read);transform:scaleX(${logScaleDiskMb((p.ioReadMbSec || 0) + (p.ioWriteMbSec || 0)).toFixed(3)})"></div></div>
+          </div>
         </div>
         ${isL3 ? `<div class="code-box" style="border-color:var(--danger);color:var(--danger);">${esc(l3Notice)}</div>` : ''}
         <div class="card" style="padding:10px 12px;">
@@ -2246,7 +3034,7 @@
             dismissible: true,
             handoffOverrides: {
               selectedPid: p.pid,
-              selectedCreateTime: p.createTime,
+              selectedCreateTime: normalizeCreateTime(p.createTime),
               drawerTab: state.drawerTab,
               highlightTarget: { kind: 'process', id: String(p.pid), label: p.name }
             },
@@ -2305,13 +3093,14 @@
               updateSuspendedPill(state.suspendedLedgerCount + 1);
             } else if (cmd === 'process.resume') {
               p.isSuspended = false;
-              state.suspendedLedger = state.suspendedLedger.filter(x => !(x.pid === p.pid && x.createTime === p.createTime));
+              const ct = normalizeCreateTime(p.createTime);
+              state.suspendedLedger = state.suspendedLedger.filter(x => !(x.pid === p.pid && normalizeCreateTime(x.createTime) === ct));
               updateSuspendedPill(Math.max(0, state.suspendedLedgerCount - 1));
             } else if (cmd === 'process.setEcoMode') {
               p.isEcoMode = Boolean(payload.enable);
             }
             if (state.selectedKey === p.key) {
-              Bridge.invoke('process.inspect', { pid: p.pid, createTime: p.createTime }).then(ir => {
+              Bridge.invoke('process.inspect', { pid: p.pid, createTime: normalizeCreateTime(p.createTime) }).then(ir => {
                 if (state.selectedKey === p.key && ir.ok && ir.data) {
                   state.selectedDetail = ir.data;
                   renderDrawerTabContent();
@@ -2323,36 +3112,37 @@
         });
       };
 
+      const ct = normalizeCreateTime(p.createTime);
       const btnSusp = document.getElementById('actSuspend');
       if (btnSusp && !isL3) {
-        btnSusp.addEventListener('click', () => runCtrl(p.isSuspended ? 'process.resume' : 'process.suspend', { pid: p.pid, createTime: p.createTime, name: p.name }));
+        btnSusp.addEventListener('click', () => runCtrl(p.isSuspended ? 'process.resume' : 'process.suspend', { pid: p.pid, createTime: ct, name: p.name }));
       }
       const btnEco = document.getElementById('actEco');
       if (btnEco && !isL3) {
-        btnEco.addEventListener('click', () => runCtrl('process.setEcoMode', { pid: p.pid, createTime: p.createTime, name: p.name, enable: !p.isEcoMode }));
+        btnEco.addEventListener('click', () => runCtrl('process.setEcoMode', { pid: p.pid, createTime: ct, name: p.name, enable: !p.isEcoMode }));
       }
       const btnExp = document.getElementById('actRestartExplorer');
       if (btnExp && !isExited) {
-        btnExp.addEventListener('click', () => runCtrl('process.restartExplorer', { pid: p.pid, createTime: p.createTime }));
+        btnExp.addEventListener('click', () => runCtrl('process.restartExplorer', { pid: p.pid, createTime: ct }));
       }
 
       const btnKill = document.getElementById('actKill');
       const btnKillTree = document.getElementById('actKillTree');
       if (needHold) {
-        bindHoldButton(btnKill, 1200, () => runCtrl('process.terminate', { pid: p.pid, createTime: p.createTime, name: p.name }));
-        bindHoldButton(btnKillTree, 1200, () => runCtrl('process.terminateTree', { pid: p.pid, createTime: p.createTime, name: p.name }));
+        bindHoldButton(btnKill, 1200, () => runCtrl('process.terminate', { pid: p.pid, createTime: ct, name: p.name }));
+        bindHoldButton(btnKillTree, 1200, () => runCtrl('process.terminateTree', { pid: p.pid, createTime: ct, name: p.name }));
       } else if (!isL3) {
-        btnKill?.addEventListener('click', () => runCtrl('process.terminate', { pid: p.pid, createTime: p.createTime, name: p.name }));
-        btnKillTree?.addEventListener('click', () => runCtrl('process.terminateTree', { pid: p.pid, createTime: p.createTime, name: p.name }));
+        btnKill?.addEventListener('click', () => runCtrl('process.terminate', { pid: p.pid, createTime: ct, name: p.name }));
+        btnKillTree?.addEventListener('click', () => runCtrl('process.terminateTree', { pid: p.pid, createTime: ct, name: p.name }));
       }
 
       body.querySelectorAll('[data-pri]').forEach(btn => {
-        btn.addEventListener('click', () => runCtrl('process.setPriority', { pid: p.pid, createTime: p.createTime, name: p.name, level: btn.dataset.pri }));
+        btn.addEventListener('click', () => runCtrl('process.setPriority', { pid: p.pid, createTime: ct, name: p.name, level: btn.dataset.pri }));
       });
     } else if (state.drawerTab === 'affinity') {
       const cores = state.snapshot?.cpu?.cores || [];
-      const mask = state.affinityDraftMask || BigInt(d?.affinityMask || 0);
-      const sysMask = BigInt(d?.systemAffinityMask || 0);
+      const mask = state.affinityDraftMask || parseBigIntSafe(d?.affinityMask);
+      const sysMask = parseBigIntSafe(d?.systemAffinityMask);
 
       body.innerHTML = `
         ${replayGuardHtml}
@@ -2412,14 +3202,15 @@
 
       document.getElementById('affApply')?.addEventListener('click', () => {
         if (state.affinityDraftMask === 0n) { showToast('亲和性掩码不能为空', 'warn'); return; }
+        const ct = normalizeCreateTime(p.createTime);
         Bridge.invoke('process.setAffinity', {
-          pid: p.pid, createTime: p.createTime, name: p.name, mask: state.affinityDraftMask.toString()
+          pid: p.pid, createTime: ct, name: p.name, mask: state.affinityDraftMask.toString()
         }).then(res => {
           showToast(res.message || res.errorCode, res.ok ? 'ok' : 'err');
           if (res.ok && res.data) {
             state.drawerRecovery = null;
             populateRecoveryBar(document.getElementById('drawerRecoveryBar'), null);
-            updateMaskUI(BigInt(res.data.affinityMask || 0));
+            updateMaskUI(parseBigIntSafe(res.data.affinityMask));
           } else if (isElevatableError(res)) {
             state.drawerRecovery = {
               tone: 'warning',
@@ -2429,7 +3220,7 @@
               dismissible: true,
               handoffOverrides: {
                 selectedPid: p.pid,
-                selectedCreateTime: p.createTime,
+                selectedCreateTime: ct,
                 drawerTab: 'affinity',
                 highlightTarget: { kind: 'process', id: String(p.pid), label: p.name }
               },
@@ -2466,7 +3257,14 @@
         <div class="card" style="padding:10px 12px;">
           <div class="card-title" style="font-size:12.5px;">活跃网络连接 (${conns.length})</div>
           <div class="table-scroll" style="max-height:300px;margin-top:6px;">
-            <table class="proc-table">
+            <table class="drawer-conn-table">
+              <colgroup>
+                <col style="width:44px">
+                <col style="width:68px">
+                <col style="width:82px">
+                <col style="width:110px">
+                <col style="width:120px">
+              </colgroup>
               <thead><tr><th>协议</th><th>网络域</th><th>状态</th><th>本地端点</th><th>远端端点</th></tr></thead>
               <tbody>
                 ${conns.length ? conns.slice(0, 60).map(c => `
@@ -2528,7 +3326,7 @@
             showElevate: true,
             handoffOverrides: {
               selectedPid: p.pid,
-              selectedCreateTime: p.createTime,
+              selectedCreateTime: normalizeCreateTime(p.createTime),
               drawerTab: 'files',
               highlightTarget: { kind: 'process', id: String(p.pid), label: p.name }
             }
@@ -2566,29 +3364,105 @@
     }
   }
 
-  // ---------- Secondary Tables Rendering via DataTableController ----------
-  function renderGenericTableBody(tbodyId, tableCtrl, rowsData, cellBuilder, emptyColSpan, emptyText) {
+  // ---------- Secondary Tables Rendering via DataTableController (Keyed Patch + .col-filler) ----------
+  function syncSecondaryRowColumns(entry, visCols, createCellFn) {
+    const { tr, cells, fillerTd } = entry;
+    const visSet = new Set(visCols.map(c => c.id));
+    for (const [id, td] of cells.entries()) {
+      if (!visSet.has(id)) {
+        if (td.parentNode === tr) tr.removeChild(td);
+        cells.delete(id);
+      }
+    }
+    if (fillerTd.parentNode !== tr || tr.lastElementChild !== fillerTd) {
+      tr.appendChild(fillerTd);
+    }
+    for (const col of visCols) {
+      let td = cells.get(col.id);
+      if (!td) {
+        td = createCellFn(col);
+        if (col.align === 'right' && !td.classList.contains('num-col')) td.classList.add('num-col');
+        cells.set(col.id, td);
+      }
+      tr.insertBefore(td, fillerTd);
+    }
+  }
+
+  function patchKeyedTableBody(tbodyId, tableCtrl, rowsData, keyFn, createCellFn, updateCellFn, opts = {}) {
     const tbody = document.getElementById(tbodyId);
     if (!tbody || !tableCtrl) return;
     const visCols = tableCtrl.getVisibleColumns();
+    const list = Array.isArray(rowsData) ? rowsData : [];
 
-    if (!rowsData || rowsData.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="${Math.max(1, visCols.length)}" style="color:var(--text-muted);">${esc(emptyText)}</td></tr>`;
+    let rowMap = keyedTableRows.get(tbodyId);
+    if (!rowMap) {
+      rowMap = new Map();
+      keyedTableRows.set(tbodyId, rowMap);
+    }
+
+    if (list.length === 0) {
+      rowMap.clear();
+      if (opts.externalEmptyEl) {
+        tbody.replaceChildren();
+        opts.externalEmptyEl.hidden = false;
+        if (opts.emptyMsgEl) opts.emptyMsgEl.textContent = opts.emptyText || '';
+        if (opts.clearBtnEl) opts.clearBtnEl.classList.toggle('primary', Boolean(opts.restored));
+      } else {
+        tbody.innerHTML = `<tr><td colspan="${Math.max(1, visCols.length + 1)}" style="color:var(--text-muted);">${esc(opts.emptyText || '暂无数据')}</td></tr>`;
+      }
       return;
     }
 
-    const frag = document.createDocumentFragment();
-    rowsData.forEach((item, idx) => {
-      const tr = document.createElement('tr');
-      visCols.forEach(col => {
-        const td = document.createElement('td');
-        if (col.align === 'right') td.className = 'num-col';
-        cellBuilder(col.id, td, item, idx);
-        tr.appendChild(td);
-      });
-      frag.appendChild(tr);
-    });
-    tbody.replaceChildren(frag);
+    if (opts.externalEmptyEl) opts.externalEmptyEl.hidden = true;
+    const stalePlaceholder = tbody.querySelector('tr > td[colspan]')?.parentNode;
+    if (stalePlaceholder) tbody.removeChild(stalePlaceholder);
+
+    const activeKeys = new Set();
+    let prevNode = null;
+
+    for (let idx = 0; idx < list.length; idx++) {
+      const item = list[idx];
+      const rKey = String(keyFn(item, idx));
+      activeKeys.add(rKey);
+
+      let entry = rowMap.get(rKey);
+      if (!entry) {
+        const tr = document.createElement('tr');
+        const fillerTd = document.createElement('td');
+        fillerTd.className = 'col-filler';
+        fillerTd.setAttribute('aria-hidden', 'true');
+        tr.appendChild(fillerTd);
+        entry = { tr, cells: new Map(), fillerTd };
+        rowMap.set(rKey, entry);
+      }
+      entry.tr._item = item;
+      if (opts.onRowBind) opts.onRowBind(entry.tr, item, idx);
+
+      syncSecondaryRowColumns(entry, visCols, createCellFn);
+      for (const col of visCols) {
+        const td = entry.cells.get(col.id);
+        if (td) updateCellFn(col.id, td, item, idx, entry.tr);
+      }
+
+      const expectedNext = prevNode ? prevNode.nextSibling : tbody.firstChild;
+      if (entry.tr !== expectedNext) {
+        tbody.insertBefore(entry.tr, expectedNext);
+      }
+      prevNode = entry.tr;
+    }
+
+    for (const [k, entry] of rowMap.entries()) {
+      if (!activeKeys.has(k)) {
+        if (entry.tr.parentNode === tbody) tbody.removeChild(entry.tr);
+        rowMap.delete(k);
+        if (opts.heatPrefix) {
+          const pfx = `${opts.heatPrefix}:${k}:`;
+          for (const hk of heatStateMap.keys()) {
+            if (hk.startsWith(pfx)) heatStateMap.delete(hk);
+          }
+        }
+      }
+    }
   }
 
   function sortItems(items, sortBy, sortDesc, getters) {
@@ -2610,6 +3484,9 @@
     if (!cpu) return;
     setText('hwCpuSummary', `基准 ${cpu.baseClockGhz.toFixed(2)} GHz · 当前均值 ${cpu.currentFreqGhz.toFixed(2)} GHz · 效用 ${cpu.utilityPct.toFixed(0)}%`);
 
+    const nowMs = performance.now();
+    const isReplay = Boolean(snap.isReplay);
+    const maxTurboGhz = Math.max(4.5, (cpu.baseClockGhz || 3.2) * 1.45);
     const coreCtrl = tables.hwCores;
     const sortedCores = coreCtrl ? sortItems(cpu.cores || [], coreCtrl.sortBy, coreCtrl.sortDesc, {
       label: c => c.index,
@@ -2623,30 +3500,112 @@
       tempC: c => c.tempC ?? -1
     }) : (cpu.cores || []);
 
-    renderGenericTableBody('hwCoreTableBody', coreCtrl, sortedCores, (colId, td, c) => {
+    patchKeyedTableBody('hwCoreTableBody', coreCtrl, sortedCores, c => c.index, (col) => {
+      const td = document.createElement('td');
+      if (col.id === 'totalPct') {
+        const m = createMeterCellDom({
+          dual: true,
+          triple: true,
+          fillColor: 'var(--viz-cpu-p)',
+          secColor: 'var(--viz-cpu-kernel)',
+          tertColor: 'var(--danger)'
+        });
+        td.appendChild(m.cell);
+        td._refs = m;
+      } else if (col.id === 'userPct' || col.id === 'kernelPurePct' || col.id === 'dpcPct' || col.id === 'isrPct' || col.id === 'freqMhz' || col.id === 'tempC') {
+        const colTok = col.id === 'kernelPurePct' ? 'var(--viz-cpu-kernel)'
+          : ((col.id === 'dpcPct' || col.id === 'isrPct' || col.id === 'tempC') ? 'var(--warning)' : 'var(--viz-cpu-p)');
+        const m = createMeterCellDom({ fillColor: colTok });
+        td.appendChild(m.cell);
+        td._refs = m;
+      } else if (col.id === 'label') {
+        td.className = 'mono';
+      }
+      return td;
+    }, (colId, td, c) => {
       switch (colId) {
-        case 'label':
-          td.className = 'mono';
-          td.innerHTML = `<strong>${esc(c.label)}</strong> (#${c.index})`;
-          break;
-        case 'cluster': {
-          const txt = c.cluster === 'P' ? '性能核' : (c.cluster === 'E' ? '能效核' : '统一核');
-          td.innerHTML = `<span class="tag ${c.cluster === 'P' ? 'info' : 'ok'}">${txt}</span>`;
+        case 'label': {
+          const txt = `${c.label} (#${c.index})`;
+          if (td._cachedTxt !== txt) {
+            td._cachedTxt = txt;
+            td.innerHTML = `<strong>${esc(c.label)}</strong> (#${c.index})`;
+          }
           break;
         }
-        case 'totalPct': td.textContent = `${c.totalPct.toFixed(1)}%`; break;
-        case 'userPct': td.textContent = `${c.userPct.toFixed(1)}%`; break;
-        case 'kernelPurePct': td.textContent = `${c.kernelPurePct.toFixed(1)}%`; break;
-        case 'dpcPct': td.textContent = `${c.dpcPct.toFixed(1)}%`; break;
-        case 'isrPct': td.textContent = `${c.isrPct.toFixed(1)}%`; break;
-        case 'freqMhz': td.textContent = `${c.freqGhz.toFixed(2)} GHz`; break;
-        case 'tempC':
-          td.style.color = c.tempC != null ? '' : 'var(--text-muted)';
-          td.textContent = c.tempC != null ? `${c.tempC}°C` : '-';
-          td.title = c.tempC == null ? '未检测到核心温度传感器' : '';
+        case 'cluster': {
+          const key = c.cluster || 'U';
+          if (td._cachedCluster !== key) {
+            td._cachedCluster = key;
+            const txt = c.cluster === 'P' ? '性能核' : (c.cluster === 'E' ? '能效核' : '统一核');
+            td.innerHTML = `<span class="tag ${c.cluster === 'P' ? 'info' : 'ok'}">${txt}</span>`;
+          }
           break;
+        }
+        case 'totalPct': {
+          const u = c.userPct || 0;
+          const k = c.kernelPurePct || 0;
+          const d = (c.dpcPct || 0) + (c.isrPct || 0);
+          const tot = c.totalPct || 0;
+          const heat = evalCellHeat(`core:${c.index}:load`, 'coreLoad', tot, isReplay, nowMs);
+          applyHeatAttrAndGlyph(td, td._refs.glyphEl, heat);
+          quantizeMeter(td._refs.fill, u / 100, '_qFill');
+          quantizeMeter(td._refs.fillSec, (u + k) / 100, '_qSec');
+          quantizeMeter(td._refs.fillTert, (u + k + d) / 100, '_qTert');
+          const txt = `${tot.toFixed(1)}%`;
+          if (td._refs.textEl.textContent !== txt) td._refs.textEl.textContent = txt;
+          break;
+        }
+        case 'userPct': {
+          const v = c.userPct || 0;
+          quantizeMeter(td._refs.fill, v / 100, '_qFill');
+          const txt = `${v.toFixed(1)}%`;
+          if (td._refs.textEl.textContent !== txt) td._refs.textEl.textContent = txt;
+          break;
+        }
+        case 'kernelPurePct': {
+          const v = c.kernelPurePct || 0;
+          quantizeMeter(td._refs.fill, v / 100, '_qFill');
+          const txt = `${v.toFixed(1)}%`;
+          if (td._refs.textEl.textContent !== txt) td._refs.textEl.textContent = txt;
+          break;
+        }
+        case 'dpcPct':
+        case 'isrPct': {
+          const v = colId === 'dpcPct' ? (c.dpcPct || 0) : (c.isrPct || 0);
+          const heat = evalCellHeat(`core:${c.index}:${colId}`, 'coreDpc', v, isReplay, nowMs);
+          applyHeatAttrAndGlyph(td, td._refs.glyphEl, heat);
+          quantizeMeter(td._refs.fill, Math.min(1, v / 15), '_qFill');
+          const txt = `${v.toFixed(1)}%`;
+          if (td._refs.textEl.textContent !== txt) td._refs.textEl.textContent = txt;
+          break;
+        }
+        case 'freqMhz': {
+          const ghz = c.freqGhz || 0;
+          quantizeMeter(td._refs.fill, ghz / maxTurboGhz, '_qFill');
+          const txt = `${ghz.toFixed(2)} GHz`;
+          if (td._refs.textEl.textContent !== txt) td._refs.textEl.textContent = txt;
+          break;
+        }
+        case 'tempC': {
+          if (c.tempC != null) {
+            const heat = evalCellHeat(`core:${c.index}:temp`, 'coreTemp', c.tempC, isReplay, nowMs);
+            applyHeatAttrAndGlyph(td, td._refs.glyphEl, heat);
+            quantizeMeter(td._refs.fill, c.tempC / 105, '_qFill');
+            td.style.color = '';
+            const txt = `${c.tempC}°C`;
+            if (td._refs.textEl.textContent !== txt) td._refs.textEl.textContent = txt;
+            td.title = '';
+          } else {
+            applyHeatAttrAndGlyph(td, td._refs.glyphEl, 0);
+            quantizeMeter(td._refs.fill, 0, '_qFill');
+            td.style.color = 'var(--text-muted)';
+            if (td._refs.textEl.textContent !== '-') td._refs.textEl.textContent = '-';
+            td.title = '未检测到核心温度传感器';
+          }
+          break;
+        }
       }
-    }, 9, '暂无核心采样数据');
+    }, { emptyText: '暂无核心采样数据', heatPrefix: 'core' });
 
     const gpuBox = document.getElementById('hwGpuContainer');
     const gpuTag = document.getElementById('hwGpuSourceTag');
@@ -2704,35 +3663,103 @@
       capacity: d => d.totalGb > 0 ? d.freeGb : -1
     }) : drives;
 
-    renderGenericTableBody('hwDiskTableBody', diskCtrl, sortedDrives, (colId, td, d) => {
+    patchKeyedTableBody('hwDiskTableBody', diskCtrl, sortedDrives, d => d.name, (col) => {
+      const td = document.createElement('td');
+      if (col.id === 'drive') {
+        td.className = 'mono';
+      } else if (col.id === 'readMbSec' || col.id === 'writeMbSec') {
+        const mtr = createMeterCellDom({ fillColor: col.id === 'writeMbSec' ? 'var(--viz-disk-write)' : 'var(--viz-disk-read)' });
+        td.appendChild(mtr.cell);
+        td._refs = mtr;
+      } else if (col.id === 'latencyMs') {
+        const mtr = createMeterCellDom({ fillColor: 'var(--warning)' });
+        td.appendChild(mtr.cell);
+        td._refs = mtr;
+      } else if (col.id === 'capacity') {
+        const mtr = createMeterCellDom({ iconHtml: METER_SVG_VOL, fillColor: 'var(--accent)' });
+        mtr.track.style.height = '4px';
+        td.appendChild(mtr.cell);
+        td._refs = mtr;
+      }
+      return td;
+    }, (colId, td, d) => {
       switch (colId) {
-        case 'drive':
-          td.className = 'mono';
-          td.innerHTML = `<strong>${esc(d.name)}</strong> ${esc(d.label)}`;
+        case 'drive': {
+          const txt = `${d.name} ${d.label || ''}`;
+          if (td._cachedTxt !== txt) {
+            td._cachedTxt = txt;
+            td.innerHTML = `<strong>${esc(d.name)}</strong> ${esc(d.label)}`;
+          }
           break;
-        case 'readMbSec': td.textContent = `${d.readMbSec.toFixed(2)} MB/s`; break;
-        case 'writeMbSec': td.textContent = `${d.writeMbSec.toFixed(2)} MB/s`; break;
-        case 'iops': td.textContent = String(Math.round(d.readIops + d.writeIops)); break;
-        case 'latencyMs':
-          td.style.color = d.avgLatencyMs >= 25 ? 'var(--warning)' : '';
-          td.textContent = `${d.avgLatencyMs.toFixed(2)} ms`;
+        }
+        case 'readMbSec': {
+          const v = d.readMbSec || 0;
+          const heat = evalCellHeat(`disk:${d.name}:r`, 'diskBw', v, isReplay, nowMs);
+          applyHeatAttrAndGlyph(td, td._refs.glyphEl, heat);
+          quantizeMeter(td._refs.fill, logScaleDiskMb(v), '_qFill');
+          const txt = `${v.toFixed(2)} MB/s`;
+          if (td._refs.textEl.textContent !== txt) td._refs.textEl.textContent = txt;
           break;
-        case 'queueDepth': td.textContent = d.queueDepth.toFixed(2); break;
-        case 'capacity':
-          td.textContent = d.totalGb > 0 ? `${d.freeGb.toFixed(0)} / ${d.totalGb.toFixed(0)} GB` : '-';
-          if (d.totalGb <= 0) {
+        }
+        case 'writeMbSec': {
+          const v = d.writeMbSec || 0;
+          const heat = evalCellHeat(`disk:${d.name}:w`, 'diskBw', v, isReplay, nowMs);
+          applyHeatAttrAndGlyph(td, td._refs.glyphEl, heat);
+          quantizeMeter(td._refs.fill, logScaleDiskMb(v), '_qFill');
+          const txt = `${v.toFixed(2)} MB/s`;
+          if (td._refs.textEl.textContent !== txt) td._refs.textEl.textContent = txt;
+          break;
+        }
+        case 'iops': {
+          const txt = String(Math.round(d.readIops + d.writeIops));
+          if (td.textContent !== txt) td.textContent = txt;
+          break;
+        }
+        case 'latencyMs': {
+          const ms = d.avgLatencyMs || 0;
+          const heat = evalCellHeat(`disk:${d.name}:lat`, 'diskLat', ms, isReplay, nowMs);
+          applyHeatAttrAndGlyph(td, td._refs.glyphEl, heat);
+          quantizeMeter(td._refs.fill, Math.min(1, ms / 60), '_qFill');
+          const txt = `${ms.toFixed(2)} ms`;
+          if (td._refs.textEl.textContent !== txt) td._refs.textEl.textContent = txt;
+          break;
+        }
+        case 'queueDepth': {
+          const qHeat = evalCellHeat(`disk:${d.name}:q`, 'diskQueue', d.queueDepth || 0, isReplay, nowMs);
+          applyHeatAttrAndGlyph(td, null, qHeat);
+          const txt = d.queueDepth.toFixed(2);
+          if (td.textContent !== txt) td.textContent = txt;
+          break;
+        }
+        case 'capacity': {
+          if (d.totalGb > 0) {
+            const usedPct = clamp((1 - d.freeGb / d.totalGb) * 100, 0, 100);
+            const heat = evalCellHeat(`disk:${d.name}:cap`, 'volUsedPct', usedPct, isReplay, nowMs);
+            applyHeatAttrAndGlyph(td, td._refs.glyphEl, heat);
+            quantizeMeter(td._refs.fill, usedPct / 100, '_qFill');
+            td.style.color = '';
+            td.title = '';
+            const txt = `${d.freeGb.toFixed(0)} / ${d.totalGb.toFixed(0)} GB`;
+            if (td._refs.textEl.textContent !== txt) td._refs.textEl.textContent = txt;
+          } else {
+            applyHeatAttrAndGlyph(td, td._refs.glyphEl, 0);
+            quantizeMeter(td._refs.fill, 0, '_qFill');
             td.style.color = 'var(--text-muted)';
+            if (td._refs.textEl.textContent !== '-') td._refs.textEl.textContent = '-';
             td.title = '未读取到卷容量信息';
           }
           break;
+        }
       }
-    }, 7, '暂无磁盘数据');
+    }, { emptyText: '暂无磁盘数据', heatPrefix: 'disk' });
   }
 
   function renderNetworkView(snap) {
     const net = snap.network;
     if (!net) return;
     const unit = state.settings.netRateUnit;
+    const nowMs = performance.now();
+    const isReplay = Boolean(snap.isReplay);
     setText('netAdapterSummary',
       `物理 ↓${fmtNetRateMbps(net.physicalDownMbps, unit)} ↑${fmtNetRateMbps(net.physicalUpMbps, unit)} · 环回 ${fmtNetRateMbps((net.loopbackDownMbps || 0) + (net.loopbackUpMbps || 0), unit)} · TCP ${net.activeTcpCount} / UDP ${net.activeUdpCount}`);
 
@@ -2747,80 +3774,145 @@
         const isVirt = !isLoop && Boolean(a.isVirtual ?? a.isVirtualAdapter);
         const tagCls = isLoop ? 'info' : (isVirt ? '' : 'ok');
         const tagText = isLoop ? '环回' : (isVirt ? '虚拟' : '物理');
+        const iconSvg = isLoop ? ADAPTER_SVG_LOOP : (isVirt ? ADAPTER_SVG_VIRT : ADAPTER_SVG_PHYS);
+        const downScale = logScaleNetBytes(((a.downMbps || 0) * 1_000_000) / 8);
+        const upScale = logScaleNetBytes(((a.upMbps || 0) * 1_000_000) / 8);
         return `
         <div class="kv-box">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-            <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(a.name)}</strong>
+            <span style="display:inline-flex;align-items:center;gap:6px;min-width:0;color:var(--accent);">${iconSvg}<strong style="color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(a.name)}</strong></span>
             <span class="tag ${tagCls}">${tagText}</span>
           </div>
           <div class="card-sub" style="margin:3px 0 6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(a.description)}</div>
-          <div class="mono" style="font-size:12.5px;">↓ ${fmtNetRateMbps(a.downMbps, unit)} / ↑ ${fmtNetRateMbps(a.upMbps, unit)}</div>
-          <div class="mono" style="font-size:11px;color:var(--text-muted);margin-top:2px;">累计 ↓${a.totalDownMb.toFixed(1)} MB · ↑${a.totalUpMb.toFixed(1)} MB${a.linkSpeedMbps > 0 ? ` · ${a.linkSpeedMbps} Mbps 链路` : ''}</div>
+          <div class="net-adapter-meter-row">
+            <div class="net-adapter-meter-line">
+              <span class="net-adapter-meter-label mono" style="color:var(--viz-net-down);">↓下</span>
+              <span class="lx-meter-track"><span class="lx-meter-fill" style="--lx-meter-fill-color:var(--viz-net-down);transform:scaleX(${downScale.toFixed(3)})"></span></span>
+              <span class="mono" style="font-size:11.5px;white-space:nowrap;flex:none;">${fmtNetRateMbps(a.downMbps, unit)}</span>
+            </div>
+            <div class="net-adapter-meter-line">
+              <span class="net-adapter-meter-label mono" style="color:var(--viz-net-up);">↑上</span>
+              <span class="lx-meter-track"><span class="lx-meter-fill" style="--lx-meter-fill-color:var(--viz-net-up);transform:scaleX(${upScale.toFixed(3)})"></span></span>
+              <span class="mono" style="font-size:11.5px;white-space:nowrap;flex:none;">${fmtNetRateMbps(a.upMbps, unit)}</span>
+            </div>
+          </div>
+          <div class="mono" style="font-size:11px;color:var(--text-muted);margin-top:4px;">累计 ↓${a.totalDownMb.toFixed(1)} MB · ↑${a.totalUpMb.toFixed(1)} MB${a.linkSpeedMbps > 0 ? ` · ${a.linkSpeedMbps} Mbps 链路` : ''}</div>
         </div>`;
       }).join('');
     }
 
-    const q = (state.netSearch || '').trim().toLowerCase();
-    const filtered = (net.connections || []).filter(c => {
-      if (state.netDomain !== 'ALL' && c.domain !== state.netDomain) return false;
-      if (!q) return true;
-      const portQ = q.startsWith(':') ? q.slice(1) : q;
-      return (c.processName || '').toLowerCase().includes(q) ||
-        String(c.pid).includes(q) ||
-        String(c.localPort) === portQ ||
-        String(c.remotePort) === portQ ||
-        (c.localAddress || '').toLowerCase().includes(q) ||
-        (c.remoteAddress || '').toLowerCase().includes(q);
-    });
-
     const netCtrl = tables.networkConn;
-    const sorted = netCtrl ? sortItems(filtered, netCtrl.sortBy, netCtrl.sortDesc, {
-      processName: c => c.processName,
-      pid: c => c.pid,
-      protocol: c => c.protocol,
-      state: c => c.state,
-      domain: c => NET_DOMAIN_LABELS[c.domain] || c.domain,
-      downBytesSec: c => c.downBytesSec || 0,
-      upBytesSec: c => c.upBytesSec || 0,
-      localEndpoint: c => `${c.localAddress}:${c.localPort}`,
-      remoteEndpoint: c => `${c.remoteAddress}:${c.remotePort}`
-    }) : filtered;
+    const rawConns = net.connections || [];
+    let list;
+    if (Bridge.hasHost()) {
+      list = rawConns;
+    } else {
+      const q = (state.netSearch || '').trim().toLowerCase();
+      const filtered = rawConns.filter(c => {
+        if (state.netDomain !== 'ALL' && c.domain !== state.netDomain) return false;
+        if (!q) return true;
+        const portQ = q.startsWith(':') ? q.slice(1) : q;
+        return (c.processName || '').toLowerCase().includes(q) ||
+          String(c.pid).includes(q) ||
+          String(c.localPort) === portQ ||
+          String(c.remotePort) === portQ ||
+          (c.localAddress || '').toLowerCase().includes(q) ||
+          (c.remoteAddress || '').toLowerCase().includes(q);
+      });
+      list = netCtrl ? sortItems(filtered, netCtrl.sortBy, netCtrl.sortDesc, {
+        processName: c => c.processName,
+        pid: c => c.pid,
+        protocol: c => c.protocol,
+        state: c => c.state,
+        domain: c => NET_DOMAIN_LABELS[c.domain] || c.domain,
+        downBytesSec: c => c.downBytesSec || 0,
+        upBytesSec: c => c.upBytesSec || 0,
+        localEndpoint: c => `${c.localAddress}:${c.localPort}`,
+        remoteEndpoint: c => `${c.remoteAddress}:${c.remotePort}`
+      }) : filtered;
+    }
 
-    renderGenericTableBody('netConnTableBody', netCtrl, sorted.slice(0, 160), (colId, td, c) => {
-      switch (colId) {
-        case 'processName': td.innerHTML = `<strong>${esc(c.processName)}</strong>`; break;
-        case 'pid': td.textContent = String(c.pid); break;
-        case 'protocol': td.className = 'mono'; td.textContent = c.protocol; break;
-        case 'state': td.className = 'mono'; td.textContent = c.state; break;
-        case 'domain':
-          td.innerHTML = `<span class="tag ${c.domain === 'WAN' ? 'warn' : (c.domain === 'LAN' ? 'ok' : 'info')}">${esc(NET_DOMAIN_LABELS[c.domain] || c.domain)}</span>`;
-          break;
-        case 'downBytesSec':
-          if (!netActive) {
-            td.style.color = 'var(--text-muted)';
-            td.textContent = '需管理员';
-          } else {
-            td.textContent = fmtNetRateBytes(c.downBytesSec || 0, unit);
-          }
-          break;
-        case 'upBytesSec':
-          if (!netActive) {
-            td.style.color = 'var(--text-muted)';
-            td.textContent = '需管理员';
-          } else {
-            td.textContent = fmtNetRateBytes(c.upBytesSec || 0, unit);
-          }
-          break;
-        case 'localEndpoint':
+    const shownList = list.slice(0, 200);
+    const totalCount = typeof net.totalConnectionCount === 'number' ? net.totalConnectionCount : rawConns.length;
+    const filteredCount = typeof net.filteredConnectionCount === 'number' ? net.filteredConnectionCount : list.length;
+    setText('netFooterSummary', `已显示 ${shownList.length} / 共 ${filteredCount} 条匹配（总计 ${totalCount} 条连接）`);
+
+    patchKeyedTableBody('netConnTableBody', netCtrl, shownList,
+      (c, i) => `${c.protocol}:${c.pid}:${c.localAddress}:${c.localPort}:${c.remoteAddress}:${c.remotePort}:${i}`,
+      (col) => {
+        const td = document.createElement('td');
+        if (col.id === 'protocol' || col.id === 'state' || col.id === 'localEndpoint' || col.id === 'remoteEndpoint') {
           td.className = 'mono';
-          td.textContent = `${c.localAddress}:${c.localPort}`;
-          break;
-        case 'remoteEndpoint':
-          td.className = 'mono';
-          td.textContent = `${c.remoteAddress}${c.remotePort ? ':' + c.remotePort : ''}`;
-          break;
-      }
-    }, 9, '无匹配网络连接');
+        } else if (col.id === 'downBytesSec' || col.id === 'upBytesSec') {
+          const mtr = createMeterCellDom({ fillColor: col.id === 'upBytesSec' ? 'var(--viz-net-up)' : 'var(--viz-net-down)' });
+          td.appendChild(mtr.cell);
+          td._refs = mtr;
+        }
+        return td;
+      }, (colId, td, c, i) => {
+        switch (colId) {
+          case 'processName':
+            if (td._cachedName !== c.processName) {
+              td._cachedName = c.processName;
+              td.innerHTML = `<strong>${esc(c.processName)}</strong>`;
+            }
+            break;
+          case 'pid':
+            if (td.textContent !== String(c.pid)) td.textContent = String(c.pid);
+            break;
+          case 'protocol':
+            if (td.textContent !== c.protocol) td.textContent = c.protocol;
+            break;
+          case 'state':
+            if (td.textContent !== c.state) td.textContent = c.state;
+            break;
+          case 'domain': {
+            if (td._cachedDom !== c.domain) {
+              td._cachedDom = c.domain;
+              const domSvg = c.domain === 'WAN' ? DOMAIN_SVG_WAN : (c.domain === 'LAN' ? DOMAIN_SVG_LAN : (c.domain === 'LISTEN' ? DOMAIN_SVG_LISTEN : DOMAIN_SVG_LOOP));
+              const cls = c.domain === 'WAN' ? 'warn' : (c.domain === 'LAN' ? 'ok' : 'info');
+              td.innerHTML = `<span class="tag ${cls}">${domSvg}<span>${esc(NET_DOMAIN_LABELS[c.domain] || c.domain)}</span></span>`;
+            }
+            break;
+          }
+          case 'downBytesSec':
+          case 'upBytesSec': {
+            if (!netActive) {
+              applyHeatAttrAndGlyph(td, td._refs.glyphEl, 0);
+              quantizeMeter(td._refs.fill, 0, '_qFill');
+              td.style.color = 'var(--text-muted)';
+              if (td._refs.textEl.textContent !== '需管理员') td._refs.textEl.textContent = '需管理员';
+            } else {
+              const val = colId === 'upBytesSec' ? (c.upBytesSec || 0) : (c.downBytesSec || 0);
+              const connHeatKey = `conn:${c.protocol}:${c.pid}:${c.localAddress}:${c.localPort}:${c.remoteAddress}:${c.remotePort}:${i}:${colId}`;
+              const heat = evalCellHeat(connHeatKey, 'connRate', val / (1024 * 1024), isReplay, nowMs);
+              applyHeatAttrAndGlyph(td, td._refs.glyphEl, heat);
+              quantizeMeter(td._refs.fill, logScaleNetBytes(val), '_qFill');
+              td.style.color = val < 1024 && heat === 0 ? 'var(--text-muted)' : '';
+              const txt = fmtNetRateBytes(val, unit);
+              if (td._refs.textEl.textContent !== txt) td._refs.textEl.textContent = txt;
+            }
+            break;
+          }
+          case 'localEndpoint': {
+            const txt = `${c.localAddress}:${c.localPort}`;
+            if (td.textContent !== txt) td.textContent = txt;
+            break;
+          }
+          case 'remoteEndpoint': {
+            const txt = `${c.remoteAddress}${c.remotePort ? ':' + c.remotePort : ''}`;
+            if (td.textContent !== txt) td.textContent = txt;
+            break;
+          }
+        }
+      }, {
+        externalEmptyEl: document.getElementById('netEmptyState'),
+        emptyMsgEl: document.getElementById('netEmptyMessage'),
+        clearBtnEl: document.getElementById('btnClearNetFilters'),
+        restored: state.restoredFilters.net,
+        emptyText: state.restoredFilters.net ? '当前显示的是上次保存的网络筛选条件，未匹配到连接' : '无匹配网络连接',
+        heatPrefix: 'conn'
+      });
   }
 
   function renderStartupElevationBar() {
@@ -2912,40 +4004,19 @@
       actions: x => x.enabled ? 1 : 0
     }) : (state.startupItems || []);
 
-    renderGenericTableBody('startupTableBody', ctrl, sorted, (colId, td, item) => {
-      const tr = td.parentNode;
-      if (tr && !tr.dataset.startupId) tr.dataset.startupId = item.id || `${item.scope}:${item.name}`;
-      switch (colId) {
-        case 'name':
-          td.innerHTML = `<div class="proc-name-main">${esc(item.name)}</div><div class="proc-meta-sub mono">${esc(item.command)}</div>`;
-          break;
-        case 'scope': {
-          const label = STARTUP_SCOPE_LABELS[item.scope] || item.scopeLabel || item.scope;
-          td.innerHTML = `<span class="tag">${esc(label)}</span>`;
-          break;
-        }
-        case 'status':
-          td.innerHTML = `<span class="tag ${item.enabled ? 'ok' : 'warn'}">${item.enabled ? '已启用' : '已禁用'}</span>`;
-          break;
-        case 'actions': {
+    patchKeyedTableBody('startupTableBody', ctrl, sorted,
+      item => item.id || `${item.scope}:${item.name}`,
+      (col) => {
+        const td = document.createElement('td');
+        if (col.id === 'actions') {
           const btn = document.createElement('button');
           btn.type = 'button';
           btn.className = 'tool-btn';
           btn.style.height = '26px';
-          if (!state.isElevated && item.requiresElevation === true) {
-            const shield = document.createElement('span');
-            shield.className = 'btn-shield-icon';
-            shield.setAttribute('aria-hidden', 'true');
-            shield.innerHTML = SHIELD_SMALL_SVG;
-            btn.appendChild(shield);
-            Portal.attachTooltip(btn, () => '修改此系统级启动项需要管理员权限', { delayMs: 500, preferY: 'bottom' });
-          }
-          const lblSpan = document.createElement('span');
-          lblSpan.textContent = item.enabled ? '禁用' : '启用';
-          btn.appendChild(lblSpan);
-
           btn.addEventListener('click', () => {
-            Bridge.invoke('startup.toggle', { scope: item.scope, name: item.name, enable: !item.enabled }).then(res => {
+            const cur = td.closest('tr')?._item;
+            if (!cur) return;
+            Bridge.invoke('startup.toggle', { scope: cur.scope, name: cur.name, enable: !cur.enabled }).then(res => {
               showToast(res.message || res.errorCode, res.ok ? 'ok' : 'err');
               if (res.ok) {
                 state.startupRecovery = null;
@@ -2955,13 +4026,13 @@
               if (isElevatableError(res)) {
                 state.startupRecovery = {
                   tone: 'warning',
-                  message: res.message || `修改启动项「${item.name}」需要管理员权限。`,
+                  message: res.message || `修改启动项「${cur.name}」需要管理员权限。`,
                   ctaLabel: '切换为管理员继续',
                   showElevate: true,
                   dismissible: true,
                   handoffOverrides: {
                     activeView: 'startup',
-                    highlightTarget: { kind: 'startup', id: item.id, label: item.name }
+                    highlightTarget: { kind: 'startup', id: cur.id, label: cur.name }
                   },
                   onDismiss: () => {
                     state.startupRecovery = null;
@@ -2985,16 +4056,64 @@
             });
           });
           td.appendChild(btn);
-          break;
+          td._refs = { btn };
         }
-      }
-    }, 4, '当前未发现注册表或启动文件夹项');
+        return td;
+      }, (colId, td, item, _idx, tr) => {
+        if (!tr.dataset.startupId) tr.dataset.startupId = item.id || `${item.scope}:${item.name}`;
+        switch (colId) {
+          case 'name': {
+            const k = `${item.name}|${item.command}`;
+            if (td._cachedName !== k) {
+              td._cachedName = k;
+              td.innerHTML = `<div class="proc-name-main">${esc(item.name)}</div><div class="proc-meta-sub mono">${esc(item.command)}</div>`;
+            }
+            break;
+          }
+          case 'scope': {
+            const label = STARTUP_SCOPE_LABELS[item.scope] || item.scopeLabel || item.scope;
+            if (td._cachedScope !== label) {
+              td._cachedScope = label;
+              td.innerHTML = `<span class="tag">${esc(label)}</span>`;
+            }
+            break;
+          }
+          case 'status':
+            if (td._cachedEnabled !== item.enabled) {
+              td._cachedEnabled = item.enabled;
+              td.innerHTML = `<span class="tag ${item.enabled ? 'ok' : 'warn'}">${item.enabled ? '已启用' : '已禁用'}</span>`;
+            }
+            break;
+          case 'actions': {
+            const btn = td._refs.btn;
+            const needShield = !state.isElevated && item.requiresElevation === true;
+            const key = `${item.enabled}|${needShield}`;
+            if (td._cachedAct !== key) {
+              td._cachedAct = key;
+              btn.replaceChildren();
+              if (needShield) {
+                const shield = document.createElement('span');
+                shield.className = 'btn-shield-icon';
+                shield.setAttribute('aria-hidden', 'true');
+                shield.innerHTML = SHIELD_SMALL_SVG;
+                btn.appendChild(shield);
+                Portal.attachTooltip(btn, () => '修改此系统级启动项需要管理员权限', { delayMs: 500, preferY: 'bottom' });
+              }
+              const lblSpan = document.createElement('span');
+              lblSpan.textContent = item.enabled ? '禁用' : '启用';
+              btn.appendChild(lblSpan);
+            }
+            break;
+          }
+        }
+      }, { emptyText: '当前未发现注册表或启动文件夹项' });
   }
 
   function renderServiceTable() {
     renderServiceElevationBar();
     const q = (state.serviceSearch || '').trim().toLowerCase();
-    const filtered = (state.services || []).filter(s =>
+    const allSvcs = state.services || [];
+    const filtered = allSvcs.filter(s =>
       !q || (s.name || '').toLowerCase().includes(q) || (s.displayName || '').toLowerCase().includes(q) || String(s.pid) === q
     );
 
@@ -3007,91 +4126,110 @@
       actions: s => s.status === 'Running' ? 1 : 0
     }) : filtered;
 
-    renderGenericTableBody('serviceTableBody', ctrl, sorted.slice(0, 150), (colId, td, s) => {
-      const tr = td.parentNode;
-      if (tr && !tr.dataset.serviceName) {
-        tr.dataset.serviceName = s.name;
-        if (state.serviceRecovery?.serviceName === s.name) {
-          tr.classList.add('handoff-highlight');
-        }
-      }
-      switch (colId) {
-        case 'name':
-          td.innerHTML = `<div class="proc-name-main">${esc(s.name)}${s.isCritical ? ' <span class="tag danger">核心锁</span>' : ''}</div><div class="proc-meta-sub">${esc(s.displayName)}</div>`;
-          break;
-        case 'pid':
-          td.textContent = s.pid ? String(s.pid) : '-';
-          break;
-        case 'status': {
-          const lbl = SERVICE_STATUS_LABELS[s.status] || s.status;
-          const cls = s.status === 'Running' ? 'ok' : (s.status === 'Stopped' ? '' : 'info');
-          td.innerHTML = `<span class="tag ${cls}">${esc(lbl)}</span>`;
-          break;
-        }
-        case 'actions': {
-          const handleSvcResult = (res, actionLabel) => {
-            showToast(res.message || res.errorCode, res.ok ? 'ok' : 'err');
-            if (res.ok) {
-              state.serviceRecovery = null;
-              setTimeout(loadStartupAndServices, 400);
-              return;
-            }
-            if (isElevatableError(res)) {
-              state.serviceRecovery = {
-                serviceName: s.name,
-                tone: 'warning',
-                message: res.message || `${actionLabel}服务「${s.displayName || s.name}」需要管理员权限。`,
-                ctaLabel: '切换为管理员继续',
-                showElevate: true,
-                dismissible: true,
-                handoffOverrides: {
-                  activeView: 'startup',
-                  highlightTarget: { kind: 'service', id: s.name, label: s.displayName || s.name }
-                },
-                onDismiss: () => {
-                  state.serviceRecovery = null;
-                  renderServiceTable();
-                }
-              };
-              renderServiceTable();
-            } else if (isElevatedKernelProtectedError(res)) {
-              state.serviceRecovery = {
-                serviceName: s.name,
-                tone: 'info',
-                message: '当前已为管理员权限，该对象受系统内核级保护，无法修改或停止',
-                showElevate: false,
-                dismissible: true,
-                onDismiss: () => {
-                  state.serviceRecovery = null;
-                  renderServiceTable();
-                }
-              };
-              renderServiceTable();
-            }
-          };
+    const shownList = sorted.slice(0, 150);
+    setText('serviceFooterSummary', `已显示 ${shownList.length} / 共 ${filtered.length} 项匹配（总计 ${allSvcs.length} 项服务）`);
 
+    patchKeyedTableBody('serviceTableBody', ctrl, shownList, s => s.name,
+      (col) => {
+        const td = document.createElement('td');
+        if (col.id === 'actions') {
           const btn = document.createElement('button');
           btn.type = 'button';
           btn.style.height = '26px';
-          if (s.status === 'Running') {
-            btn.className = 'tool-btn danger';
-            btn.textContent = '停止';
-            btn.disabled = Boolean(s.isCritical);
-            btn.addEventListener('click', () => {
-              Bridge.invoke('service.stop', { name: s.name }).then(res => handleSvcResult(res, '停止'));
-            });
-          } else {
-            btn.className = 'tool-btn';
-            btn.textContent = '启动';
-            btn.addEventListener('click', () => {
-              Bridge.invoke('service.start', { name: s.name }).then(res => handleSvcResult(res, '启动'));
-            });
-          }
+          btn.addEventListener('click', () => {
+            const cur = td.closest('tr')?._item;
+            if (!cur) return;
+            const handleSvcResult = (res, actionLabel) => {
+              showToast(res.message || res.errorCode, res.ok ? 'ok' : 'err');
+              if (res.ok) {
+                state.serviceRecovery = null;
+                setTimeout(loadStartupAndServices, 400);
+                return;
+              }
+              if (isElevatableError(res)) {
+                state.serviceRecovery = {
+                  serviceName: cur.name,
+                  tone: 'warning',
+                  message: res.message || `${actionLabel}服务「${cur.displayName || cur.name}」需要管理员权限。`,
+                  ctaLabel: '切换为管理员继续',
+                  showElevate: true,
+                  dismissible: true,
+                  handoffOverrides: {
+                    activeView: 'startup',
+                    highlightTarget: { kind: 'service', id: cur.name, label: cur.displayName || cur.name }
+                  },
+                  onDismiss: () => {
+                    state.serviceRecovery = null;
+                    renderServiceTable();
+                  }
+                };
+                renderServiceTable();
+              } else if (isElevatedKernelProtectedError(res)) {
+                state.serviceRecovery = {
+                  serviceName: cur.name,
+                  tone: 'info',
+                  message: '当前已为管理员权限，该对象受系统内核级保护，无法修改或停止',
+                  showElevate: false,
+                  dismissible: true,
+                  onDismiss: () => {
+                    state.serviceRecovery = null;
+                    renderServiceTable();
+                  }
+                };
+                renderServiceTable();
+              }
+            };
+            if (cur.status === 'Running') {
+              Bridge.invoke('service.stop', { name: cur.name }).then(res => handleSvcResult(res, '停止'));
+            } else {
+              Bridge.invoke('service.start', { name: cur.name }).then(res => handleSvcResult(res, '启动'));
+            }
+          });
           td.appendChild(btn);
-          break;
+          td._refs = { btn };
         }
-      }
-    }, 4, '无匹配系统服务');
+        return td;
+      }, (colId, td, s, _idx, tr) => {
+        if (!tr.dataset.serviceName) tr.dataset.serviceName = s.name;
+        tr.classList.toggle('handoff-highlight', state.serviceRecovery?.serviceName === s.name);
+        switch (colId) {
+          case 'name': {
+            const k = `${s.name}|${s.displayName}|${s.isCritical}`;
+            if (td._cachedName !== k) {
+              td._cachedName = k;
+              td.innerHTML = `<div class="proc-name-main">${esc(s.name)}${s.isCritical ? ' <span class="tag danger">核心锁</span>' : ''}</div><div class="proc-meta-sub">${esc(s.displayName)}</div>`;
+            }
+            break;
+          }
+          case 'pid': {
+            const txt = s.pid ? String(s.pid) : '-';
+            if (td.textContent !== txt) td.textContent = txt;
+            break;
+          }
+          case 'status':
+            if (td._cachedStatus !== s.status) {
+              td._cachedStatus = s.status;
+              const lbl = SERVICE_STATUS_LABELS[s.status] || s.status;
+              const cls = s.status === 'Running' ? 'ok' : (s.status === 'Stopped' ? '' : 'info');
+              td.innerHTML = `<span class="tag ${cls}">${esc(lbl)}</span>`;
+            }
+            break;
+          case 'actions': {
+            const btn = td._refs.btn;
+            const running = s.status === 'Running';
+            btn.className = running ? 'tool-btn danger' : 'tool-btn';
+            btn.textContent = running ? '停止' : '启动';
+            btn.disabled = running && Boolean(s.isCritical);
+            break;
+          }
+        }
+      }, {
+        externalEmptyEl: document.getElementById('serviceEmptyState'),
+        emptyMsgEl: document.getElementById('serviceEmptyMessage'),
+        clearBtnEl: document.getElementById('btnClearServiceFilters'),
+        restored: state.restoredFilters.service,
+        emptyText: state.restoredFilters.service ? '当前显示的是上次保存的服务搜索条件，未匹配到服务' : '无匹配系统服务'
+      });
   }
 
   function renderSpikesTable(spikes) {
@@ -3104,26 +4242,36 @@
       process: s => s.culpritName
     }) : (spikes || []);
 
-    renderGenericTableBody('spikeTableBody', ctrl, sorted, (colId, td, s) => {
-      switch (colId) {
-        case 'time':
-          td.className = 'mono';
-          td.textContent = s.timeLabel;
-          break;
-        case 'type': {
-          const lbl = SPIKE_KIND_LABELS[s.kind] || s.kind;
-          td.innerHTML = `<span class="tag danger">${esc(lbl)}</span>`;
-          break;
+    patchKeyedTableBody('spikeTableBody', ctrl, sorted,
+      (s, i) => s.id || `${s.timestampMs}:${s.kind}:${i}`,
+      (col) => {
+        const td = document.createElement('td');
+        if (col.id === 'time') td.className = 'mono';
+        else if (col.id === 'process') td.className = 'num-col mono';
+        return td;
+      }, (colId, td, s) => {
+        switch (colId) {
+          case 'time':
+            if (td.textContent !== s.timeLabel) td.textContent = s.timeLabel;
+            break;
+          case 'type': {
+            const lbl = SPIKE_KIND_LABELS[s.kind] || s.kind;
+            if (td._cachedKind !== lbl) {
+              td._cachedKind = lbl;
+              td.innerHTML = `<span class="tag danger">${esc(lbl)}</span>`;
+            }
+            break;
+          }
+          case 'summary':
+            if (td.textContent !== s.summary) td.textContent = s.summary;
+            break;
+          case 'process': {
+            const txt = `${s.culpritName} (${s.culpritPid})`;
+            if (td.textContent !== txt) td.textContent = txt;
+            break;
+          }
         }
-        case 'summary':
-          td.textContent = s.summary;
-          break;
-        case 'process':
-          td.className = 'num-col mono';
-          td.textContent = `${s.culpritName} (${s.culpritPid})`;
-          break;
-      }
-    }, 4, '暂未捕获异常尖峰（处理器 ≥85% / 提交 ≥85% / 磁盘 ≥400 MB/s / 网络骤增自动记档）');
+      }, { emptyText: '暂未捕获异常尖峰（处理器 ≥85% / 提交 ≥85% / 磁盘 ≥400 MB/s / 网络骤增自动记档）' });
   }
 
   // ---------- Ctrl+K Command Palette ----------
@@ -3225,11 +4373,14 @@
     return syncHostViewState({ resetStabilizer: true });
   }
 
-  function setCategory(cat) {
+  function setCategory(cat, opts = {}) {
     state.category = cat || 'all';
+    if (!opts.preserveRestored) state.restoredFilters.proc = false;
     document.querySelectorAll('#categoryPills [data-cat]').forEach(b => {
       b.setAttribute('aria-pressed', String(b.dataset.cat === state.category));
     });
+    updateSearchClearButtons();
+    if (!opts.skipSave) saveWorkspacePatch({ processCategory: state.category });
     if (state.orderState === 'HOVER_LOCKED') {
       unlockOrderLock(false);
     }
@@ -3241,6 +4392,7 @@
     state.category = 'all';
     state.clusterFilter = null;
     state.coreFilterIndex = null;
+    state.restoredFilters.proc = false;
     const searchEl = document.getElementById('procSearch');
     if (searchEl) searchEl.value = '';
     document.querySelectorAll('#categoryPills [data-cat]').forEach(b => {
@@ -3253,6 +4405,13 @@
       core3D.selectedCore = null;
       core3D.setFilterMode('all');
     }
+    updateSearchClearButtons();
+    saveWorkspacePatch({
+      processSearch: '',
+      processCategory: 'all',
+      clusterFilter: 'all',
+      coreFilterIndex: null
+    }, { immediate: true });
     unlockOrderLock(false);
     syncHostViewState({ resetStabilizer: true, pinnedKeys: [] });
   }
@@ -3262,7 +4421,7 @@
     state.settings.tablePrefs = state.settings.tablePrefs || {};
     state.settings.tablePrefs[tableId] = pref;
     return Bridge.invoke('settings.save', {
-      tablePrefsVersion: state.settings.tablePrefsVersion || 1,
+      tablePrefsVersion: state.settings.tablePrefsVersion || 2,
       tablePrefs: { [tableId]: pref }
     });
   }
@@ -3313,10 +4472,13 @@
       colGroupEl: document.getElementById('netConnColGroup'),
       headRowEl: document.getElementById('netConnHeadRow'),
       columns: NET_CONN_COLUMNS,
-      defaultSortBy: 'processName',
-      defaultSortDesc: false,
+      defaultSortBy: 'downBytesSec',
+      defaultSortDesc: true,
       initialPref: prefs.networkConn,
-      onSortChange: () => state.snapshot && renderNetworkView(state.snapshot),
+      onSortChange: () => {
+        if (Bridge.hasHost()) syncHostViewState({ resetStabilizer: false });
+        else if (state.snapshot) renderNetworkView(state.snapshot);
+      },
       onLayoutChange: () => state.snapshot && renderNetworkView(state.snapshot),
       onPersist: persistTablePref
     });
@@ -3611,7 +4773,7 @@
     bindPortalTooltips();
     initOverviewResizer();
 
-    // Initialize C12 LixingSelect
+    // Initialize C12 LixingSelect & C19 LixingSwitch
     const selNative = document.getElementById('selIdleDispose');
     const selHost = document.getElementById('selIdleDisposeHost');
     if (selHost && selNative && window.LixingComponents?.Select) {
@@ -3626,9 +4788,49 @@
       selNative.addEventListener('change', (e) => saveSettingsPatch({ l2IdleDisposeSec: Number(e.target.value) }));
     }
 
+    const SwitchCtor = window.LixingComponents?.Switch;
+    const elAutoElev = document.getElementById('btnToggleAutoElevate');
+    if (elAutoElev && SwitchCtor) {
+      switchInstances.autoElevate = new SwitchCtor(elAutoElev, {
+        checked: Boolean(state.settings.autoElevateOnManualLaunch),
+        onChange: (checked) => {
+          if (state.elevationCapability === 'standard_user_no_auto_elevate') return;
+          saveSettingsPatch({ autoElevateOnManualLaunch: checked });
+          showToast(
+            checked ? '已开启：下次手动打开核鉴时将默认请求管理员权限。' : '已关闭：手动打开核鉴时保持标准权限启动。',
+            'ok'
+          );
+        }
+      });
+    }
+    const elGpu = document.getElementById('btnToggleGpuAccel');
+    if (elGpu && SwitchCtor) {
+      switchInstances.gpuAccel = new SwitchCtor(elGpu, {
+        checked: Boolean(state.settings.hardwareGpuAccel),
+        onChange: (checked) => {
+          saveSettingsPatch({ hardwareGpuAccel: checked });
+          showToast('已更新界面硬件加速设置，关闭并重新打开主窗口后生效。', 'ok');
+        }
+      });
+    }
+    const elNetTrace = document.getElementById('btnToggleNetTraceMode');
+    if (elNetTrace && SwitchCtor) {
+      switchInstances.netTrace = new SwitchCtor(elNetTrace, {
+        checked: state.settings.netTraceMode === 'always_on',
+        onChange: (checked) => {
+          const nextMode = checked ? 'always_on' : 'tier1_only';
+          saveSettingsPatch({ netTraceMode: nextMode });
+          showToast(nextMode === 'always_on' ? '已开启退回托盘后继续记录单进程网速。' : '已切换为仅打开窗口期间记录单进程网速。', 'ok');
+        }
+      });
+    }
+
     // Visualizers
     core3D = new Viz.CoreMatrix3D(document.getElementById('canvasCore3D'), {
       onWake: wake3D,
+      onCameraChange: ({ yaw, pitch, zoom, immediate }) => {
+        saveWorkspacePatch({ cameraYaw: yaw, cameraPitch: pitch, cameraZoom: zoom }, { immediate: Boolean(immediate) });
+      },
       onHover: (coreIdx, mx, my) => {
         const tip = document.getElementById('core3dTooltip');
         if (!tip) return;
@@ -3657,6 +4859,7 @@
       onSelect: (coreIdx) => {
         state.coreFilterIndex = coreIdx;
         if (state.orderState === 'HOVER_LOCKED') unlockOrderLock(false);
+        saveWorkspacePatch({ coreFilterIndex: coreIdx });
         syncHostViewState({ resetStabilizer: true, pinnedKeys: [] });
       }
     });
@@ -3724,10 +4927,12 @@
         });
         timelineViz?.setMetric(m);
         redrawEventDrivenCanvases();
+        saveWorkspacePatch({ timelineMetric: m });
       });
     });
 
     document.getElementById('btnExitReplay')?.addEventListener('click', exitReplay);
+    document.getElementById('streamStatusPill')?.addEventListener('click', (e) => openStreamStatusPopover(e.currentTarget));
 
     // Topbar controls
     document.getElementById('btnPrivilegePill')?.addEventListener('click', (e) => {
@@ -3789,6 +4994,7 @@
         document.querySelectorAll('#coreClusterSeg [data-cluster]').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
         core3D.setFilterMode(cl);
         state.clusterFilter = cl === 'all' ? null : cl;
+        saveWorkspacePatch({ clusterFilter: cl });
         if (state.orderState === 'HOVER_LOCKED') unlockOrderLock(false);
         syncHostViewState({ resetStabilizer: true, pinnedKeys: [] });
       });
@@ -3798,6 +5004,7 @@
     document.getElementById('btnToggleRail')?.addEventListener('click', () => {
       state.railCollapsedOverride = !isRailCollapsed();
       updateRailLayout();
+      saveWorkspacePatch({ railCollapsed: state.railCollapsedOverride });
     });
 
     document.querySelectorAll('.nav-item[data-view]').forEach(btn => {
@@ -3808,11 +5015,23 @@
     let searchTimer = 0;
     document.getElementById('procSearch')?.addEventListener('input', (e) => {
       state.search = e.target.value || '';
+      state.restoredFilters.proc = false;
+      updateSearchClearButtons();
+      saveWorkspacePatch({ processSearch: state.search });
       clearTimeout(searchTimer);
       searchTimer = setTimeout(() => {
         if (state.orderState === 'HOVER_LOCKED') unlockOrderLock(false);
         syncHostViewState({ resetStabilizer: true, pinnedKeys: [] });
       }, 120);
+    });
+    document.getElementById('btnClearProcSearch')?.addEventListener('click', () => {
+      state.search = '';
+      state.restoredFilters.proc = false;
+      const el = document.getElementById('procSearch');
+      if (el) { el.value = ''; el.focus({ preventScroll: true }); }
+      updateSearchClearButtons();
+      saveWorkspacePatch({ processSearch: '' }, { immediate: true });
+      syncHostViewState({ resetStabilizer: true, pinnedKeys: [] });
     });
 
     document.querySelectorAll('#categoryPills [data-cat]').forEach(btn => {
@@ -3864,20 +5083,51 @@
         state.drawerTab = tab.dataset.dtab;
         document.querySelectorAll('.drawer-tab[data-dtab]').forEach(t => t.setAttribute('aria-selected', String(t === tab)));
         renderDrawerTabContent();
+        saveWorkspacePatch({ drawerTab: state.drawerTab });
       });
     });
 
     // Network view controls
+    let netSearchTimer = 0;
     document.getElementById('btnNetElevate')?.addEventListener('click', () => triggerElevatedRelaunch({ activeView: 'network' }));
     document.getElementById('netConnSearch')?.addEventListener('input', (e) => {
       state.netSearch = e.target.value || '';
-      if (state.snapshot) renderNetworkView(state.snapshot);
+      state.restoredFilters.net = false;
+      updateSearchClearButtons();
+      saveWorkspacePatch({ netSearch: state.netSearch });
+      clearTimeout(netSearchTimer);
+      netSearchTimer = setTimeout(() => {
+        if (Bridge.hasHost()) syncHostViewState({ resetStabilizer: false });
+        else if (state.snapshot) renderNetworkView(state.snapshot);
+      }, 140);
     });
+    const clearNetFilters = (keepDomain = false) => {
+      state.netSearch = '';
+      if (!keepDomain) state.netDomain = 'ALL';
+      state.restoredFilters.net = false;
+      const el = document.getElementById('netConnSearch');
+      if (el) el.value = '';
+      document.querySelectorAll('#netDomainPills [data-domain]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.domain === state.netDomain)));
+      updateSearchClearButtons();
+      saveWorkspacePatch({ netSearch: '', netDomain: state.netDomain }, { immediate: true });
+      if (Bridge.hasHost()) syncHostViewState({ resetStabilizer: false });
+      else if (state.snapshot) renderNetworkView(state.snapshot);
+    };
+    document.getElementById('btnClearNetSearch')?.addEventListener('click', () => {
+      clearNetFilters(true);
+      document.getElementById('netConnSearch')?.focus({ preventScroll: true });
+    });
+    document.getElementById('btnClearNetFilters')?.addEventListener('click', () => clearNetFilters(false));
+
     document.querySelectorAll('#netDomainPills [data-domain]').forEach(btn => {
       btn.addEventListener('click', () => {
         state.netDomain = btn.dataset.domain;
+        state.restoredFilters.net = false;
         document.querySelectorAll('#netDomainPills [data-domain]').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
-        if (state.snapshot) renderNetworkView(state.snapshot);
+        updateSearchClearButtons();
+        saveWorkspacePatch({ netDomain: state.netDomain });
+        if (Bridge.hasHost()) syncHostViewState({ resetStabilizer: false });
+        else if (state.snapshot) renderNetworkView(state.snapshot);
       });
     });
 
@@ -3886,43 +5136,83 @@
     document.getElementById('btnRefreshServices')?.addEventListener('click', loadStartupAndServices);
     document.getElementById('serviceSearch')?.addEventListener('input', (e) => {
       state.serviceSearch = e.target.value || '';
+      state.restoredFilters.service = false;
+      updateSearchClearButtons();
+      saveWorkspacePatch({ serviceSearch: state.serviceSearch });
       renderServiceTable();
     });
+    const clearServiceFilter = () => {
+      state.serviceSearch = '';
+      state.restoredFilters.service = false;
+      const el = document.getElementById('serviceSearch');
+      if (el) el.value = '';
+      updateSearchClearButtons();
+      saveWorkspacePatch({ serviceSearch: '' }, { immediate: true });
+      renderServiceTable();
+    };
+    document.getElementById('btnClearServiceSearch')?.addEventListener('click', () => {
+      clearServiceFilter();
+      document.getElementById('serviceSearch')?.focus({ preventScroll: true });
+    });
+    document.getElementById('btnClearServiceFilters')?.addEventListener('click', clearServiceFilter);
 
-    // Settings C19 / C20 controls
+    // About technical details disclosure persistence
+    document.querySelector('#view-about details.lx-disclosure')?.addEventListener('toggle', (e) => {
+      state.aboutTechExpanded = Boolean(e.currentTarget.open);
+      saveWorkspacePatch({ aboutTechExpanded: state.aboutTechExpanded });
+    });
+
+    // Settings C07 / C19 / C20 controls (Switch clicks handled directly by LixingComponents.Switch)
     document.querySelectorAll('input[type="radio"][name="autoStartMode"]').forEach(r => {
       r.addEventListener('change', () => {
         if (r.checked) setAutoStartMode(r.value, false);
       });
     });
 
-    document.getElementById('btnToggleAutoElevate')?.addEventListener('click', () => {
-      if (state.elevationCapability === 'standard_user_no_auto_elevate') return;
-      const nextVal = !state.settings.autoElevateOnManualLaunch;
-      saveSettingsPatch({ autoElevateOnManualLaunch: nextVal });
-      showToast(
-        nextVal ? '已开启：下次手动打开核鉴时将默认请求管理员权限。' : '已关闭：手动打开核鉴时保持标准权限启动。',
-        'ok'
-      );
-    });
-
-    document.getElementById('btnToggleGpuAccel')?.addEventListener('click', () => {
-      const nextVal = !state.settings.hardwareGpuAccel;
-      saveSettingsPatch({ hardwareGpuAccel: nextVal });
-      showToast('已更新界面硬件加速设置，关闭并重新打开主窗口后生效。', 'ok');
-    });
-
-    document.getElementById('btnToggleNetTraceMode')?.addEventListener('click', () => {
-      const nextMode = state.settings.netTraceMode === 'always_on' ? 'tier1_only' : 'always_on';
-      saveSettingsPatch({ netTraceMode: nextMode });
-      showToast(nextMode === 'always_on' ? '已开启退回托盘后继续记录单进程网速。' : '已切换为仅打开窗口期间记录单进程网速。', 'ok');
-    });
-
-    document.querySelectorAll('input[type="radio"][name="sampleIntervalMs"]').forEach(r => {
-      r.addEventListener('change', () => {
-        if (r.checked) saveSettingsPatch({ sampleIntervalMs: Number(r.value) });
+    document.querySelectorAll('#sampleIntervalPills .lx-range-preset__pill').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const ms = clamp(Number(btn.dataset.intervalMs) || 1000, 100, 5000);
+        saveSettingsPatch({ sampleIntervalMs: ms });
       });
     });
+
+    let intervalSaveTimer = 0;
+    const rangeSample = document.getElementById('rangeSampleInterval');
+    if (rangeSample) {
+      rangeSample.addEventListener('input', (e) => {
+        const ms = sliderPosToIntervalMs(e.target.value);
+        state.settings.sampleIntervalMs = ms;
+        syncSettingsControls();
+        clearTimeout(intervalSaveTimer);
+        intervalSaveTimer = setTimeout(() => {
+          saveSettingsPatch({ sampleIntervalMs: state.settings.sampleIntervalMs });
+        }, 120);
+      });
+      rangeSample.addEventListener('change', (e) => {
+        clearTimeout(intervalSaveTimer);
+        saveSettingsPatch({ sampleIntervalMs: sliderPosToIntervalMs(e.target.value) });
+      });
+    }
+
+    const inputSampleSec = document.getElementById('inputSampleIntervalSec');
+    if (inputSampleSec) {
+      const commitExact = () => {
+        const rawSec = Number(inputSampleSec.value);
+        if (!Number.isFinite(rawSec)) {
+          syncSettingsControls();
+          return;
+        }
+        const ms = clamp(Math.round(rawSec * 1000), 100, 5000);
+        saveSettingsPatch({ sampleIntervalMs: ms });
+      };
+      inputSampleSec.addEventListener('change', commitExact);
+      inputSampleSec.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          commitExact();
+        }
+      });
+    }
 
     document.querySelectorAll('input[type="radio"][name="netRateUnit"]').forEach(r => {
       r.addEventListener('change', () => {
@@ -4054,6 +5344,17 @@
       }, 80);
     });
 
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) stop3DRaf();
+      else wake3D();
+    });
+
+    window.addEventListener('pagehide', () => {
+      flushPendingWorkspacePatch();
+      Object.values(tables).forEach(t => t?.flushPersist?.());
+      stop3DRaf();
+    });
+
     // Host push listeners
     Bridge.on('telemetry', (msg) => {
       if (state.streamState === 'LIVE' && msg.data) {
@@ -4061,12 +5362,31 @@
       }
     });
 
+    Bridge.on('telemetry.fast', (msg) => {
+      if (msg?.data) {
+        onFastTelemetry(msg.data);
+      }
+    });
+
+    Bridge.on('telemetry.paused', (msg) => {
+      if (typeof msg?.isPaused === 'boolean' && state.streamState !== 'REPLAY') {
+        state.streamState = msg.isPaused ? 'FROZEN' : 'LIVE';
+        updateStreamBadge();
+      }
+    });
+
     const onLifecycle = (msg) => {
       state.lifecyclePaused = msg.state === 'paused';
       if (state.lifecyclePaused) {
         Portal.closeAllPopups({ restoreFocus: false });
+        flushPendingWorkspacePatch();
+        Object.values(tables).forEach(t => t?.flushPersist?.());
         stop3DRaf();
       } else {
+        if (typeof msg.isPaused === 'boolean' && state.streamState !== 'REPLAY') {
+          state.streamState = msg.isPaused ? 'FROZEN' : 'LIVE';
+          updateStreamBadge();
+        }
         redrawEventDrivenCanvases();
         wake3D();
       }
@@ -4085,15 +5405,18 @@
 
     Bridge.on('focusProcess', (msg) => {
       switchView('overview');
-      const found = (state.snapshot?.processes || []).find(p => p.pid === msg.pid);
+      const targetCt = normalizeCreateTime(msg.createTime);
+      const found = (state.snapshot?.processes || []).find(p =>
+        p.pid === msg.pid && (!targetCt || normalizeCreateTime(p.createTime) === targetCt)
+      );
       if (found) {
         openInspectorDrawer(found);
       } else if (msg.pid) {
         openInspectorDrawer({
-          key: `${msg.pid}:${msg.createTime || 0}`,
+          key: makeProcessKey(msg.pid, targetCt),
           pid: msg.pid,
           parentPid: 0,
-          createTime: msg.createTime || 0,
+          createTime: targetCt,
           name: `PID ${msg.pid}`,
           riskLevel: 'L0',
           isSelfOrOwned: false,
@@ -4116,7 +5439,10 @@
     });
 
     // ---------- Offscreen Self-Check Hooks (Program.cs --verify-offscreen) ----------
-    const waitTwoFrames = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const waitTwoFrames = async () => {
+      await Promise.resolve();
+      void document.documentElement.offsetHeight;
+    };
 
     async function verifyAntiJumpImpl() {
       if (state.activeView !== 'overview') switchView('overview');
@@ -4145,6 +5471,7 @@
       const applySearchAndWait = async (q) => {
         state.search = q;
         searchInput.value = q;
+        testHookStep = 'antiJump:apply:' + q;
         if (Bridge.hasHost()) {
           await syncHostViewState({ resetStabilizer: true, pinnedKeys: [] });
         } else if (state.snapshot) {
@@ -4175,6 +5502,7 @@
         state.search = prevSearch;
         state.category = prevCategory;
         searchInput.value = prevSearch;
+        testHookStep = 'antiJump:restore';
         if (Bridge.hasHost()) {
           await syncHostViewState({ resetStabilizer: true, pinnedKeys: [] });
         } else if (state.snapshot) {
@@ -4196,6 +5524,234 @@
       };
     }
 
+    async function verifyP0Control64BitImpl(targetPid, expectedCtStr) {
+      const expectedRaw = String(expectedCtStr ?? '').trim();
+      const expectedNorm = normalizeCreateTime(expectedCtStr);
+      const searchEl = document.getElementById('procSearch');
+      const prevSearch = state.search || '';
+      const prevSearchInputVal = searchEl ? searchEl.value : '';
+      let didSearchPid = false;
+
+      let procs = state.snapshot?.processes || [];
+      let proc = procs.find(p => p.pid === targetPid && (!expectedNorm || normalizeCreateTime(p.createTime) === expectedNorm));
+      try {
+        if (!proc && Bridge.hasHost() && targetPid > 0) {
+          testHookStep = 'p0:findByPid';
+          didSearchPid = true;
+          const findRes = await Bridge.invoke('view.state', {
+            activeView: state.activeView,
+            sortBy: state.sortBy,
+            sortDesc: state.sortDesc,
+            search: String(targetPid),
+            category: 'all',
+            resetStabilizer: true,
+            pinnedKeys: []
+          });
+          procs = findRes?.data?.processes || [];
+          proc = procs.find(p => p.pid === targetPid && (!expectedNorm || normalizeCreateTime(p.createTime) === expectedNorm));
+        }
+
+        const actualCt = proc ? normalizeCreateTime(proc.createTime) : '';
+        const rawTypeOk = proc ? typeof proc.createTime === 'string' : false;
+        const ctExactMatch = Boolean(proc) && (!expectedRaw || proc.createTime === expectedRaw) && actualCt === expectedNorm;
+        const bigIntRoundtrip = expectedNorm ? (parseBigIntSafe(expectedNorm).toString() === expectedNorm) : true;
+        const procName = proc?.name || 'CoreSpec.TestTarget.exe';
+
+        let pidReusedCount = 0;
+        const track = (name, r) => {
+          if (r && r.errorCode === 'PID_REUSED') pidReusedCount++;
+          return {
+            name,
+            ok: Boolean(r && r.ok === true),
+            errorCode: r?.errorCode || '',
+            message: r?.message || ''
+          };
+        };
+
+        const steps = {};
+        let inspectCt = '';
+        if (Bridge.hasHost() && targetPid > 0) {
+          const basePayload = { pid: targetPid, createTime: expectedNorm, name: procName };
+
+          testHookStep = 'p0:inspect';
+          const rInspect = await Bridge.invoke('process.inspect', { pid: targetPid, createTime: expectedNorm });
+          inspectCt = normalizeCreateTime(rInspect?.data?.createTime);
+          steps.inspect = track('inspect', rInspect);
+
+          testHookStep = 'p0:setPriority';
+          const rPrio = await Bridge.invoke('process.setPriority', { ...basePayload, level: 'below_normal' });
+          steps.setPriority = track('setPriority', rPrio);
+
+          testHookStep = 'p0:setAffinity';
+          const rAff = await Bridge.invoke('process.setAffinity', { ...basePayload, mask: '1' });
+          steps.setAffinity = track('setAffinity', rAff);
+
+          testHookStep = 'p0:ecoOn';
+          const rEcoOn = await Bridge.invoke('process.setEcoMode', { ...basePayload, enable: true });
+          steps.setEcoModeOn = track('setEcoModeOn', rEcoOn);
+
+          testHookStep = 'p0:ecoOff';
+          const rEcoOff = await Bridge.invoke('process.setEcoMode', { ...basePayload, enable: false });
+          steps.setEcoModeOff = track('setEcoModeOff', rEcoOff);
+
+          testHookStep = 'p0:suspend';
+          const rSusp = await Bridge.invoke('process.suspend', basePayload);
+          steps.suspend = track('suspend', rSusp);
+
+          testHookStep = 'p0:resume';
+          const rRes = await Bridge.invoke('process.resume', basePayload);
+          steps.resume = track('resume', rRes);
+        } else {
+          steps.inspect = { name: 'inspect', ok: ctExactMatch, errorCode: '', message: 'mock' };
+          steps.setPriority = { name: 'setPriority', ok: true, errorCode: '', message: 'mock' };
+          steps.setAffinity = { name: 'setAffinity', ok: true, errorCode: '', message: 'mock' };
+          steps.setEcoModeOn = { name: 'setEcoModeOn', ok: true, errorCode: '', message: 'mock' };
+          steps.setEcoModeOff = { name: 'setEcoModeOff', ok: true, errorCode: '', message: 'mock' };
+          steps.suspend = { name: 'suspend', ok: true, errorCode: '', message: 'mock' };
+          steps.resume = { name: 'resume', ok: true, errorCode: '', message: 'mock' };
+          inspectCt = actualCt;
+        }
+
+        const stepList = Object.values(steps);
+        const allStepsOk = stepList.length === 7 && stepList.every(s => s.ok === true);
+        const inspectOk = Boolean(steps.inspect?.ok);
+        const ok = ctExactMatch && rawTypeOk && bigIntRoundtrip && allStepsOk && pidReusedCount === 0 && (!expectedNorm || inspectCt === expectedNorm);
+
+        return {
+          ok,
+          pid: targetPid,
+          expectedCtStr: expectedNorm,
+          actualCreateTime: actualCt,
+          inspectCt,
+          rawTypeOk,
+          bigIntRoundtrip,
+          inspectOk,
+          allStepsOk,
+          pidReusedCount,
+          steps
+        };
+      } finally {
+        if (didSearchPid || state.search !== '' || (searchEl && searchEl.value !== '')) {
+          state.search = prevSearch === String(targetPid) ? '' : prevSearch;
+          if (searchEl) searchEl.value = prevSearchInputVal === String(targetPid) ? '' : prevSearchInputVal;
+          if (Bridge.hasHost()) {
+            await syncHostViewState({ resetStabilizer: true, pinnedKeys: [] });
+          }
+        }
+      }
+    }
+
+    function verifyZeroClippingImpl() {
+      const vw = window.innerWidth || document.documentElement.clientWidth || 0;
+      const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+      const failures = [];
+      let checkedCount = 0;
+
+      const selectors = [
+        '.topbar',
+        '.topbar :is(button, input, select, .lx-combobox, .seg-group, .pill-chip, summary, [tabindex]:not([tabindex="-1"]))',
+        '.nav-rail :is(button, summary, [tabindex]:not([tabindex="-1"]))',
+        '.view-section.active :is(button, input, select, .lx-combobox, .seg-group, .pill-chip, .card-head, .deck-toolbar, summary, [tabindex]:not([tabindex="-1"]))'
+      ].join(',');
+
+      const uniqueNodes = Array.from(new Set(document.querySelectorAll(selectors)));
+      const nodes = uniqueNodes.filter(el => {
+        if (!el || el.hidden || el.disabled) return false;
+        if (el.matches('[data-allow-ellipsis="true"]')) return false;
+        if (el.closest('[hidden]') || el.closest('.table-empty-state[hidden]') || el.closest('[data-allow-ellipsis="true"]')) return false;
+        const cs = getComputedStyle(el);
+        if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+        const r = el.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) return false;
+        if (r.bottom <= 0 || r.top >= vh || r.right <= 0 || r.left >= vw) return false;
+        // Skip items scrolled completely outside an intermediate overflow:auto|scroll scrollport
+        for (let p = el.parentElement; p && p !== document.documentElement; p = p.parentElement) {
+          const pcs = getComputedStyle(p);
+          const pr = p.getBoundingClientRect();
+          if ((pcs.overflowY === 'auto' || pcs.overflowY === 'scroll') &&
+              (r.bottom <= pr.top + 1 || r.top >= pr.bottom - 1)) {
+            return false;
+          }
+          if ((pcs.overflowX === 'auto' || pcs.overflowX === 'scroll') &&
+              (r.right <= pr.left + 1 || r.left >= pr.right - 1)) {
+            return false;
+          }
+        }
+        return true;
+      });
+
+      const prevFocused = document.activeElement;
+      try {
+        for (const el of nodes) {
+          checkedCount++;
+          const r = el.getBoundingClientRect();
+
+          let ext = 0;
+          if (el.matches('input, button, select, summary, .lx-combobox, .pill-chip, [tabindex]:not([tabindex="-1"])')) {
+            try {
+              el.focus({ preventScroll: true });
+            } catch (_) {}
+            const fcs = getComputedStyle(el);
+            ext = (fcs.outlineStyle && fcs.outlineStyle !== 'none')
+              ? Math.max(0, (parseFloat(fcs.outlineWidth) || 0) + (parseFloat(fcs.outlineOffset) || 0))
+              : 0;
+          }
+
+          if ((el.tagName === 'INPUT' || el.classList.contains('collapsed-metric-btn')) && el.clientHeight > 0 && el.scrollHeight > el.clientHeight + 2) {
+            failures.push({ id: el.id || el.className, reason: 'selfScrollHeightClip', scrollH: el.scrollHeight, clientH: el.clientHeight });
+          }
+
+          let checkX = true;
+          let checkY = true;
+          for (let p = el.parentElement; p && p !== document.documentElement; p = p.parentElement) {
+            const pcs = getComputedStyle(p);
+            const pr = p.getBoundingClientRect();
+            const ox = pcs.overflowX;
+            const oy = pcs.overflowY;
+
+            if (checkX && (ox === 'auto' || ox === 'scroll')) checkX = false;
+            if (checkY && (oy === 'auto' || oy === 'scroll')) checkY = false;
+
+            if (checkX && (ox === 'hidden' || ox === 'clip')) {
+              if (r.left - ext < pr.left - 1 || r.right + ext > pr.right + 1) {
+                failures.push({
+                  id: el.id || el.className,
+                  ancestor: p.id || p.className,
+                  axis: 'x',
+                  ext,
+                  elRect: [Math.round(r.left - ext), Math.round(r.right + ext)],
+                  ancRect: [Math.round(pr.left), Math.round(pr.right)]
+                });
+              }
+            }
+            if (checkY && (oy === 'hidden' || oy === 'clip')) {
+              if (r.top - ext < pr.top - 1 || r.bottom + ext > pr.bottom + 1) {
+                failures.push({
+                  id: el.id || el.className,
+                  ancestor: p.id || p.className,
+                  axis: 'y',
+                  ext,
+                  elRect: [Math.round(r.top - ext), Math.round(r.bottom + ext)],
+                  ancRect: [Math.round(pr.top), Math.round(pr.bottom)]
+                });
+              }
+            }
+            if (!checkX && !checkY) break;
+          }
+        }
+      } finally {
+        try {
+          if (prevFocused && prevFocused !== document.body && typeof prevFocused.focus === 'function') {
+            prevFocused.focus({ preventScroll: true });
+          } else if (document.activeElement && document.activeElement !== document.body && typeof document.activeElement.blur === 'function') {
+            document.activeElement.blur();
+          }
+        } catch (_) {}
+      }
+
+      return { ok: failures.length === 0, checkedCount, failures: failures.slice(0, 12) };
+    }
+
     async function verifyTablePersistenceImpl() {
       const ctrl = tables.process;
       if (!ctrl) return { ok: false, error: 'missing process table controller' };
@@ -4203,6 +5759,8 @@
       const origPref = ctrl.getPref();
       const targetWidth = 84;
       let persisted = false;
+      let dragIsolationOk = false;
+      let siblingMaxDeltaPx = 999;
 
       try {
         ctrl.setColumnWidth('pid', targetWidth, { skipPersist: true });
@@ -4210,23 +5768,63 @@
         ctrl.moveColumn('mem', 3, { skipPersist: true });
         ctrl.setSortState('mem', true, { persist: false });
 
+        testHookStep = 'tablePersist:save1';
         const prefAfter = ctrl.flushPersist();
         const res = await persistTablePref('process', prefAfter);
+        testHookStep = 'tablePersist:save1Done';
         persisted = Boolean(res?.ok || !Bridge.hasHost());
 
         const resizedCol = prefAfter.columns.find(c => c.id === 'pid');
         const reorderedIds = ctrl.getVisibleColumns().map(c => c.id);
 
-        // Restore original pref cleanly (keep process table entry persisted in settings)
+        // .col-filler sibling isolation test on hwCores
+        const prevView = state.activeView;
+        const hwCtrl = tables.hwCores;
+        if (hwCtrl) {
+          const origHwPref = hwCtrl.getPref();
+          switchView('hardware', { skipSave: true });
+          hwCtrl.applyColWidths();
+          await waitTwoFrames();
+          const vis = hwCtrl.getVisibleColumns();
+          const targetIdx = Math.min(2, vis.length - 1);
+          const targetCol = vis[targetIdx];
+          const measureThs = () => vis.map(c => {
+            const th = hwCtrl.headRowEl?.querySelector(`th[data-col-id="${c.id}"]`);
+            return th ? Math.round(th.getBoundingClientRect().width) : 0;
+          });
+          const beforeW = measureThs();
+          const beforeSum = beforeW.reduce((a, b) => a + b, 0);
+          hwCtrl._freezeRenderedWidths();
+          hwCtrl.setColumnWidth(targetCol.id, beforeW[targetIdx] + 24, { skipPersist: true });
+          await waitTwoFrames();
+          const afterW = measureThs();
+          const afterSum = afterW.reduce((a, b) => a + b, 0);
+
+          siblingMaxDeltaPx = 0;
+          for (let i = 0; i < vis.length; i++) {
+            if (i === targetIdx) continue;
+            siblingMaxDeltaPx = Math.max(siblingMaxDeltaPx, Math.abs(afterW[i] - beforeW[i]));
+          }
+          const deltaTarget = afterW[targetIdx] - beforeW[targetIdx];
+          dragIsolationOk = siblingMaxDeltaPx === 0 && Math.abs(deltaTarget - 24) <= 1 && Math.abs((afterSum - beforeSum) - 24) <= 1;
+
+          hwCtrl.applyPref(origHwPref, { silent: true });
+          if (prevView !== 'hardware') switchView(prevView, { skipSave: true });
+          await waitTwoFrames();
+        }
+
+        // Restore original pref cleanly
         ctrl.applyPref(origPref);
         await persistTablePref('process', ctrl.getPref());
 
         return {
-          ok: Boolean(resizedCol && resizedCol.widthPx === targetWidth && persisted),
+          ok: Boolean(resizedCol && resizedCol.widthPx === targetWidth && persisted && dragIsolationOk),
           resizedWidth: resizedCol?.widthPx ?? 0,
           reorderedIds,
           sortBy: prefAfter.sortBy,
-          persisted
+          persisted,
+          dragIsolationOk,
+          siblingMaxDeltaPx
         };
       } catch (err) {
         ctrl.applyPref(origPref);
@@ -4243,10 +5841,12 @@
       let replayModeActive = false;
 
       if (timelineCount >= 2) {
+        testHookStep = 'netReplay:enter';
         await enterReplay(1);
         await waitTwoFrames();
         const shellMode = document.getElementById('appShell')?.getAttribute('data-stream-mode');
         replayModeActive = shellMode === 'replay' && state.streamState === 'REPLAY';
+        testHookStep = 'netReplay:exit';
         await exitReplay();
         await waitTwoFrames();
       } else {
@@ -4268,6 +5868,8 @@
     function verifyTopbarNoOverflowImpl() {
       const topbar = document.querySelector('.topbar');
       const privBtn = document.getElementById('btnPrivilegePill');
+      const statusPill = document.getElementById('streamStatusPill');
+      const suspPill = document.getElementById('btnSuspendedPill');
       if (!topbar || !privBtn) {
         return { ok: false, error: 'missing topbar or privilege pill' };
       }
@@ -4275,63 +5877,185 @@
       const viewportW = window.innerWidth || document.documentElement.clientWidth || 0;
       const scrollWidth = Math.ceil(topbar.scrollWidth);
       const clientWidth = Math.ceil(topbar.clientWidth);
-      const privRect = privBtn.getBoundingClientRect();
-      const privPillHeight = Math.round(privRect.height * 100) / 100;
 
-      const candidates = [
-        document.querySelector('.brand-group'),
-        ...Array.from(document.querySelectorAll('.topbar-mid > *, .topbar-actions > *')),
-        ...Array.from(document.querySelectorAll('.topbar .seg-btn'))
-      ].filter(el => {
-        if (!el || el.hidden) return false;
-        const cs = getComputedStyle(el);
-        if (cs.display === 'none' || cs.visibility === 'hidden') return false;
-        const r = el.getBoundingClientRect();
-        return r.width > 0 && r.height > 0;
-      });
+      const prevSuspHidden = suspPill ? suspPill.hidden : true;
+      const prevSuspCount = document.getElementById('suspendedPillCount')?.textContent;
+      const prevStatusText = statusPill ? statusPill.textContent : '';
+      const prevStatusClass = statusPill ? statusPill.className : '';
+      const privIconEl = privBtn.querySelector('.priv-pill-icon');
+      const privLabelEl = privBtn.querySelector('.priv-pill-label');
+      const prevPrivClass = privBtn.className;
+      const prevPrivDisabled = privBtn.disabled;
+      const prevPrivBusy = privBtn.getAttribute('aria-busy');
+      const prevPrivIcon = privIconEl ? privIconEl.innerHTML : '';
+      const prevPrivLabel = privLabelEl ? privLabelEl.textContent : '';
 
-      const firstTop = privRect.height > 0 ? privRect.top : (candidates[0]?.getBoundingClientRect().top ?? 0);
-      let wrappedCount = 0;
-      const wrappedItems = [];
-      for (const el of candidates) {
-        const r = el.getBoundingClientRect();
-        if (Math.abs(r.top - firstTop) > 4) {
-          wrappedCount++;
-          wrappedItems.push({ id: el.id || el.className, top: r.top, firstTop });
+      try {
+        // Inject worst-case concurrent topbar state: suspended count + 0.25s live pill + standard privilege pill
+        if (suspPill) {
+          suspPill.hidden = false;
+          setText('suspendedPillCount', '12');
         }
+        if (statusPill) {
+          statusPill.className = 'status-pill live mono';
+          statusPill.textContent = '● 实时 · 0.25s ▾';
+        }
+        privBtn.className = 'priv-pill standard';
+        privBtn.disabled = false;
+        privBtn.setAttribute('aria-busy', 'false');
+        if (privIconEl) privIconEl.innerHTML = SHIELD_HOLLOW_SVG;
+        if (privLabelEl) privLabelEl.textContent = '切换管理员';
+
+        void topbar.offsetWidth;
+        const topRect = topbar.getBoundingClientRect();
+        const worstScrollW = Math.ceil(topbar.scrollWidth);
+        const worstClientW = Math.ceil(topbar.clientWidth);
+        const worstCaseOk = worstScrollW <= worstClientW;
+
+        const privRect = privBtn.getBoundingClientRect();
+        const privPillHeight = Math.round(privRect.height * 100) / 100;
+
+        const candidates = Array.from(new Set([
+          document.querySelector('.brand-group'),
+          ...Array.from(document.querySelectorAll('.topbar-mid > *, .topbar-actions > *')),
+          ...Array.from(document.querySelectorAll('.topbar button, .topbar .seg-btn'))
+        ])).filter(el => {
+          if (!el || el.hidden) return false;
+          const cs = getComputedStyle(el);
+          if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0;
+        });
+
+        const firstTop = privRect.height > 0 ? privRect.top : (candidates[0]?.getBoundingClientRect().top ?? 0);
+        let wrappedCount = 0;
+        const wrappedItems = [];
+        const clippedItems = [];
+        let maxItemHeight = 0;
+
+        for (const el of candidates) {
+          const r = el.getBoundingClientRect();
+          maxItemHeight = Math.max(maxItemHeight, Math.round(r.height * 100) / 100);
+          if (r.height > 36) {
+            clippedItems.push({ id: el.id || el.className, reason: 'heightGt36', h: r.height });
+          }
+          if (Math.abs(r.top - firstTop) > 4) {
+            wrappedCount++;
+            wrappedItems.push({ id: el.id || el.className, top: r.top, firstTop });
+          }
+          if (r.left < topRect.left - 0.5 || r.right > topRect.right + 0.5) {
+            clippedItems.push({ id: el.id || el.className, reason: 'horizBound', l: r.left, r: r.right, tl: topRect.left, tr: topRect.right });
+          }
+        }
+
+        const brandEl = document.querySelector('.brand-group');
+        const midEl = document.querySelector('.topbar-mid');
+        const actionsEl = document.querySelector('.topbar-actions');
+        const freeGapPx = (brandEl && midEl && actionsEl)
+          ? Math.round((midEl.getBoundingClientRect().left - brandEl.getBoundingClientRect().right) +
+              (actionsEl.getBoundingClientRect().left - midEl.getBoundingClientRect().right))
+          : (worstClientW - worstScrollW);
+
+        const viewMenuBtn = document.getElementById('btnTopViewMenu');
+        const viewMenuDisplay = viewMenuBtn ? getComputedStyle(viewMenuBtn).display : 'none';
+        const viewMenuRuleOk = viewportW > 1260 ? viewMenuDisplay === 'none' : viewMenuDisplay !== 'none';
+
+        const ok = scrollWidth <= clientWidth &&
+          worstCaseOk &&
+          freeGapPx >= 0 &&
+          wrappedCount === 0 &&
+          clippedItems.length === 0 &&
+          maxItemHeight <= 36 &&
+          Math.abs(privPillHeight - 30) <= 0.5 &&
+          viewMenuRuleOk;
+
+        return {
+          ok,
+          viewportW,
+          scrollWidth,
+          clientWidth,
+          worstScrollW,
+          worstClientW,
+          marginPx: worstClientW - worstScrollW,
+          freeGapPx,
+          worstCaseOk,
+          privPillHeight,
+          maxItemHeight,
+          wrappedCount,
+          wrappedItems,
+          clippedItems,
+          viewMenuDisplay,
+          viewMenuRuleOk
+        };
+      } finally {
+        if (suspPill) {
+          suspPill.hidden = prevSuspHidden;
+          if (prevSuspCount !== undefined) setText('suspendedPillCount', prevSuspCount);
+        }
+        if (statusPill) {
+          statusPill.className = prevStatusClass;
+          statusPill.textContent = prevStatusText;
+        }
+        privBtn.className = prevPrivClass;
+        privBtn.disabled = prevPrivDisabled;
+        if (prevPrivBusy !== null) privBtn.setAttribute('aria-busy', prevPrivBusy);
+        else privBtn.removeAttribute('aria-busy');
+        if (privIconEl) privIconEl.innerHTML = prevPrivIcon;
+        if (privLabelEl) privLabelEl.textContent = prevPrivLabel;
       }
+    }
 
-      const viewMenuBtn = document.getElementById('btnTopViewMenu');
-      const viewMenuDisplay = viewMenuBtn ? getComputedStyle(viewMenuBtn).display : 'none';
-      const viewMenuRuleOk = viewportW > 1200 ? viewMenuDisplay === 'none' : viewMenuDisplay !== 'none';
-
-      const ok = scrollWidth <= clientWidth &&
-        wrappedCount === 0 &&
-        Math.abs(privPillHeight - 30) <= 0.5 &&
-        viewMenuRuleOk;
-
+    async function verifyWorkspaceStateRoundtripImpl() {
+      const oldMetric = state.timelineMetric;
+      const oldSearch = state.search;
+      const oldAbout = state.aboutTechExpanded;
+      testHookStep = 'ws:save';
+      const resSave = await saveWorkspacePatch({
+        timelineMetric: 'net',
+        processSearch: 'ws_check',
+        aboutTechExpanded: true
+      }, { immediate: true });
+      testHookStep = 'ws:restore';
+      const resRestore = await saveWorkspacePatch({
+        timelineMetric: oldMetric,
+        processSearch: oldSearch,
+        aboutTechExpanded: oldAbout
+      }, { immediate: true });
       return {
-        ok,
-        viewportW,
-        scrollWidth,
-        clientWidth,
-        privPillHeight,
-        wrappedCount,
-        wrappedItems,
-        viewMenuDisplay,
-        viewMenuRuleOk
+        ok: Boolean((resSave?.ok || !Bridge.hasHost()) && (resRestore?.ok || !Bridge.hasHost())),
+        saved: Boolean(resSave?.ok),
+        restored: Boolean(resRestore?.ok)
       };
     }
 
+    let testHookStep = 'init';
     let testHookChain = Promise.resolve();
-    const runSerializedTest = (fn) => {
-      const next = testHookChain.then(() => fn(), () => fn());
+    const runSerializedTest = (name, fn, timeoutMs = 3000) => {
+      const exec = () => {
+        const started = performance.now();
+        testHookStep = `${name}:start`;
+        let timer = 0;
+        return Promise.race([
+          Promise.resolve().then(() => fn()),
+          new Promise(resolve => {
+            timer = setTimeout(() => {
+              resolve({
+                ok: false,
+                error: `timeout:${name}`,
+                lastStep: testHookStep,
+                elapsedMs: Math.round(performance.now() - started)
+              });
+            }, timeoutMs);
+          })
+        ]).finally(() => clearTimeout(timer));
+      };
+      const next = testHookChain.then(exec, exec);
       testHookChain = next.catch(() => {});
       return next;
     };
 
     window.__coreSpecTest = {
-      switchView: (v) => { closeInspectorDrawer(false); switchView(v); return true; },
+      switchView: (v) => { closeInspectorDrawer(false); switchView(v, { skipSave: true }); return true; },
       openFirstDrawer: () => {
         const list = state.snapshot?.processes || [];
         const pick = list.find(p => p.riskLevel === 'L0' && p.pid > 4 && p.rowState !== 'grace_exited') || list[0];
@@ -4346,16 +6070,19 @@
         state.settings.themeFollowMode = 'manual';
         if (typeof a11y === 'string' && a11y) state.settings.a11y = a11y;
         applyTheme(state.settings.palette, state.settings.theme, state.settings.a11y, state.settings.reducedMotion, { sync: true });
-        if (view) switchView(view);
+        if (view) switchView(view, { skipSave: true });
         syncSettingsControls();
         return true;
       },
-      verifyFilterHeaderStability: () => runSerializedTest(verifyAntiJumpImpl),
-      verifyAntiJump: () => runSerializedTest(verifyAntiJumpImpl),
-      verifyTablePersistence: () => runSerializedTest(verifyTablePersistenceImpl),
-      verifyNetReplay60s: () => runSerializedTest(verifyNetReplayImpl),
-      verifyNetReplay: () => runSerializedTest(verifyNetReplayImpl),
-      verifyTopbarNoOverflow: () => runSerializedTest(verifyTopbarNoOverflowImpl)
+      verifyP0Control64Bit: (targetPid, expectedCtStr) => runSerializedTest('p0', () => verifyP0Control64BitImpl(targetPid, expectedCtStr), 8000),
+      verifyZeroClipping: () => verifyZeroClippingImpl(),
+      verifyFilterHeaderStability: () => runSerializedTest('antiJump', verifyAntiJumpImpl),
+      verifyAntiJump: () => runSerializedTest('antiJump', verifyAntiJumpImpl),
+      verifyTablePersistence: () => runSerializedTest('tablePersist', verifyTablePersistenceImpl),
+      verifyNetReplay60s: () => runSerializedTest('netReplay', verifyNetReplayImpl),
+      verifyNetReplay: () => runSerializedTest('netReplay', verifyNetReplayImpl),
+      verifyTopbarNoOverflow: () => verifyTopbarNoOverflowImpl(),
+      verifyWorkspaceStateRoundtrip: () => verifyWorkspaceStateRoundtripImpl()
     };
 
     // Bootstrap handshake with native host
@@ -4383,6 +6110,10 @@
       if (data.effectiveTheme) state.effectiveTheme = data.effectiveTheme;
       state.topology = data.topology || null;
 
+      if (typeof data.isPaused === 'boolean') {
+        state.streamState = data.isPaused ? 'FROZEN' : 'LIVE';
+      }
+
       updatePrivilegePill();
       updateSuspendedPill(
         typeof data.suspendedLedgerCount === 'number' ? data.suspendedLedgerCount : (data.suspendedLedger?.length || 0),
@@ -4399,57 +6130,95 @@
       }
 
       const hc = data.handoffContext && data.handoffContext.fromHandoff ? data.handoffContext : null;
+      const ws = data.workspace && typeof data.workspace === 'object' ? data.workspace : null;
 
-      if (hc) {
-        state.search = hc.search || '';
-        const searchEl = document.getElementById('procSearch');
-        if (searchEl) searchEl.value = state.search;
+      // Strict 3-tier merge: ElevatedHandoffSnapshot (hc) > WorkspaceState (ws) > defaults
+      // Note: When hc != null, hc-owned fields NEVER fall back to ws even if empty string or null.
+      state.search = hc ? (hc.search ?? '') : (ws?.processSearch ?? '');
+      const searchEl = document.getElementById('procSearch');
+      if (searchEl) searchEl.value = state.search;
 
-        state.category = hc.category || 'all';
-        document.querySelectorAll('#categoryPills [data-cat]').forEach(b => {
-          b.setAttribute('aria-pressed', String(b.dataset.cat === state.category));
-        });
+      state.category = hc ? (hc.category || 'all') : (ws?.processCategory || 'all');
+      document.querySelectorAll('#categoryPills [data-cat]').forEach(b => {
+        b.setAttribute('aria-pressed', String(b.dataset.cat === state.category));
+      });
 
-        state.clusterFilter = hc.clusterFilter ? hc.clusterFilter : null;
-        document.querySelectorAll('#coreClusterSeg [data-cluster]').forEach(b => {
-          b.setAttribute('aria-pressed', String(b.dataset.cluster === (state.clusterFilter || 'all')));
-        });
-        if (core3D) core3D.setFilterMode(state.clusterFilter || 'all');
+      const rawCluster = hc ? hc.clusterFilter : ws?.clusterFilter;
+      state.clusterFilter = (rawCluster && rawCluster !== 'all') ? rawCluster : null;
+      document.querySelectorAll('#coreClusterSeg [data-cluster]').forEach(b => {
+        b.setAttribute('aria-pressed', String(b.dataset.cluster === (state.clusterFilter || 'all')));
+      });
+      if (core3D) core3D.setFilterMode(state.clusterFilter || 'all');
 
-        state.coreFilterIndex = (typeof hc.coreFilterIndex === 'number' && hc.coreFilterIndex >= 0) ? hc.coreFilterIndex : null;
-        if (core3D) core3D.selectedCore = state.coreFilterIndex;
+      const rawCoreIdx = hc ? hc.coreFilterIndex : ws?.coreFilterIndex;
+      state.coreFilterIndex = (typeof rawCoreIdx === 'number' && rawCoreIdx >= 0) ? rawCoreIdx : null;
+      if (core3D) core3D.selectedCore = state.coreFilterIndex;
 
-        state.netDomain = (hc.netDomain || 'ALL').toUpperCase();
-        document.querySelectorAll('#netDomainPills [data-domain]').forEach(b => {
-          b.setAttribute('aria-pressed', String(b.dataset.domain === state.netDomain));
-        });
+      state.netDomain = ((hc ? hc.netDomain : ws?.netDomain) || 'ALL').toUpperCase();
+      document.querySelectorAll('#netDomainPills [data-domain]').forEach(b => {
+        b.setAttribute('aria-pressed', String(b.dataset.domain === state.netDomain));
+      });
 
-        state.netSearch = hc.netSearch || '';
-        const netSearchEl = document.getElementById('netConnSearch');
-        if (netSearchEl) netSearchEl.value = state.netSearch;
+      state.netSearch = hc ? (hc.netSearch ?? '') : (ws?.netSearch ?? '');
+      const netSearchEl = document.getElementById('netConnSearch');
+      if (netSearchEl) netSearchEl.value = state.netSearch;
 
-        state.serviceSearch = hc.serviceSearch || '';
-        const svcSearchEl = document.getElementById('serviceSearch');
-        if (svcSearchEl) svcSearchEl.value = state.serviceSearch;
+      state.serviceSearch = hc ? (hc.serviceSearch ?? '') : (ws?.serviceSearch ?? '');
+      const svcSearchEl = document.getElementById('serviceSearch');
+      if (svcSearchEl) svcSearchEl.value = state.serviceSearch;
 
-        const rawTab = (hc.drawerTab || 'overview').toLowerCase();
-        const tabMap = { actions: 'overview', details: 'diag' };
-        const normTab = tabMap[rawTab] || rawTab;
-        if (['overview', 'affinity', 'net', 'files', 'diag'].includes(normTab)) {
-          state.drawerTab = normTab;
+      const rawTab = ((hc ? hc.drawerTab : (data.sessionRestore?.drawerTab || ws?.drawerTab)) || 'overview').toLowerCase();
+      const tabMap = { actions: 'overview', details: 'diag' };
+      const normTab = tabMap[rawTab] || rawTab;
+      if (['overview', 'affinity', 'net', 'files', 'diag'].includes(normTab)) {
+        state.drawerTab = normTab;
+      }
+      state.pendingHighlightTarget = hc ? (hc.highlightTarget || null) : null;
+
+      // Cold-start restored filter indicators (only on non-handoff cold restore when filters are non-default)
+      if (!hc) {
+        state.restoredFilters.proc = Boolean(state.search || state.category !== 'all');
+        state.restoredFilters.net = Boolean(state.netSearch || state.netDomain !== 'ALL');
+        state.restoredFilters.service = Boolean(state.serviceSearch);
+      } else {
+        state.restoredFilters.proc = false;
+        state.restoredFilters.net = false;
+        state.restoredFilters.service = false;
+      }
+      updateSearchClearButtons();
+
+      // Workspace-only UI state restoration
+      if (ws) {
+        if (typeof ws.railCollapsed === 'boolean') {
+          state.railCollapsedOverride = ws.railCollapsed;
+          updateRailLayout();
         }
-        state.pendingHighlightTarget = hc.highlightTarget || null;
+        if (['cpu', 'net', 'mem', 'disk'].includes(ws.timelineMetric)) {
+          state.timelineMetric = ws.timelineMetric;
+          document.querySelectorAll('#timelineMetricSeg [data-metric]').forEach(b => {
+            b.setAttribute('aria-pressed', String(b.dataset.metric === state.timelineMetric));
+          });
+          timelineViz?.setMetric(state.timelineMetric);
+        }
+        if (core3D && (Number.isFinite(ws.cameraYaw) || Number.isFinite(ws.cameraPitch) || Number.isFinite(ws.cameraZoom))) {
+          core3D.setCamera(ws.cameraYaw, ws.cameraPitch, ws.cameraZoom, true);
+        }
+        if (typeof ws.aboutTechExpanded === 'boolean') {
+          state.aboutTechExpanded = ws.aboutTechExpanded;
+          const det = document.querySelector('#view-about details.lx-disclosure');
+          if (det) det.open = ws.aboutTechExpanded;
+        }
       }
 
-      // Handle elevated handoff initial view & sort restoration
-      const targetView = hc?.activeView || data.initialView || 'overview';
-      const hasHandoffView = targetView && targetView !== 'overview';
-      const targetSortBy = hc?.sortBy || data.initialSortBy;
+      // Handle initial view & sort restoration
+      const targetView = hc ? (hc.activeView || data.initialView || 'overview') : (data.initialView || ws?.activeView || 'overview');
+      const hasNonDefaultView = targetView && targetView !== 'overview';
+      const targetSortBy = hc ? (hc.sortBy || data.initialSortBy) : data.initialSortBy;
       const targetSortDesc = typeof hc?.sortDesc === 'boolean' ? hc.sortDesc : data.initialSortDesc;
       const hasHandoffSort = (targetSortBy && targetSortBy !== 'cpu') || targetSortDesc === false;
 
       if (tables.process) {
-        if (hc || hasHandoffView || hasHandoffSort) {
+        if (hc || hasNonDefaultView || hasHandoffSort) {
           state.sortBy = targetSortBy || tables.process.sortBy || 'cpu';
           state.sortDesc = typeof targetSortDesc === 'boolean' ? targetSortDesc : tables.process.sortDesc;
           tables.process.setSortState(state.sortBy, state.sortDesc, { persist: true });
@@ -4469,19 +6238,72 @@
       syncSettingsControls();
       updateStreamBadge();
 
-      if (hasHandoffView) {
-        switchView(targetView);
-      } else if (hc || state.sortBy !== 'cpu' || state.sortDesc !== true) {
+      const hasActiveFilters = Boolean(state.search || state.category !== 'all' || state.clusterFilter || state.coreFilterIndex !== null || state.netSearch || state.netDomain !== 'ALL');
+      if (hasNonDefaultView) {
+        switchView(targetView, { skipSave: true });
+      } else if (hc || hasActiveFilters || state.sortBy !== 'cpu' || state.sortDesc !== true) {
         syncHostViewState({ resetStabilizer: true });
       }
 
       if (data.snapshot) {
-        onTelemetrySnapshot(data.snapshot, true);
+        onTelemetrySnapshot(data.snapshot, true, { forceTextUpdate: true });
       }
 
       if (data.autoElevateDeclined === true) {
         showToast('已取消系统权限确认，本次以标准权限打开', 'warn');
       }
+
+      const openTargetProcessDrawer = (targetPid, rawCt, fromHandoff) => {
+        const targetCt = normalizeCreateTime(rawCt);
+        const procs = data.snapshot?.processes || [];
+        const found = procs.find(p => p.pid === targetPid && (!targetCt || normalizeCreateTime(p.createTime) === targetCt));
+        if (found) {
+          openInspectorDrawer(found);
+          return;
+        }
+        Bridge.invoke('process.inspect', { pid: targetPid, createTime: targetCt }).then(ir => {
+          if (ir.ok && ir.data) {
+            const ctStr = normalizeCreateTime(ir.data.createTime);
+            openInspectorDrawer({
+              key: makeProcessKey(ir.data.pid, ctStr),
+              pid: ir.data.pid,
+              parentPid: 0,
+              createTime: ctStr,
+              name: ir.data.name || `PID ${ir.data.pid}`,
+              riskLevel: ir.data.riskLevel || 'L0',
+              isSelfOrOwned: false,
+              isCritical: Boolean(ir.data.isCritical),
+              isSuspended: Boolean(ir.data.isSuspended),
+              isEcoMode: Boolean(ir.data.isEcoMode),
+              cpuPct: 0,
+              equivCores: 0,
+              privateWsMb: 0,
+              workingSetMb: 0,
+              commitMb: 0,
+              commitRatio: 1,
+              ioReadMbSec: 0,
+              ioWriteMbSec: 0,
+              threads: 0,
+              handles: 0,
+              basePriority: 8
+            });
+            if (fromHandoff && state.pendingHighlightTarget?.kind === 'process') {
+              const rowHit = Array.from(document.querySelectorAll('#procTableBody tr[data-key]'))
+                .find(r => r.dataset.key === state.pendingHighlightTarget.id || r.dataset.key.startsWith(`${state.pendingHighlightTarget.id}:`));
+              if (rowHit) {
+                requestAnimationFrame(() => applyPendingHighlightIfReady());
+              } else {
+                state.pendingHighlightTarget = null;
+              }
+            }
+          } else if (fromHandoff) {
+            if (state.pendingHighlightTarget?.kind === 'process') {
+              state.pendingHighlightTarget = null;
+            }
+            showToast('切换权限期间原查看的进程已退出', 'warn');
+          }
+        });
+      };
 
       if (hc) {
         if (hc.wasReplayReset) {
@@ -4491,55 +6313,11 @@
           showToast(`已切换为管理员权限，已为您定位「${hc.highlightTarget.label}」，请继续操作`, 'info');
         }
         if (hc.selectedPid > 0) {
-          const procs = data.snapshot?.processes || [];
-          const found = procs.find(p => p.pid === hc.selectedPid && (!hc.selectedCreateTime || p.createTime === hc.selectedCreateTime));
-          if (found) {
-            openInspectorDrawer(found);
-          } else {
-            Bridge.invoke('process.inspect', { pid: hc.selectedPid, createTime: hc.selectedCreateTime || 0 }).then(ir => {
-              if (ir.ok && ir.data) {
-                openInspectorDrawer({
-                  key: `${ir.data.pid}:${ir.data.createTime || 0}`,
-                  pid: ir.data.pid,
-                  parentPid: 0,
-                  createTime: ir.data.createTime || 0,
-                  name: ir.data.name || `PID ${ir.data.pid}`,
-                  riskLevel: ir.data.riskLevel || 'L0',
-                  isSelfOrOwned: false,
-                  isCritical: Boolean(ir.data.isCritical),
-                  isSuspended: Boolean(ir.data.isSuspended),
-                  isEcoMode: Boolean(ir.data.isEcoMode),
-                  cpuPct: 0,
-                  equivCores: 0,
-                  privateWsMb: 0,
-                  workingSetMb: 0,
-                  commitMb: 0,
-                  commitRatio: 1,
-                  ioReadMbSec: 0,
-                  ioWriteMbSec: 0,
-                  threads: 0,
-                  handles: 0,
-                  basePriority: 8
-                });
-                if (state.pendingHighlightTarget?.kind === 'process') {
-                  const rowHit = Array.from(document.querySelectorAll('#procTableBody tr[data-key]'))
-                    .find(r => r.dataset.key === state.pendingHighlightTarget.id || r.dataset.key.startsWith(`${state.pendingHighlightTarget.id}:`));
-                  if (rowHit) {
-                    requestAnimationFrame(() => applyPendingHighlightIfReady());
-                  } else {
-                    state.pendingHighlightTarget = null;
-                  }
-                }
-              } else {
-                if (state.pendingHighlightTarget?.kind === 'process') {
-                  state.pendingHighlightTarget = null;
-                }
-                showToast('切换权限期间原查看的进程已退出', 'warn');
-              }
-            });
-          }
+          openTargetProcessDrawer(hc.selectedPid, hc.selectedCreateTime, true);
         }
         requestAnimationFrame(() => applyPendingHighlightIfReady());
+      } else if (data.sessionRestore && data.sessionRestore.selectedPid > 0) {
+        openTargetProcessDrawer(data.sessionRestore.selectedPid, data.sessionRestore.selectedCreateTime, false);
       }
     });
   }

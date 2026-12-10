@@ -93,6 +93,9 @@ public sealed class TrayApplicationContext : ApplicationContext
     private AppSettings _settings;
     private string _effectiveTheme;
     private NativeThemePalette _palette;
+    private bool _taskbarLight;
+    private long _lastTrayRenderTickMs;
+    private string _lastTrayHealth = "";
 
     private readonly TrayIconRenderer _trayRenderer;
     private readonly NotifyIcon _notifyIcon;
@@ -155,18 +158,26 @@ public sealed class TrayApplicationContext : ApplicationContext
 
         _effectiveTheme = SystemThemeHelper.ResolveEffectiveTheme(_settings);
         _palette = DesignTokenPaletteLoader.Load(_assets, _settings.Palette, _effectiveTheme, _settings.A11y);
+        _taskbarLight = SystemThemeHelper.GetTaskbarLightTheme();
         _trayRenderer = new TrayIconRenderer();
         _flyout = new FlyoutHudForm(_palette, _engine.IsElevated);
         _flyout.SetNetRateUnit(_settings.NetRateUnit);
+        _flyout.SetSortBy(_settings.Workspace.FlyoutSortBy);
+        _flyout.SetPinned(_settings.Workspace.FlyoutPinned);
 
         _flyout.OpenMainConsoleRequested += () => OpenMainConsole(null, 0);
         _flyout.LocateProcessRequested += (pid, ct) => OpenMainConsole(pid, ct);
         _flyout.VisibilityStateChanged += visible => _engine.SetFlyoutVisible(visible);
         _flyout.SortChanged += sort =>
         {
+            _settings = _settingsStore.Update(s => s.Workspace.FlyoutSortBy = sort);
             var raw = _engine.GetLatestRawFrame();
             if (raw != null)
                 _flyout.UpdateTelemetry(raw, _engine.GetTopProcessesForFlyout(sort, 5));
+        };
+        _flyout.PinnedChanged += pinned =>
+        {
+            _settings = _settingsStore.Update(s => s.Workspace.FlyoutPinned = pinned);
         };
         _flyout.ElevateFromFlyoutRequested += (anchorPt, pinned, sortOverride) =>
             TriggerElevationFromSurface("flyout", anchorPt, pinned, sortOverride);
@@ -228,9 +239,9 @@ public sealed class TrayApplicationContext : ApplicationContext
         {
             Visible = true,
             ContextMenuStrip = _trayMenu,
-            Text = TrayIconRenderer.BuildSafeTooltip(_engine.GetLatestRawFrame(), _engine.IsElevated),
-            Icon = _trayRenderer.Render(_engine.GetLatestRawFrame(), _settings.TrayStyle, _palette)
+            Text = TrayIconRenderer.BuildSafeTooltip(_engine.GetLatestRawFrame(), _engine.IsElevated)
         };
+        RefreshTrayIcon(_engine.GetLatestRawFrame(), force: true);
         _notifyIcon.MouseClick += OnTrayMouseClick;
         _notifyIcon.MouseDoubleClick += (_, e) =>
         {
@@ -239,10 +250,16 @@ public sealed class TrayApplicationContext : ApplicationContext
 
         _shellListener = new ShellEventListenerWindow(
             onTaskbarCreated: () => _uiSync.Post(_ => RebuildTrayIconAfterExplorerRestart(), null),
-            onDisplayChanged: () => _uiSync.Post(_ => _flyout.RepositionOnDisplayChange(), null),
+            onDisplayChanged: () => _uiSync.Post(_ =>
+            {
+                _flyout.RepositionOnDisplayChange();
+                RefreshTrayIcon(_engine.GetLatestRawFrame(), force: true);
+            }, null),
             onSystemThemeChanged: () => _uiSync.Post(_ => HandleSystemThemeChanged(), null));
 
         _engine.FrameCaptured += OnTelemetryFrameCaptured;
+        _engine.FastFrameCaptured += OnTelemetryFastFrameCaptured;
+        _engine.ProcessScanCompleted += OnProcessScanCompleted;
 
         _singleInstance.StartListening(cmd =>
         {
@@ -279,10 +296,9 @@ public sealed class TrayApplicationContext : ApplicationContext
     {
         var item = new ToolStripMenuItem(title, null, (_, _) =>
         {
-            _settings.TrayStyle = styleKey;
-            _settings = _settingsStore.Save(_settings);
+            _settings = _settingsStore.Update(s => s.TrayStyle = styleKey);
             SyncStyleMenuChecks();
-            RefreshTrayIcon(_engine.GetLatestRawFrame());
+            RefreshTrayIcon(_engine.GetLatestRawFrame(), force: true);
         });
         _miStyles[styleKey] = item;
         parent.DropDownItems.Add(item);
@@ -325,6 +341,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         bool next = !_engine.IsPaused;
         _engine.SetPaused(next);
         _miPause.Checked = next;
+        _mainConsole?.PushPauseState(next);
     }
 
     private void SyncAutoStartMenuChecks()
@@ -359,6 +376,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         if (_mainConsole?.State == L2LifecycleState.Active &&
             _mainConsole.WindowForm is { IsDisposed: false, Visible: true })
         {
+            _mainConsole.FlushPendingWorkspaceState();
             var form = _mainConsole.WindowForm;
             bool isMax = form.WindowState == FormWindowState.Maximized;
             var rect = isMax ? form.RestoreBounds : form.Bounds;
@@ -454,13 +472,34 @@ public sealed class TrayApplicationContext : ApplicationContext
         ExitCleanly(isHandoff: true);
     }
 
+    private void OnProcessScanCompleted(IReadOnlyList<ProcessEntry> entries)
+    {
+        if (_exiting) return;
+        try
+        {
+            if (_processCtrl.GetCachedSuspendedCount() > 0)
+            {
+                _processCtrl.ReconcileSuspendedLedger(entries);
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private void OnTelemetryFastFrameCaptured(FastTelemetrySnapshot fast)
+    {
+        if (_exiting) return;
+        _mainConsole?.PushFastFrame(fast);
+    }
+
     private void OnTelemetryFrameCaptured(FullCapturedFrame frame)
     {
         if (_exiting) return;
         _uiSync.Post(_ =>
         {
             if (_exiting) return;
-            RefreshTrayIcon(frame);
+            RefreshTrayIcon(frame, force: false);
             if (_flyout.Visible)
             {
                 _flyout.UpdateTelemetry(frame, _engine.GetTopProcessesForFlyout(_flyout.ActiveSort, 5));
@@ -469,11 +508,27 @@ public sealed class TrayApplicationContext : ApplicationContext
         }, null);
     }
 
-    private void RefreshTrayIcon(FullCapturedFrame? frame)
+    private void RefreshTrayIcon(FullCapturedFrame? frame, bool force = false)
     {
         try
         {
-            _notifyIcon.Icon = _trayRenderer.Render(frame, _settings.TrayStyle, _palette);
+            long now = Environment.TickCount64;
+            string health = frame?.HealthLevel ?? "healthy";
+            bool healthJumped = !string.Equals(health, _lastTrayHealth, StringComparison.Ordinal);
+
+            if (!force && !healthJumped && _lastTrayRenderTickMs > 0 && (now - _lastTrayRenderTickMs) < 1000)
+                return;
+
+            _lastTrayRenderTickMs = now;
+            _lastTrayHealth = health;
+
+            _trayRenderer.RenderAndApply(
+                frame,
+                _settings.TrayStyle,
+                _palette,
+                _taskbarLight,
+                force || healthJumped,
+                icon => _notifyIcon.Icon = icon);
             _notifyIcon.Text = TrayIconRenderer.BuildSafeTooltip(frame, _engine.IsElevated);
         }
         catch
@@ -484,35 +539,52 @@ public sealed class TrayApplicationContext : ApplicationContext
     private void RebuildTrayIconAfterExplorerRestart()
     {
         _flyout.HideHud();
+        _taskbarLight = SystemThemeHelper.GetTaskbarLightTheme();
         _notifyIcon.Visible = false;
-        RefreshTrayIcon(_engine.GetLatestRawFrame());
+        RefreshTrayIcon(_engine.GetLatestRawFrame(), force: true);
         _notifyIcon.Visible = true;
-        _logger.Info("Shell", "Rebuilt tray icon after TaskbarCreated.");
+        _logger.Info("Shell", $"Rebuilt tray icon after TaskbarCreated taskbarLight={_taskbarLight}.");
     }
 
     private void HandleSystemThemeChanged()
     {
         if (_exiting) return;
-        if (!string.Equals(_settings.ThemeFollowMode, "system", StringComparison.OrdinalIgnoreCase))
-            return;
 
-        string nextTheme = SystemThemeHelper.ResolveEffectiveTheme(_settings);
-        if (string.Equals(nextTheme, _effectiveTheme, StringComparison.OrdinalIgnoreCase))
-            return;
+        _taskbarLight = SystemThemeHelper.GetTaskbarLightTheme();
 
-        _effectiveTheme = nextTheme;
-        _palette = DesignTokenPaletteLoader.Load(_assets, _settings.Palette, _effectiveTheme, _settings.A11y);
-        _flyout.UpdateTheme(_palette);
-        RefreshTrayIcon(_engine.GetLatestRawFrame());
-        _mainConsole?.ApplyThemePalette(_palette, _effectiveTheme);
-        _logger.Info("Theme", $"Synchronized system theme change -> {_effectiveTheme}");
+        if (string.Equals(_settings.ThemeFollowMode, "system", StringComparison.OrdinalIgnoreCase))
+        {
+            string nextTheme = SystemThemeHelper.ResolveEffectiveTheme(_settings);
+            if (!string.Equals(nextTheme, _effectiveTheme, StringComparison.OrdinalIgnoreCase))
+            {
+                _effectiveTheme = nextTheme;
+                _palette = DesignTokenPaletteLoader.Load(_assets, _settings.Palette, _effectiveTheme, _settings.A11y);
+                _flyout.UpdateTheme(_palette);
+                _mainConsole?.ApplyThemePalette(_palette, _effectiveTheme);
+                _logger.Info("Theme", $"Synchronized system theme change -> {_effectiveTheme}");
+            }
+        }
+
+        // Always refresh tray icon on ImmersiveColorSet regardless of ThemeFollowMode (manual or system)
+        RefreshTrayIcon(_engine.GetLatestRawFrame(), force: true);
     }
 
     public void ApplySettingsUpdate(AppSettings updated)
     {
-        _settings = _settingsStore.Save(updated);
+        var prev = _settings;
+        _settings = updated;
         _engine.SetSampleIntervalMs(_settings.SampleIntervalMs);
         _engine.SetNetTraceMode(_settings.NetTraceMode);
+
+        bool visualChanged =
+            !string.Equals(prev.Palette, _settings.Palette, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(prev.Theme, _settings.Theme, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(prev.A11y, _settings.A11y, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(prev.ThemeFollowMode, _settings.ThemeFollowMode, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(prev.TrayStyle, _settings.TrayStyle, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(prev.NetRateUnit, _settings.NetRateUnit, StringComparison.OrdinalIgnoreCase);
+
+        if (!visualChanged) return;
 
         _effectiveTheme = SystemThemeHelper.ResolveEffectiveTheme(_settings);
         _palette = DesignTokenPaletteLoader.Load(_assets, _settings.Palette, _effectiveTheme, _settings.A11y);
@@ -520,7 +592,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _flyout.SetNetRateUnit(_settings.NetRateUnit);
         _mainConsole?.ApplyThemePalette(_palette, _effectiveTheme);
         SyncStyleMenuChecks();
-        RefreshTrayIcon(_engine.GetLatestRawFrame());
+        RefreshTrayIcon(_engine.GetLatestRawFrame(), force: true);
     }
 
     private void OpenMainConsole(uint? focusPid, long focusCreateTime)
@@ -570,7 +642,8 @@ public sealed class TrayApplicationContext : ApplicationContext
             // Automatically resume any alive processes suspended by CoreSpec on normal exit / --uninstall
             try
             {
-                var aliveSusp = _processCtrl.GetAliveSuspendedLedger();
+                var rawProcs = _engine.GetLatestRawFrame()?.AllProcesses;
+                var aliveSusp = _processCtrl.GetAliveSuspendedLedger(rawProcs is { Count: > 0 } ? rawProcs : null);
                 if (aliveSusp.Count > 0)
                 {
                     var r = _processCtrl.ResumeAllFromLedger();
@@ -583,11 +656,14 @@ public sealed class TrayApplicationContext : ApplicationContext
         }
 
         _engine.FrameCaptured -= OnTelemetryFrameCaptured;
+        _engine.FastFrameCaptured -= OnTelemetryFastFrameCaptured;
+        _engine.ProcessScanCompleted -= OnProcessScanCompleted;
         _flyout.HideHud();
         _notifyIcon.Visible = false;
 
         try
         {
+            _mainConsole?.FlushPendingWorkspaceState();
             _mainConsole?.DisposeSyncWithBrowserWait();
         }
         catch

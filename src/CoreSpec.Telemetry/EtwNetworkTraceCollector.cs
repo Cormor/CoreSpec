@@ -24,6 +24,20 @@ public readonly record struct PidNetRate(
     public double PhysTotalBytesSec => PhysDownBytesSec + PhysUpBytesSec;
 }
 
+public readonly record struct PidDeltaBytes(
+    long PhysDownBytes,
+    long PhysUpBytes,
+    long LoopbackBytes);
+
+public sealed record EtwPidDeltaBatch(
+    IReadOnlyDictionary<uint, PidDeltaBytes> PidDeltas,
+    long EventCountWindow,
+    long EventsLost);
+
+public sealed record EtwConnRatesResult(
+    IReadOnlyDictionary<TcpConnRateKey, (double DownBytesSec, double UpBytesSec)> TcpConnRates,
+    IReadOnlyDictionary<UdpConnRateKey, (double DownBytesSec, double UpBytesSec)> UdpConnRates);
+
 public readonly record struct TcpConnRateKey(uint Pid, int LocalPort, int RemotePort);
 public readonly record struct UdpConnRateKey(uint Pid, int LocalPort);
 
@@ -302,14 +316,19 @@ public sealed unsafe class EtwNetworkTraceCollector : IDisposable
         }
     }
 
-    public EtwHarvestResult HarvestRates(double dtSec)
-    {
-        double safeDt = Math.Max(0.1, dtSec);
-        long evCount = Interlocked.Exchange(ref _eventCountWindow, 0);
-        double evPerSec = Math.Round(evCount / safeDt, 1);
-        Volatile.Write(ref _eventsPerSec, evPerSec);
+    public void RecordEventsPerSec(double evPerSec) => Volatile.Write(ref _eventsPerSec, evPerSec);
 
-        var pidRates = new Dictionary<uint, PidNetRate>(_pidAccum.Count);
+    /// <summary>
+    /// Layer 1 exclusive harvest: atomically collects raw PID byte deltas and event counts.
+    /// NEVER touches _tcpConnAccum or _udpConnAccum (owned exclusively by HarvestConnRates).
+    /// Idle PID buckets survive at least 3000ms wall-clock / 30 harvests to guard against 1s ETW FlushTimer jitter.
+    /// </summary>
+    public EtwPidDeltaBatch HarvestPidDeltaBytes()
+    {
+        long nowTickMs = Environment.TickCount64;
+        long evCount = Interlocked.Exchange(ref _eventCountWindow, 0);
+
+        var pidDeltas = new Dictionary<uint, PidDeltaBytes>(_pidAccum.Count);
         foreach (var kv in _pidAccum)
         {
             var acc = kv.Value;
@@ -319,66 +338,91 @@ public sealed unsafe class EtwNetworkTraceCollector : IDisposable
 
             if (pd == 0 && pu == 0 && lb == 0)
             {
-                if (Interlocked.Increment(ref acc.IdleHarvests) >= 3)
+                int idle = Interlocked.Increment(ref acc.IdleHarvests);
+                long lastActive = Volatile.Read(ref acc.LastActiveTickMs);
+                if (nowTickMs - lastActive >= 3000 || idle >= 30)
                 {
                     _pidAccum.TryRemove(kv.Key, out _);
                 }
                 continue;
             }
 
+            Volatile.Write(ref acc.LastActiveTickMs, nowTickMs);
             Interlocked.Exchange(ref acc.IdleHarvests, 0);
+            pidDeltas[kv.Key] = new PidDeltaBytes(pd, pu, lb);
+        }
+
+        return new EtwPidDeltaBatch(pidDeltas, evCount, EventsLost);
+    }
+
+    /// <summary>
+    /// Layer 3 connection refresh exclusive harvest: atomically computes per-connection TCP/UDP rates.
+    /// NEVER touches _pidAccum or _eventCountWindow.
+    /// </summary>
+    public EtwConnRatesResult HarvestConnRates(double connDtSec)
+    {
+        if (!_trackConnections)
+        {
+            return new EtwConnRatesResult(EmptyTcpRates, EmptyUdpRates);
+        }
+
+        double safeDt = Math.Max(0.1, connDtSec);
+        var tcpMap = new Dictionary<TcpConnRateKey, (double, double)>(_tcpConnAccum.Count);
+        foreach (var kv in _tcpConnAccum)
+        {
+            var acc = kv.Value;
+            long d = Interlocked.Exchange(ref acc.Down, 0);
+            long u = Interlocked.Exchange(ref acc.Up, 0);
+            if (d == 0 && u == 0)
+            {
+                if (Interlocked.Increment(ref acc.IdleHarvests) >= 2)
+                    _tcpConnAccum.TryRemove(kv.Key, out _);
+                continue;
+            }
+            Interlocked.Exchange(ref acc.IdleHarvests, 0);
+            tcpMap[kv.Key] = (Math.Round(d / safeDt, 1), Math.Round(u / safeDt, 1));
+        }
+
+        var udpMap = new Dictionary<UdpConnRateKey, (double, double)>(_udpConnAccum.Count);
+        foreach (var kv in _udpConnAccum)
+        {
+            var acc = kv.Value;
+            long d = Interlocked.Exchange(ref acc.Down, 0);
+            long u = Interlocked.Exchange(ref acc.Up, 0);
+            if (d == 0 && u == 0)
+            {
+                if (Interlocked.Increment(ref acc.IdleHarvests) >= 2)
+                    _udpConnAccum.TryRemove(kv.Key, out _);
+                continue;
+            }
+            Interlocked.Exchange(ref acc.IdleHarvests, 0);
+            udpMap[kv.Key] = (Math.Round(d / safeDt, 1), Math.Round(u / safeDt, 1));
+        }
+
+        return new EtwConnRatesResult(tcpMap, udpMap);
+    }
+
+    /// <summary>
+    /// Compatibility facade combining PID and connection harvest over a shared dtSec interval.
+    /// </summary>
+    public EtwHarvestResult HarvestRates(double dtSec)
+    {
+        double safeDt = Math.Max(0.1, dtSec);
+        var pidBatch = HarvestPidDeltaBytes();
+        double evPerSec = Math.Round(pidBatch.EventCountWindow / safeDt, 1);
+        Volatile.Write(ref _eventsPerSec, evPerSec);
+
+        var pidRates = new Dictionary<uint, PidNetRate>(pidBatch.PidDeltas.Count);
+        foreach (var kv in pidBatch.PidDeltas)
+        {
             pidRates[kv.Key] = new PidNetRate(
-                PhysDownBytesSec: Math.Round(pd / safeDt, 1),
-                PhysUpBytesSec: Math.Round(pu / safeDt, 1),
-                LoopbackBytesSec: Math.Round(lb / safeDt, 1));
+                PhysDownBytesSec: Math.Round(kv.Value.PhysDownBytes / safeDt, 1),
+                PhysUpBytesSec: Math.Round(kv.Value.PhysUpBytes / safeDt, 1),
+                LoopbackBytesSec: Math.Round(kv.Value.LoopbackBytes / safeDt, 1));
         }
 
-        IReadOnlyDictionary<TcpConnRateKey, (double, double)> tcpRates;
-        IReadOnlyDictionary<UdpConnRateKey, (double, double)> udpRates;
-
-        if (_trackConnections)
-        {
-            var tcpMap = new Dictionary<TcpConnRateKey, (double, double)>(_tcpConnAccum.Count);
-            foreach (var kv in _tcpConnAccum)
-            {
-                var acc = kv.Value;
-                long d = Interlocked.Exchange(ref acc.Down, 0);
-                long u = Interlocked.Exchange(ref acc.Up, 0);
-                if (d == 0 && u == 0)
-                {
-                    if (Interlocked.Increment(ref acc.IdleHarvests) >= 2)
-                        _tcpConnAccum.TryRemove(kv.Key, out _);
-                    continue;
-                }
-                Interlocked.Exchange(ref acc.IdleHarvests, 0);
-                tcpMap[kv.Key] = (Math.Round(d / safeDt, 1), Math.Round(u / safeDt, 1));
-            }
-            tcpRates = tcpMap;
-
-            var udpMap = new Dictionary<UdpConnRateKey, (double, double)>(_udpConnAccum.Count);
-            foreach (var kv in _udpConnAccum)
-            {
-                var acc = kv.Value;
-                long d = Interlocked.Exchange(ref acc.Down, 0);
-                long u = Interlocked.Exchange(ref acc.Up, 0);
-                if (d == 0 && u == 0)
-                {
-                    if (Interlocked.Increment(ref acc.IdleHarvests) >= 2)
-                        _udpConnAccum.TryRemove(kv.Key, out _);
-                    continue;
-                }
-                Interlocked.Exchange(ref acc.IdleHarvests, 0);
-                udpMap[kv.Key] = (Math.Round(d / safeDt, 1), Math.Round(u / safeDt, 1));
-            }
-            udpRates = udpMap;
-        }
-        else
-        {
-            tcpRates = EmptyTcpRates;
-            udpRates = EmptyUdpRates;
-        }
-
-        return new EtwHarvestResult(pidRates, tcpRates, udpRates, EventsLost, evPerSec);
+        var connRates = HarvestConnRates(safeDt);
+        return new EtwHarvestResult(pidRates, connRates.TcpConnRates, connRates.UdpConnRates, pidBatch.EventsLost, evPerSec);
     }
 
     /// <summary>
@@ -514,10 +558,16 @@ public sealed unsafe class EtwNetworkTraceCollector : IDisposable
         if (!TryParseNetworkEvent(eventId, span, out var pkt))
             return;
 
+        AccumulateParsedPacket(in pkt);
+    }
+
+    internal void AccumulateParsedPacket(in ParsedNetPacket pkt)
+    {
         Interlocked.Increment(ref _eventCountWindow);
         if (pkt.SizeBytes == 0) return;
 
-        var pidAcc = _pidAccum.GetOrAdd(pkt.Pid, static _ => new PidAccumulator());
+        var pidAcc = _pidAccum.GetOrAdd(pkt.Pid, static _ => new PidAccumulator { LastActiveTickMs = Environment.TickCount64 });
+        Volatile.Write(ref pidAcc.LastActiveTickMs, Environment.TickCount64);
         if (pkt.IsLoopback)
         {
             Interlocked.Add(ref pidAcc.Loopback, pkt.SizeBytes);
@@ -610,6 +660,7 @@ public sealed unsafe class EtwNetworkTraceCollector : IDisposable
         public long PhysUp;
         public long Loopback;
         public int IdleHarvests;
+        public long LastActiveTickMs = Environment.TickCount64;
     }
 
     private sealed class ConnAccumulator

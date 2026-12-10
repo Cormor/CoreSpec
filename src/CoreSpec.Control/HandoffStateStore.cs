@@ -48,7 +48,9 @@ public sealed record ElevatedHandoffSnapshot(
         netSearch = NetSearch,
         serviceSearch = ServiceSearch,
         selectedPid = SelectedPid,
-        selectedCreateTime = SelectedCreateTime,
+        selectedCreateTime = SelectedCreateTime > 0
+            ? SelectedCreateTime.ToString(System.Globalization.CultureInfo.InvariantCulture)
+            : "",
         drawerTab = DrawerTab,
         wasReplayReset = WasReplayReset,
         highlightTarget = HighlightTarget == null
@@ -146,6 +148,7 @@ public static class HandoffStateStore
         string flyoutSort = snap.FlyoutSortBy?.Trim().ToLowerInvariant() switch
         {
             "mem" => "mem",
+            "commit" => "commit",
             "disk" => "disk",
             "net" => "net",
             _ => "cpu"

@@ -10,11 +10,27 @@
     return Math.max(min, Math.min(max, v));
   }
 
+  let cachedPalette = null;
+  let cachedPaletteKey = '';
+
+  function computePaletteKey() {
+    const docEl = document.documentElement;
+    return `${docEl.getAttribute('data-palette') || ''}|${docEl.getAttribute('data-theme') || ''}|${docEl.getAttribute('data-a11y') || ''}`;
+  }
+
+  function invalidatePaletteCache() {
+    cachedPalette = null;
+    cachedPaletteKey = '';
+  }
+
   function getPalette() {
+    const key = computePaletteKey();
+    if (cachedPalette && cachedPaletteKey === key) return cachedPalette;
     const docEl = document.documentElement;
     const cs = getComputedStyle(docEl);
     const g = (k, fb) => (cs.getPropertyValue(k) || '').trim() || fb;
-    return {
+    cachedPaletteKey = key;
+    cachedPalette = {
       canvas: g('--canvas', '#070B11'),
       surface: g('--surface', '#0D131D'),
       surfaceRaised: g('--surface-raised', '#151F2E'),
@@ -43,6 +59,7 @@
       isLight: docEl.getAttribute('data-theme') === 'light',
       isColorVision: docEl.getAttribute('data-a11y') === 'color-vision'
     };
+    return cachedPalette;
   }
 
   function hexToRgb(hex) {
@@ -169,6 +186,9 @@
           startY = e.clientY;
           this.targetYaw += dx * 0.0085;
           this.targetPitch = clamp(this.targetPitch + dy * 0.0075, 0.24, 1.18);
+          if (this.cb.onCameraChange) {
+            this.cb.onCameraChange({ yaw: this.targetYaw, pitch: this.targetPitch, zoom: this.targetZoom, immediate: false });
+          }
           this._notifyWake();
           return;
         }
@@ -186,6 +206,9 @@
         if (!this.dragging) return;
         this.dragging = false;
         this.canvas.style.cursor = this.hoverCore !== null ? 'pointer' : (this._lastRendered2D ? 'default' : 'grab');
+        if (moved >= 5 && this.cb.onCameraChange) {
+          this.cb.onCameraChange({ yaw: this.targetYaw, pitch: this.targetPitch, zoom: this.targetZoom, immediate: false });
+        }
         if (moved < 5) {
           const rect = this.canvas.getBoundingClientRect();
           const mx = e.clientX - rect.left;
@@ -209,6 +232,9 @@
         if (this._lastRendered2D) return;
         e.preventDefault();
         this.targetZoom = clamp(this.targetZoom - e.deltaY * 0.0008, 0.76, 1.42);
+        if (this.cb.onCameraChange) {
+          this.cb.onCameraChange({ yaw: this.targetYaw, pitch: this.targetPitch, zoom: this.targetZoom, immediate: false });
+        }
         this._notifyWake();
       }, { passive: false });
 
@@ -217,10 +243,25 @@
       });
     }
 
+    setCamera(yaw, pitch, zoom, snap = true) {
+      if (Number.isFinite(yaw)) this.targetYaw = yaw;
+      if (Number.isFinite(pitch)) this.targetPitch = clamp(pitch, 0.24, 1.18);
+      if (Number.isFinite(zoom)) this.targetZoom = clamp(zoom, 0.76, 1.42);
+      if (snap) {
+        this.yaw = this.targetYaw;
+        this.pitch = this.targetPitch;
+        this.zoom = this.targetZoom;
+      }
+      this._notifyWake();
+    }
+
     resetView() {
       this.targetYaw = -0.44;
       this.targetPitch = 0.50;
       this.targetZoom = 1.0;
+      if (this.cb.onCameraChange) {
+        this.cb.onCameraChange({ yaw: this.targetYaw, pitch: this.targetPitch, zoom: this.targetZoom, immediate: true });
+      }
       this._notifyWake();
     }
 
@@ -374,20 +415,25 @@
         const shortLabel = c.label || `${c.cluster || 'C'}${c.index}`;
         const pctStr = `${Math.round(sc.total)}%`;
         const cx = x + cellW * 0.5;
-        const barH = 4;
+        const barH = cellH >= 56 ? 5 : 4;
         const barPadX = Math.min(4, Math.max(2, cellW * 0.08));
-        const barY = y + cellH - barH - 2.5;
+        const barY = y + cellH - barH - 3;
         const upperH = Math.max(10, barY - y);
 
         if (cellH >= 32 && cellW >= 26) {
-          ctx.font = '600 9px "Cascadia Code", Consolas, monospace';
+          const lblFontPx = cellH >= 56 ? 10 : 9;
+          const valFontPx = cellH >= 56 && cellW >= 36 ? 12.5 : (cellW >= 36 ? 11 : 10);
+          const midY = y + upperH * 0.5;
+          const lblY = cellH >= 56 ? (midY - 5) : (y + Math.max(10, upperH * 0.38));
+          const valY = cellH >= 56 ? (midY + 11) : (y + Math.max(21, upperH * 0.82));
+          ctx.font = `600 ${lblFontPx}px "Cascadia Code", Consolas, monospace`;
           ctx.textAlign = 'center';
           ctx.fillStyle = rgba(palette.textMuted, textAlpha);
-          ctx.fillText(shortLabel, cx, y + Math.max(10, upperH * 0.38), cellW - 4);
+          ctx.fillText(shortLabel, cx, lblY, cellW - 4);
 
-          ctx.font = `700 ${cellW >= 36 ? 11 : 10}px "Cascadia Code", Consolas, monospace`;
+          ctx.font = `700 ${valFontPx}px "Cascadia Code", Consolas, monospace`;
           ctx.fillStyle = rgba(palette.text, textAlpha);
-          ctx.fillText(pctStr, cx, y + Math.max(21, upperH * 0.82), cellW - 4);
+          ctx.fillText(pctStr, cx, valY, cellW - 4);
         } else {
           ctx.font = '700 9.5px "Cascadia Code", Consolas, monospace';
           ctx.textAlign = 'center';
@@ -431,17 +477,20 @@
       if (!cores || cores.length === 0) return false;
 
       this._ensureSmooth(cores);
-      const damp = reducedMotion ? 1 : (1 - Math.exp(-Math.min(0.1, dt) * 11));
+      const dataDriven = Boolean(opts && opts.dataDriven);
+      const camDamp = reducedMotion ? 1 : (1 - Math.exp(-Math.min(0.1, dt) * 11));
+      const damp = (reducedMotion || (dataDriven && !this.dragging)) ? 1 : camDamp;
 
       const use2D = this.compactMode || (opts && opts.compact) || h < 130 || w < 220;
       if (use2D) {
-        return this._render2DCompact(ctx, w, h, cores, palette, damp, reducedMotion);
+        const more = this._render2DCompact(ctx, w, h, cores, palette, damp, reducedMotion);
+        return dataDriven ? false : more;
       }
 
       this._lastRendered2D = false;
-      this.yaw += (this.targetYaw - this.yaw) * damp;
-      this.pitch += (this.targetPitch - this.pitch) * damp;
-      this.zoom += (this.targetZoom - this.zoom) * damp;
+      this.yaw += (this.targetYaw - this.yaw) * camDamp;
+      this.pitch += (this.targetPitch - this.pitch) * camDamp;
+      this.zoom += (this.targetZoom - this.zoom) * camDamp;
 
       const maxDelta = Math.max(
         Math.abs(this.targetYaw - this.yaw),
@@ -678,6 +727,9 @@
       }
 
       if (reducedMotion) return false;
+      if (opts && opts.dataDriven) {
+        return this.dragging || maxDelta >= 0.002;
+      }
       return this.dragging || maxDelta >= 0.002 || maxCoreDelta >= 0.35;
     }
   }
@@ -708,9 +760,11 @@
     _renderCompactHorizontal(ctx, w, h, mem, palette) {
       const pad = 10;
       const trackW = Math.max(40, w - pad * 2);
-      const trackH = clamp(Math.floor((h - 54) / 2), 10, 18);
-      const y1 = 22;
-      const y2 = y1 + trackH + 22;
+      const showFooter = h >= 112;
+      const footerReserve = showFooter ? 20 : 6;
+      const trackH = clamp(Math.floor((h - 46 - footerReserve) / 2), 10, 22);
+      const y1 = showFooter ? Math.max(22, Math.round((h - footerReserve - (trackH * 2 + 24)) * 0.45) + 18) : 22;
+      const y2 = y1 + trackH + (showFooter ? 26 : 22);
 
       ctx.font = '700 10.5px "Cascadia Code", Consolas, monospace';
       const physLeft = `物理 ${mem.physicalUsedGb.toFixed(1)}/${mem.physicalTotalGb.toFixed(0)}G`;
@@ -738,18 +792,22 @@
       ctx.stroke();
 
       const physTot = Math.max(0.1, mem.physicalTotalGb);
-      const segs = this._getPhysicalSegments(mem, palette);
+      const segs = this._getPhysicalSegments(mem, palette).filter(s => s.val > 0.01);
       ctx.save();
       ctx.beginPath();
       ctx.roundRect(pad + 1, y1 + 1, trackW - 2, trackH - 2, 3);
       ctx.clip();
       let curX = pad + 1;
-      for (const s of segs) {
-        if (s.val <= 0.01) continue;
+      for (let i = 0; i < segs.length; i++) {
+        const s = segs[i];
         const sw = (s.val / physTot) * (trackW - 2);
         ctx.fillStyle = s.col;
         ctx.fillRect(curX, y1 + 1, sw + 0.5, trackH - 2);
         curX += sw;
+        if (i < segs.length - 1 && sw >= 3) {
+          ctx.fillStyle = palette.surface;
+          ctx.fillRect(Math.round(curX) - 0.5, y1 + 1, 1, trackH - 2);
+        }
       }
       ctx.restore();
 
@@ -798,14 +856,31 @@
       ctx.fillRect(pad + 1, y2 + 1, comW, trackH - 2);
       ctx.restore();
 
-      // Physical limit tick on commit track
-      const physTickX = pad + 1 + clamp(mem.physicalTotalGb / comTot, 0, 1) * (trackW - 2);
+      // Physical limit tick on commit track (dual-side surface guard + top anchor)
+      const physTickX = Math.round(pad + 1 + clamp(mem.physicalTotalGb / comTot, 0, 1) * (trackW - 2));
+      ctx.fillStyle = palette.surface;
+      ctx.fillRect(physTickX - 1.5, y2, 3, trackH);
       ctx.strokeStyle = palette.warning;
       ctx.lineWidth = 1.6;
       ctx.beginPath();
       ctx.moveTo(physTickX, y2 - 1);
       ctx.lineTo(physTickX, y2 + trackH + 1);
       ctx.stroke();
+      ctx.fillStyle = palette.warning;
+      ctx.beginPath();
+      ctx.moveTo(physTickX - 3, y2 - 4);
+      ctx.lineTo(physTickX + 3, y2 - 4);
+      ctx.lineTo(physTickX, y2);
+      ctx.closePath();
+      ctx.fill();
+
+      if (showFooter) {
+        ctx.font = '600 10px "Cascadia Code", Consolas, monospace';
+        ctx.textAlign = 'left';
+        ctx.fillStyle = palette.textMuted;
+        const footText = `压缩 ${mem.compressedGb.toFixed(1)}G · 内核 ${(mem.kernelPagedGb + mem.kernelNonPagedGb).toFixed(1)}G · 空闲 ${mem.freeGb.toFixed(1)}G`;
+        ctx.fillText(footText, pad, Math.min(h - 6, y2 + trackH + 17), trackW);
+      }
     }
 
     render(mem, palette, opts) {
@@ -813,7 +888,7 @@
       ctx.clearRect(0, 0, w, h);
       if (!mem) return;
 
-      if ((opts && opts.compact) || h < 120) {
+      if ((opts && opts.compact && h < 130) || h < 120) {
         this._renderCompactHorizontal(ctx, w, h, mem, palette);
         return;
       }
@@ -904,9 +979,16 @@
       ctx.stroke();
       ctx.restore();
 
-      // 92% opaque capsule pill for "物理上限线" (zero text-on-bar contrast failure)
-      const capText = '物理上限线';
+      // 92% opaque capsule pill for "物理上限线" with adaptive width degradation
       ctx.font = '700 9.5px "Cascadia Code", Consolas, monospace';
+      const capCandidates = ['物理上限线', '物理上限', '物理线', '上限'];
+      let capText = capCandidates[capCandidates.length - 1];
+      for (const cand of capCandidates) {
+        if (ctx.measureText(cand).width + 10 <= barW - 8) {
+          capText = cand;
+          break;
+        }
+      }
       const capW = Math.min(barW - 8, ctx.measureText(capText).width + 10);
       const capH = 15;
       const capX = rx + 4;
@@ -970,30 +1052,7 @@
       const compact = (opts && opts.compact) || h < 66;
 
       if (compact) {
-        // Compact mode: single top readout (with explicit units) + full-width dual trend lines
-        ctx.font = '600 10px "Cascadia Code", Consolas, monospace';
-        const rNum = (disk?.totalReadMbSec ?? 0).toFixed(1);
-        const wNum = (disk?.totalWriteMbSec ?? 0).toFixed(1);
-        const rFull = `读 ${rNum} MB/s`;
-        const wFull = `写 ${wNum} MB/s`;
-        const rShort = `读 ${rNum}`;
-        ctx.textAlign = 'left';
-        const rFullW = ctx.measureText(rFull).width;
-        const wFullW = ctx.measureText(wFull).width;
-        if (rFullW + wFullW + 10 <= w - 16) {
-          ctx.fillStyle = palette.diskRead;
-          ctx.fillText(rFull, 8, 12);
-          ctx.fillStyle = palette.diskWrite;
-          ctx.fillText(wFull, 8 + rFullW + 8, 12);
-        } else {
-          ctx.fillStyle = palette.diskRead;
-          ctx.fillText(rShort, 8, 12);
-          const rSW = ctx.measureText(rShort).width;
-          ctx.fillStyle = palette.diskWrite;
-          ctx.fillText(`· ${wFull}`, 8 + rSW + 4, 12, Math.max(40, w - 16 - rSW - 4));
-        }
-
-        const topY = 17;
+        const topY = 4;
         const botY = h - 4;
         const spanH = Math.max(6, botY - topY);
         const drawLine = (arr, col, fillAlpha) => {
@@ -1024,6 +1083,36 @@
         };
         drawLine(this.readHist, palette.diskRead, 0.16);
         drawLine(this.writeHist, palette.diskWrite, 0.12);
+
+        if (opts && opts.narrowCard) {
+          ctx.font = '600 9.5px "Cascadia Code", Consolas, monospace';
+          const rNum = (disk?.totalReadMbSec ?? 0).toFixed(1);
+          const wNum = (disk?.totalWriteMbSec ?? 0).toFixed(1);
+          const rStr = `读${rNum}`;
+          const midStr = ' · ';
+          const wStr = `写${wNum} MB/s`;
+          const totalW = ctx.measureText(rStr + midStr + wStr).width + 10;
+          const pillW = Math.min(w - 12, totalW);
+          const px = w - 6 - pillW;
+          const py = 3;
+          ctx.fillStyle = rgba(palette.surface, 0.86);
+          ctx.strokeStyle = rgba(palette.border, 0.8);
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.roundRect(px, py, pillW, 14, 4);
+          ctx.fill();
+          ctx.stroke();
+          let tx = px + 5;
+          ctx.textAlign = 'left';
+          ctx.fillStyle = palette.diskRead;
+          ctx.fillText(rStr, tx, py + 10.5);
+          tx += ctx.measureText(rStr).width;
+          ctx.fillStyle = palette.textMuted;
+          ctx.fillText(midStr, tx, py + 10.5);
+          tx += ctx.measureText(midStr).width;
+          ctx.fillStyle = palette.diskWrite;
+          ctx.fillText(wStr, tx, py + 10.5, Math.max(24, px + pillW - tx - 4));
+        }
         return;
       }
 
@@ -1128,17 +1217,7 @@
       const unit = opts && opts.netRateUnit;
 
       if (compact) {
-        ctx.font = '600 10px "Cascadia Code", Consolas, monospace';
-        const dTxt = `↓ ${this._formatRate(net?.physicalDownMbps, unit)}`;
-        const uTxt = `↑ ${this._formatRate(net?.physicalUpMbps, unit)}`;
-        ctx.textAlign = 'left';
-        ctx.fillStyle = palette.netDown;
-        ctx.fillText(dTxt, 8, 12, Math.max(40, (w - 16) * 0.5));
-        const dW = ctx.measureText(dTxt).width;
-        ctx.fillStyle = palette.netUp;
-        ctx.fillText(uTxt, Math.min(8 + dW + 8, w * 0.54), 12, Math.max(40, w - 16 - dW - 8));
-
-        const topY = 17;
+        const topY = 4;
         const botY = h - 4;
         const spanH = Math.max(6, botY - topY);
         const drawLine = (arr, col, fillAlpha) => {
@@ -1169,6 +1248,34 @@
         };
         drawLine(this.downHist, palette.netDown, 0.16);
         drawLine(this.upHist, palette.netUp, 0.12);
+
+        if (opts && opts.narrowCard) {
+          ctx.font = '600 9.5px "Cascadia Code", Consolas, monospace';
+          const dTxt = `↓${this._formatRate(net?.physicalDownMbps, unit)}`;
+          const midStr = ' · ';
+          const uTxt = `↑${this._formatRate(net?.physicalUpMbps, unit)}`;
+          const totalW = ctx.measureText(dTxt + midStr + uTxt).width + 10;
+          const pillW = Math.min(w - 12, totalW);
+          const px = w - 6 - pillW;
+          const py = 3;
+          ctx.fillStyle = rgba(palette.surface, 0.86);
+          ctx.strokeStyle = rgba(palette.border, 0.8);
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.roundRect(px, py, pillW, 14, 4);
+          ctx.fill();
+          ctx.stroke();
+          let tx = px + 5;
+          ctx.textAlign = 'left';
+          ctx.fillStyle = palette.netDown;
+          ctx.fillText(dTxt, tx, py + 10.5);
+          tx += ctx.measureText(dTxt).width;
+          ctx.fillStyle = palette.textMuted;
+          ctx.fillText(midStr, tx, py + 10.5);
+          tx += ctx.measureText(midStr).width;
+          ctx.fillStyle = palette.netUp;
+          ctx.fillText(uTxt, tx, py + 10.5, Math.max(24, px + pillW - tx - 4));
+        }
         return;
       }
 
@@ -1263,14 +1370,22 @@
       this.canvas.addEventListener('pointercancel', () => { dragging = false; });
     }
 
-    _drawDiamond(ctx, cx, cy, r, fill) {
-      ctx.fillStyle = fill;
+    _drawSpikeTriangle(ctx, cx, cy, r, fill, haloColor) {
+      const halfW = r * 1.05;
+      const topY = cy - r * 0.72;
+      const tipY = cy + r * 0.88;
       ctx.beginPath();
-      ctx.moveTo(cx, cy - r);
-      ctx.lineTo(cx + r, cy);
-      ctx.lineTo(cx, cy + r);
-      ctx.lineTo(cx - r, cy);
+      ctx.moveTo(cx - halfW, topY);
+      ctx.lineTo(cx + halfW, topY);
+      ctx.lineTo(cx, tipY);
       ctx.closePath();
+      if (haloColor) {
+        ctx.strokeStyle = haloColor;
+        ctx.lineWidth = 2;
+        ctx.lineJoin = 'round';
+        ctx.stroke();
+      }
+      ctx.fillStyle = fill;
       ctx.fill();
     }
 
@@ -1291,9 +1406,9 @@
       }
 
       const padX = 6;
-      const topPad = 5;
+      const plotTop = 10;
       const botPad = 4;
-      const plotH = Math.max(8, h - topPad - botPad);
+      const plotH = Math.max(8, h - plotTop - botPad);
       const baseY = h - botPad;
       const usableW = Math.max(10, w - padX * 2);
       const step = usableW / Math.max(1, n - 1);
@@ -1372,7 +1487,7 @@
         plotAreaAndLine(cpuVals, 100, palette.cpuP, 0.12, 1.7);
       }
 
-      // 5px diamond spike anchors (CPU / MEM / DISK / NET)
+      // 8px dedicated top spike lane (cy=4.5, inverted triangle + 1px canvas halo)
       for (let i = 0; i < n; i++) {
         const t = this.timeline[i];
         if (!t.hasSpike) continue;
@@ -1380,8 +1495,10 @@
         const st = (t.spikeType || '').toUpperCase();
         const col = st === 'NET'
           ? palette.netUp
-          : (st === 'DISK' ? palette.diskWrite : (st === 'MEM' ? palette.memCommit : palette.danger));
-        this._drawDiamond(ctx, x, 6, 3.2, col);
+          : (st === 'DISK'
+            ? palette.diskWrite
+            : ((st === 'COMMIT' || st === 'MEM') ? palette.memCommit : palette.danger));
+        this._drawSpikeTriangle(ctx, x, 4.5, 3.2, col, palette.canvas);
       }
 
       // Active scrubber cursor + Replay translucent right mask + clamped "-Xs" amber pill
@@ -1428,6 +1545,7 @@
 
   root.CoreSpecViz = {
     getPalette,
+    invalidatePaletteCache,
     CoreMatrix3D,
     MemoryDualChamberViz,
     DiskOscilloscopeViz,

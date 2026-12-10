@@ -2,6 +2,8 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
+using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using CoreSpec.Control;
@@ -15,6 +17,12 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        // 0. Pure zero-window/zero-focus built-in dummy target for single-file --verify-offscreen
+        if (args.Any(a => string.Equals(a, "--verify-dummy-target", StringComparison.OrdinalIgnoreCase)))
+        {
+            return RunVerifyDummyTarget(args);
+        }
+
         // 1. --task-op MUST execute first with zero window, zero Mutex, and strict exit codes (0/21/22/23)
         if (TaskOpHandler.HasTaskOpFlag(args))
         {
@@ -33,6 +41,7 @@ internal static class Program
         int selfBenchSec = 0;
         string? benchOutPath = null;
         string? verifyOffscreenDir = null;
+        string? testTargetOverride = null;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -52,6 +61,8 @@ internal static class Program
                 benchOutPath = a["--out=".Length..];
             else if (a.StartsWith("--verify-offscreen=", StringComparison.OrdinalIgnoreCase))
                 verifyOffscreenDir = a["--verify-offscreen=".Length..];
+            else if (a.StartsWith("--test-target=", StringComparison.OrdinalIgnoreCase))
+                testTargetOverride = a["--test-target=".Length..];
         }
 
         if (uninstall)
@@ -61,7 +72,7 @@ internal static class Program
             return RunSelfBench(selfBenchSec, benchOutPath);
 
         if (!string.IsNullOrWhiteSpace(verifyOffscreenDir))
-            return RunOffscreenVerification(verifyOffscreenDir);
+            return RunOffscreenVerification(verifyOffscreenDir, testTargetOverride);
 
         var logger = new BoundedLogger();
         HandoffStateStore.CleanupExpiredHandoffs();
@@ -423,9 +434,9 @@ internal static class Program
         {
             _ = trayRenderer.Render(engine.GetLatestRawFrame(), st, palette);
         }
-        Thread.Sleep(300);
+        Thread.Sleep(1050);
         engine.SampleOnce();
-        Thread.Sleep(150);
+        Thread.Sleep(250);
 
         IntPtr hCur = Kernel32Api.GetCurrentProcess();
         uint gdiStart = User32Api.GetGuiResources(hCur, NativeConstants.GR_GDIOBJECTS);
@@ -492,7 +503,7 @@ internal static class Program
             handleEnd = hdlEnd,
             handleDelta = (int)hdlEnd - (int)hdlStart,
             maxWebViewProcessCount = maxWebViewCount,
-            pass = cpuSamples.Average() < 0.15 &&
+            pass = cpuSamples.Average() < 0.10 &&
                    wsSamples.Max() < 45.0 &&
                    ((int)gdiEnd - (int)gdiStart) <= 2 &&
                    ((int)usrEnd - (int)usrStart) <= 2 &&
@@ -512,10 +523,113 @@ internal static class Program
         return report.pass ? 0 : 2;
     }
 
-    private static int RunOffscreenVerification(string outDir)
+    private static int RunVerifyDummyTarget(string[] args)
+    {
+        int seconds = 45;
+        foreach (string a in args)
+        {
+            if (a.StartsWith("--seconds=", StringComparison.OrdinalIgnoreCase) &&
+                int.TryParse(a["--seconds=".Length..], out int s))
+            {
+                seconds = Math.Clamp(s, 1, 300);
+            }
+        }
+        Thread.Sleep(seconds * 1000);
+        return 0;
+    }
+
+    private sealed class OffscreenTargetProcess : IDisposable
+    {
+        private IntPtr _jobHandle;
+        public Process? Proc { get; }
+        public uint Pid { get; }
+        public long CreateTime { get; }
+
+        public OffscreenTargetProcess(string? targetOverride)
+        {
+            string? exePath = null;
+            var args = new List<string>();
+            if (!string.IsNullOrWhiteSpace(targetOverride) && File.Exists(targetOverride))
+            {
+                exePath = targetOverride;
+                args.Add("--seconds");
+                args.Add("45");
+            }
+            else
+            {
+                string sibling = Path.Combine(AppContext.BaseDirectory, "CoreSpec.TestTarget.exe");
+                if (File.Exists(sibling))
+                {
+                    exePath = sibling;
+                    args.Add("--seconds");
+                    args.Add("45");
+                }
+                else
+                {
+                    exePath = Environment.ProcessPath;
+                    args.Add("--verify-dummy-target");
+                    args.Add("--seconds=45");
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(exePath))
+                throw new InvalidOperationException("Unable to locate offscreen verification target executable.");
+
+            _jobHandle = Kernel32Api.CreateJobObjectW(IntPtr.Zero, null);
+            if (_jobHandle != IntPtr.Zero)
+            {
+                var limits = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
+                limits.BasicLimitInformation.LimitFlags = 0x2000; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+                Kernel32Api.SetInformationJobObject(
+                    _jobHandle,
+                    9, // JobObjectExtendedLimitInformation
+                    ref limits,
+                    (uint)Marshal.SizeOf<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>());
+            }
+
+            var psi = new ProcessStartInfo(exePath)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            foreach (string a in args) psi.ArgumentList.Add(a);
+
+            Proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start verification dummy target.");
+            if (_jobHandle != IntPtr.Zero)
+                Kernel32Api.AssignProcessToJobObject(_jobHandle, Proc.Handle);
+
+            Pid = (uint)Proc.Id;
+            if (Kernel32Api.GetProcessTimes(Proc.Handle, out var ctFt, out _, out _, out _))
+                CreateTime = ctFt.ToInt64();
+        }
+
+        public void Dispose()
+        {
+            try
+            {
+                if (Proc != null && !Proc.HasExited)
+                    Proc.Kill(entireProcessTree: true);
+            }
+            catch
+            {
+            }
+            Proc?.Dispose();
+            if (_jobHandle != IntPtr.Zero)
+            {
+                Kernel32Api.CloseHandle(_jobHandle);
+                _jobHandle = IntPtr.Zero;
+            }
+        }
+    }
+
+    private static int RunOffscreenVerification(string outDir, string? testTargetOverride = null)
     {
         Directory.CreateDirectory(outDir);
         IntPtr fgBefore = User32Api.GetForegroundWindow();
+
+        // Generate 4 styles x 5 sizes (16/20/24/28/32) x 2 taskbar themes x 3 loads tray preview grid
+        string trayGridPath = Path.Combine(outDir, "tray-preview-grid.png");
+        TrayIconRenderer.GenerateTrayPreviewGrid(trayGridPath);
 
         // Compute guaranteed offscreen coordinate outside ALL physical monitors
         Rectangle vScreen = SystemInformation.VirtualScreen;
@@ -556,8 +670,9 @@ internal static class Program
         {
             try
             {
-                var capturedFiles = new List<string>();
+                var capturedFiles = new List<string> { trayGridPath };
                 bool focusPreserved = true;
+                using var targetGuard = new OffscreenTargetProcess(testTargetOverride);
 
                 void CheckFocus(string step)
                 {
@@ -621,7 +736,7 @@ internal static class Program
                 for (int t = 0; t < 3; t++)
                 {
                     await Task.Delay(1000);
-                    var f = engine.SampleOnce();
+                    var f = engine.SampleOnce(forceProcessScan: true);
                     consoleHost.PushLiveFrame(f);
                 }
                 await Task.Delay(450);
@@ -662,11 +777,31 @@ internal static class Program
                 consoleHost.ResizeForVerification(1440, 900);
                 await Snap("02_l2_overview_telemetry_dark_1440x900.png");
                 string vp1440 = await ReadViewportAsync();
+                string clip1440Std = await consoleHost.EvaluateScriptAsync("(() => window.__coreSpecTest?.verifyZeroClipping ? window.__coreSpecTest.verifyZeroClipping() : { ok: false, error: 'missing verifyZeroClipping' })()");
+
+                await consoleHost.EvaluateScriptAsync("document.querySelector('#overviewHeaderModeSeg [data-header-mode=\"compact\"]')?.click()");
+                await Task.Delay(120);
+                await WaitTwoRafAsync();
+                string clip1440Compact = await consoleHost.EvaluateScriptAsync("(() => window.__coreSpecTest?.verifyZeroClipping ? window.__coreSpecTest.verifyZeroClipping() : { ok: false, error: 'missing verifyZeroClipping' })()");
+
+                await consoleHost.EvaluateScriptAsync("document.querySelector('#overviewHeaderModeSeg [data-header-mode=\"collapsed\"]')?.click()");
+                await Task.Delay(120);
+                await WaitTwoRafAsync();
+                string clip1440Collapsed = await consoleHost.EvaluateScriptAsync("(() => window.__coreSpecTest?.verifyZeroClipping ? window.__coreSpecTest.verifyZeroClipping() : { ok: false, error: 'missing verifyZeroClipping' })()");
+
+                await consoleHost.EvaluateScriptAsync("(document.querySelector('#overviewCollapsedModeSeg [data-header-mode=\"standard\"]') || document.querySelector('#overviewHeaderModeSeg [data-header-mode=\"standard\"]'))?.click()");
+                await Task.Delay(120);
+                await WaitTwoRafAsync();
+
                 await Snap("03_l2_drawer_open.png", "window.__coreSpecTest && window.__coreSpecTest.openFirstDrawer && window.__coreSpecTest.openFirstDrawer()", 650);
                 await Snap("04_l2_hardware_gpu.png", "window.__coreSpecTest && window.__coreSpecTest.switchView && window.__coreSpecTest.switchView('hardware')", 1200);
+                string clipHw = await consoleHost.EvaluateScriptAsync("(() => window.__coreSpecTest?.verifyZeroClipping ? window.__coreSpecTest.verifyZeroClipping() : { ok: false, error: 'missing verifyZeroClipping' })()");
                 await Snap("05_l2_network_ports.png", "window.__coreSpecTest && window.__coreSpecTest.switchView && window.__coreSpecTest.switchView('network')", 700);
+                string clipNet = await consoleHost.EvaluateScriptAsync("(() => window.__coreSpecTest?.verifyZeroClipping ? window.__coreSpecTest.verifyZeroClipping() : { ok: false, error: 'missing verifyZeroClipping' })()");
                 await Snap("06_l2_startup_services.png", "window.__coreSpecTest && window.__coreSpecTest.switchView && window.__coreSpecTest.switchView('startup')", 700);
+                string clipStartup = await consoleHost.EvaluateScriptAsync("(() => window.__coreSpecTest?.verifyZeroClipping ? window.__coreSpecTest.verifyZeroClipping() : { ok: false, error: 'missing verifyZeroClipping' })()");
                 await Snap("07_l2_settings_gold_dark.png", "window.__coreSpecTest && window.__coreSpecTest.setThemeAndView && window.__coreSpecTest.setThemeAndView('gold','dark','settings')", 600);
+                string clipSettings = await consoleHost.EvaluateScriptAsync("(() => window.__coreSpecTest?.verifyZeroClipping ? window.__coreSpecTest.verifyZeroClipping() : { ok: false, error: 'missing verifyZeroClipping' })()");
                 await Snap("08_l2_overview_telemetry_light.png", "window.__coreSpecTest && window.__coreSpecTest.setThemeAndView && window.__coreSpecTest.setThemeAndView('telemetry','light','overview','standard')", 600);
                 await Snap("09_l2_overview_cv_dark.png", "(() => { window.__coreSpecTest?.setThemeAndView?.('telemetry', 'dark', 'overview', 'color-vision'); document.documentElement.dataset.palette = 'telemetry'; document.documentElement.dataset.theme = 'dark'; document.documentElement.dataset.a11y = 'color-vision'; const b = document.getElementById('btnA11y'); if (b) b.setAttribute('aria-pressed', 'true'); window.dispatchEvent(new Event('resize')); })()", 600);
                 await Snap("10_l2_overview_cv_light.png", "(() => { window.__coreSpecTest?.setThemeAndView?.('telemetry', 'light', 'overview', 'color-vision'); document.documentElement.dataset.palette = 'telemetry'; document.documentElement.dataset.theme = 'light'; document.documentElement.dataset.a11y = 'color-vision'; const b = document.getElementById('btnA11y'); if (b) b.setAttribute('aria-pressed', 'true'); window.dispatchEvent(new Event('resize')); })()", 600);
@@ -677,50 +812,96 @@ internal static class Program
                 await WaitTwoRafAsync();
 
                 consoleHost.ResizeForVerification(1280, 720);
+                await Task.Delay(120);
+                await consoleHost.EvaluateScriptAsync("document.querySelector('#overviewHeaderModeSeg [data-header-mode=\"compact\"]')?.click()");
+                await Task.Delay(120);
+                await WaitTwoRafAsync();
                 await Snap("11_l2_overview_1280x720.png", null, 450);
                 string vp1280 = await ReadViewportAsync();
+                string clip1280 = await consoleHost.EvaluateScriptAsync("(() => window.__coreSpecTest?.verifyZeroClipping ? window.__coreSpecTest.verifyZeroClipping() : { ok: false, error: 'missing verifyZeroClipping' })()");
 
                 consoleHost.ResizeForVerification(960, 640);
+                await Task.Delay(120);
+                await consoleHost.EvaluateScriptAsync("document.querySelector('#overviewHeaderModeSeg [data-header-mode=\"compact\"]')?.click()");
+                await Task.Delay(120);
+                await WaitTwoRafAsync();
                 await Snap("12_l2_overview_960x640.png", null, 450);
                 string vp960 = await ReadViewportAsync();
+                string clip960 = await consoleHost.EvaluateScriptAsync("(() => window.__coreSpecTest?.verifyZeroClipping ? window.__coreSpecTest.verifyZeroClipping() : { ok: false, error: 'missing verifyZeroClipping' })()");
+                string topbar960 = await consoleHost.EvaluateScriptAsync("(() => window.__coreSpecTest?.verifyTopbarNoOverflow ? window.__coreSpecTest.verifyTopbarNoOverflow() : { ok: false, error: 'missing verifyTopbarNoOverflow' })()");
 
                 consoleHost.ResizeForVerification(1440, 900);
+                await Task.Delay(120);
+                await consoleHost.EvaluateScriptAsync("document.querySelector('#overviewHeaderModeSeg [data-header-mode=\"standard\"]')?.click()");
                 await Task.Delay(250);
+                await WaitTwoRafAsync();
 
-                // Tolerant frontend self-check hooks (supports sync & async Promise return values + 250ms debounce)
+                // Refresh sample so target process is indexed cleanly before P0 64-bit V8 end-to-end check
+                var preP0Frame = engine.SampleOnce(forceProcessScan: true);
+                consoleHost.PushLiveFrame(preP0Frame);
+                await Task.Delay(250);
+                string targetCtStr = targetGuard.CreateTime.ToString(CultureInfo.InvariantCulture);
+
+                // Async frontend verification hooks (P0 64-bit, header stability, column drag isolation, net replay, topbar, workspace roundtrip)
                 var selfCheckSw = Stopwatch.StartNew();
-                await consoleHost.EvaluateScriptAsync(@"(() => {
-                    const out = { headerJumpZero: 'skipped', tablePersistence: 'skipped', netReplay60s: 'skipped', topbarNoOverflow: 'skipped' };
-                    window.__coreSpecSelfCheckState = { done: false, result: out };
-                    const runHook = (fn) => {
-                        if (typeof fn !== 'function') return Promise.resolve('skipped');
-                        try {
-                            return Promise.resolve(fn()).catch(e => ({ ok: false, error: String(e) }));
-                        } catch (e) {
-                            return Promise.resolve({ ok: false, error: String(e) });
-                        }
-                    };
+                await consoleHost.EvaluateScriptAsync($@"(() => {{
+                    const out = {{
+                        p0Control64Bit: {{ ok: false, error: 'missing verifyP0Control64Bit' }},
+                        headerJumpZero: {{ ok: false, error: 'missing verifyFilterHeaderStability' }},
+                        tablePersistence: {{ ok: false, error: 'missing verifyTablePersistence' }},
+                        netReplay60s: {{ ok: false, error: 'missing verifyNetReplay60s' }},
+                        topbarNoOverflow: {{ ok: false, error: 'missing verifyTopbarNoOverflow' }},
+                        workspaceRoundtrip: {{ ok: false, error: 'not run' }}
+                    }};
+                    window.__coreSpecSelfCheckState = {{ done: false, result: out }};
+                    const runHook = (fn, ...args) => {{
+                        if (typeof fn !== 'function') return Promise.resolve({{ ok: false, error: 'missing hook' }});
+                        try {{
+                            return Promise.resolve(fn(...args)).catch(e => ({{ ok: false, error: String(e) }}));
+                        }} catch (e) {{
+                            return Promise.resolve({{ ok: false, error: String(e) }});
+                        }}
+                    }};
                     const t = window.__coreSpecTest;
-                    Promise.all([
-                        runHook(t && t.verifyFilterHeaderStability),
-                        runHook(t && t.verifyTablePersistence),
-                        runHook(t && t.verifyNetReplay60s),
-                        runHook(t && t.verifyTopbarNoOverflow)
-                    ]).then(([h, p, n, tb]) => {
-                        out.headerJumpZero = h;
-                        out.tablePersistence = p;
-                        out.netReplay60s = n;
-                        out.topbarNoOverflow = tb;
-                        window.__coreSpecSelfCheckState.done = true;
-                    }).catch(e => {
-                        out.error = String(e);
-                        window.__coreSpecSelfCheckState.done = true;
-                    });
+                    const wsVerify = async () => {{
+                        let hookRes = {{ ok: true }};
+                        if (typeof t?.verifyWorkspaceStateRoundtrip === 'function') {{
+                            hookRes = await t.verifyWorkspaceStateRoundtrip();
+                        }}
+                        if (window.CoreSpecBridge && typeof window.CoreSpecBridge.invoke === 'function') {{
+                            const r = await window.CoreSpecBridge.invoke('workspace.save', {{
+                                timelineMetric: 'net',
+                                processSearch: 'ws_disk_verify',
+                                aboutTechExpanded: true,
+                                immediate: false
+                            }});
+                            return {{
+                                ok: Boolean(hookRes && hookRes.ok && r && r.ok),
+                                hook: hookRes,
+                                staged: Boolean(r && r.ok)
+                            }};
+                        }}
+                        return {{ ok: false, error: 'missing CoreSpecBridge' }};
+                    }};
+                    (async () => {{
+                        try {{
+                            out.p0Control64Bit = await runHook(t && t.verifyP0Control64Bit, {targetGuard.Pid}, '{targetCtStr}');
+                            out.headerJumpZero = await runHook(t && t.verifyFilterHeaderStability);
+                            out.tablePersistence = await runHook(t && t.verifyTablePersistence);
+                            out.netReplay60s = await runHook(t && t.verifyNetReplay60s);
+                            out.topbarNoOverflow = await runHook(t && t.verifyTopbarNoOverflow);
+                            out.workspaceRoundtrip = await runHook(wsVerify);
+                        }} catch (e) {{
+                            out.error = String(e);
+                        }} finally {{
+                            window.__coreSpecSelfCheckState.done = true;
+                        }}
+                    }})();
                     return true;
-                })()");
+                }})()");
 
-                string selfChecksRaw = "{\"headerJumpZero\":\"timeout\",\"tablePersistence\":\"timeout\",\"netReplay60s\":\"timeout\",\"topbarNoOverflow\":\"timeout\"}";
-                while (selfCheckSw.ElapsedMilliseconds < 5000)
+                string selfChecksRaw = "{\"p0Control64Bit\":{\"ok\":false,\"error\":\"timeout\"},\"headerJumpZero\":{\"ok\":false},\"tablePersistence\":{\"ok\":false},\"netReplay60s\":{\"ok\":false},\"topbarNoOverflow\":{\"ok\":false},\"workspaceRoundtrip\":{\"ok\":false}}";
+                while (selfCheckSw.ElapsedMilliseconds < 25000)
                 {
                     string pollJson = await consoleHost.EvaluateScriptAsync("window.__coreSpecSelfCheckState");
                     if (!string.IsNullOrWhiteSpace(pollJson) && pollJson != "null")
@@ -744,12 +925,108 @@ internal static class Program
                     await Task.Delay(60);
                 }
 
-                bool tableCheckExecuted = !selfChecksRaw.Contains("\"tablePersistence\":\"skipped\"", StringComparison.Ordinal);
-                if (tableCheckExecuted && selfCheckSw.ElapsedMilliseconds < 320)
+                await Task.Delay(120);
+                consoleHost.FlushPendingWorkspaceState();
+                var savedDiskSettings = settingsStore.Load();
+                bool diskSaveVerified =
+                    string.Equals(savedDiskSettings.Workspace.TimelineMetric, "net", StringComparison.Ordinal) &&
+                    string.Equals(savedDiskSettings.Workspace.ProcessSearch, "ws_disk_verify", StringComparison.Ordinal) &&
+                    savedDiskSettings.Workspace.AboutTechExpanded;
+
+                // Restore clean default workspace state via frontend IPC and verify disk persistence end-to-end
+                await consoleHost.EvaluateScriptAsync(@"(() => {
+                    window.__coreSpecWsRestoreState = { done: false, ok: false };
+                    (async () => {
+                        try {
+                            if (window.CoreSpecBridge && typeof window.CoreSpecBridge.invoke === 'function') {
+                                const r = await window.CoreSpecBridge.invoke('workspace.save', {
+                                    timelineMetric: 'cpu',
+                                    processSearch: '',
+                                    aboutTechExpanded: false,
+                                    immediate: true
+                                });
+                                window.__coreSpecWsRestoreState.ok = Boolean(r && r.ok);
+                            }
+                        } finally {
+                            window.__coreSpecWsRestoreState.done = true;
+                        }
+                    })();
+                    return true;
+                })()");
+                var wsRestoreSw = Stopwatch.StartNew();
+                bool restoreRpcOk = false;
+                while (wsRestoreSw.ElapsedMilliseconds < 5000)
                 {
-                    await Task.Delay((int)(320 - selfCheckSw.ElapsedMilliseconds));
+                    string restoreJson = await consoleHost.EvaluateScriptAsync("window.__coreSpecWsRestoreState");
+                    if (!string.IsNullOrWhiteSpace(restoreJson) && restoreJson != "null")
+                    {
+                        try
+                        {
+                            using var rDoc = JsonDocument.Parse(restoreJson);
+                            if (rDoc.RootElement.ValueKind == JsonValueKind.Object &&
+                                rDoc.RootElement.TryGetProperty("done", out var doneEl) &&
+                                doneEl.ValueKind == JsonValueKind.True)
+                            {
+                                restoreRpcOk = rDoc.RootElement.TryGetProperty("ok", out var okEl) &&
+                                               okEl.ValueKind == JsonValueKind.True;
+                                break;
+                            }
+                        }
+                        catch
+                        {
+                        }
+                    }
+                    await Task.Delay(30);
                 }
-                int persistedTablePrefsCount = settingsStore.Load().TablePrefs.Count;
+
+                consoleHost.FlushPendingWorkspaceState();
+                var restoredDiskSettings = settingsStore.Load();
+                bool diskRestoreVerified =
+                    restoreRpcOk &&
+                    string.Equals(restoredDiskSettings.Workspace.TimelineMetric, "cpu", StringComparison.Ordinal) &&
+                    string.Equals(restoredDiskSettings.Workspace.ProcessSearch, "", StringComparison.Ordinal) &&
+                    !restoredDiskSettings.Workspace.AboutTechExpanded;
+
+                int persistedTablePrefsCount = restoredDiskSettings.TablePrefs.Count;
+
+                static bool IsHookOk(string rawJson, string? propName = null)
+                {
+                    if (string.IsNullOrWhiteSpace(rawJson)) return false;
+                    try
+                    {
+                        using var d = JsonDocument.Parse(rawJson);
+                        var el = d.RootElement;
+                        if (!string.IsNullOrEmpty(propName))
+                        {
+                            if (el.ValueKind != JsonValueKind.Object || !el.TryGetProperty(propName, out el))
+                                return false;
+                        }
+                        return el.ValueKind == JsonValueKind.Object &&
+                               el.TryGetProperty("ok", out var okEl) &&
+                               okEl.ValueKind == JsonValueKind.True;
+                    }
+                    catch
+                    {
+                        return false;
+                    }
+                }
+
+                bool p0ControlOk = IsHookOk(selfChecksRaw, "p0Control64Bit") && targetGuard.Proc is { HasExited: false };
+                bool zeroClippingOk =
+                    IsHookOk(clip1440Std) &&
+                    IsHookOk(clip1440Compact) &&
+                    IsHookOk(clip1440Collapsed) &&
+                    IsHookOk(clipHw) &&
+                    IsHookOk(clipNet) &&
+                    IsHookOk(clipStartup) &&
+                    IsHookOk(clipSettings) &&
+                    IsHookOk(clip1280) &&
+                    IsHookOk(clip960);
+                bool headerStabilityOk = IsHookOk(selfChecksRaw, "headerJumpZero");
+                bool tablePersistenceOk = IsHookOk(selfChecksRaw, "tablePersistence");
+                bool netReplayOk = IsHookOk(selfChecksRaw, "netReplay60s");
+                bool topbarOverflowOk = IsHookOk(selfChecksRaw, "topbarNoOverflow") && IsHookOk(topbar960);
+                bool workspaceRoundtripOk = IsHookOk(selfChecksRaw, "workspaceRoundtrip") && diskSaveVerified && diskRestoreVerified;
 
                 // Query WebView2 child process count before close
                 uint browserPidBeforeClose = consoleHost.CurrentBrowserPid;
@@ -777,9 +1054,20 @@ internal static class Program
                 var finalFrame = engine.SampleOnce();
                 int residualWebViewCount = finalFrame.Self.WebViewProcessCount;
 
+                bool allGatesPassed = ready &&
+                    focusPreserved &&
+                    residualWebViewCount == 0 &&
+                    p0ControlOk &&
+                    zeroClippingOk &&
+                    headerStabilityOk &&
+                    tablePersistenceOk &&
+                    netReplayOk &&
+                    topbarOverflowOk &&
+                    workspaceRoundtripOk;
+
                 var report = new
                 {
-                    ok = ready && focusPreserved && residualWebViewCount == 0,
+                    ok = allGatesPassed,
                     focusPreserved,
                     fgBefore = $"0x{fgBefore:X}",
                     fgAfter = $"0x{User32Api.GetForegroundWindow():X}",
@@ -791,7 +1079,30 @@ internal static class Program
                     totalProcessesObserved = finalFrame.TotalProcessCount,
                     browserPidFirstRun = browserPidBeforeClose,
                     residualWebViewCount,
+                    hardGates = new
+                    {
+                        p0ControlOk,
+                        zeroClippingOk,
+                        headerStabilityOk,
+                        tablePersistenceOk,
+                        netReplayOk,
+                        topbarOverflowOk,
+                        workspaceRoundtripOk
+                    },
+                    zeroClippingDetails = new { clip1440Std, clip1440Compact, clip1440Collapsed, clipHw, clipNet, clipStartup, clipSettings, clip1280, clip960 },
+                    topbar960,
                     frontendSelfChecks = selfChecksRaw,
+                    workspaceDiskVerify = new
+                    {
+                        diskSaveVerified,
+                        diskRestoreVerified,
+                        savedMetric = savedDiskSettings.Workspace.TimelineMetric,
+                        savedSearch = savedDiskSettings.Workspace.ProcessSearch,
+                        savedAboutTechExpanded = savedDiskSettings.Workspace.AboutTechExpanded,
+                        restoredMetric = restoredDiskSettings.Workspace.TimelineMetric,
+                        restoredSearch = restoredDiskSettings.Workspace.ProcessSearch,
+                        restoredAboutTechExpanded = restoredDiskSettings.Workspace.AboutTechExpanded
+                    },
                     persistedTablePrefsCount,
                     lifecycleCycles = cycleResults,
                     capturedFiles

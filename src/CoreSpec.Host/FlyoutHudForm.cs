@@ -292,6 +292,7 @@ public sealed class FlyoutHudForm : Form
     public event Action? OpenMainConsoleRequested;
     public event Action<uint, long>? LocateProcessRequested;
     public event Action<string>? SortChanged;
+    public event Action<bool>? PinnedChanged;
     public event Action<bool>? VisibilityStateChanged;
     public event Action<Point, bool, string>? ElevateFromFlyoutRequested;
 
@@ -412,7 +413,7 @@ public sealed class FlyoutHudForm : Form
     public void SetSortBy(string? sortBy)
     {
         string norm = (sortBy ?? "cpu").Trim().ToLowerInvariant();
-        if (norm is not ("cpu" or "mem" or "disk" or "net")) norm = "cpu";
+        if (norm is not ("cpu" or "mem" or "commit" or "disk" or "net")) norm = "cpu";
         _sortBy = norm;
         if (Visible) Invalidate();
     }
@@ -666,7 +667,9 @@ public sealed class FlyoutHudForm : Form
         }
         if (_pinRect.Contains(pt))
         {
-            SetPinned(!_pinned);
+            bool nextPinned = !_pinned;
+            SetPinned(nextPinned);
+            PinnedChanged?.Invoke(nextPinned);
             return;
         }
         if (!_isElevated && _headerElevateRect.Contains(pt))
@@ -729,8 +732,9 @@ public sealed class FlyoutHudForm : Form
     }
 
     /// <summary>
-    /// Returns the 5 discrete heat-map cell fill colors for P-core or E-core loads
-    /// (Tier 0: &lt;20%, Tier 1: 20-44%, Tier 2: 45-69%, Tier 3: 70-84%, Tier 4: &gt;=85%).
+    /// Returns the 5 discrete precision meter bar colors for P-core or E-core loads
+    /// (Tier 0: &lt;20% DataTrack, Tier 1: 20-44% baseHue 35%, Tier 2: 45-69% baseHue 65%, Tier 3: 70-84% Warning 85%, Tier 4: &gt;=85% Danger 100%).
+    /// Pure palette hues only (zero alpha mixing) to guarantee &gt;= 3.0:1 graphic contrast on all 5 themes.
     /// </summary>
     public static Color[] GetCoreHeatTierColors(NativeThemePalette pal, bool isPCore)
     {
@@ -738,21 +742,21 @@ public sealed class FlyoutHudForm : Form
         return new[]
         {
             pal.DataTrack,
-            LerpColor(pal.DataTrack, baseHue, 0.45f),
+            baseHue,
             baseHue,
             pal.Warning,
             pal.Danger
         };
     }
 
-    private static Color PickCoreCellFill(NativeThemePalette pal, double totalPct, string cluster)
+    public static (int Tier, Color BarColor, float WidthRatio) GetCoreCellBarSpec(NativeThemePalette pal, double totalPct, bool isPCore)
     {
-        var tiers = GetCoreHeatTierColors(pal, cluster == "P");
-        if (totalPct >= 85.0) return tiers[4];
-        if (totalPct >= 70.0) return tiers[3];
-        if (totalPct >= 45.0) return tiers[2];
-        if (totalPct >= 20.0) return tiers[1];
-        return tiers[0];
+        var tiers = GetCoreHeatTierColors(pal, isPCore);
+        if (totalPct >= 85.0) return (4, tiers[4], 1.00f);
+        if (totalPct >= 70.0) return (3, tiers[3], 0.85f);
+        if (totalPct >= 45.0) return (2, tiers[2], 0.65f);
+        if (totalPct >= 20.0) return (1, tiers[1], 0.35f);
+        return (0, tiers[0], 0.0f);
     }
 
     private void DrawHud(Graphics g, int w, int h)
@@ -789,7 +793,7 @@ public sealed class FlyoutHudForm : Form
         float headerY = S(lay.HeaderY);
         float headerH = S(lay.HeaderH);
         DrawMiniHexLogo(g, pad, headerY + S(3f), S(20f), pal);
-        g.DrawString("核鉴", fTitle, bText, pad + S(26f), headerY + S(4f));
+        DrawTextEllipsis(g, "核鉴", fTitle, bText, new RectangleF(pad + S(26f), headerY + S(2f), S(56f), headerH));
 
         // Opaque high-contrast health pill (§2.3.6)
         string health = _frame?.HealthLevel ?? "healthy";
@@ -877,12 +881,15 @@ public sealed class FlyoutHudForm : Form
         string coreTitle = cpu != null && cpu.IsHeterogeneous
             ? $"核心负载 ({cpu.PCoreCount}P + {cpu.ECoreCount}E · {cpu.CurrentFreqGhz:0.00} GHz)"
             : $"核心负载 ({cpu?.LogicalCores ?? Environment.ProcessorCount} 核)";
-        g.DrawString(coreTitle, fSmall, bMuted, coreBox.Left + S(9f), coreBox.Top + S(5f));
+        float coreTitleMaxW = cpu != null ? coreBox.Width * 0.48f : coreBox.Width - S(18f);
+        DrawTextEllipsis(g, coreTitle, fSmall, bMuted,
+            new RectangleF(coreBox.Left + S(9f), coreBox.Top + S(4f), coreTitleMaxW, S(16f)));
         if (cpu != null)
         {
             string dpcLabel = $"用户 {cpu.UserPct:0}% · 内核 {cpu.KernelPurePct:0}% · DPC {cpu.DpcPct:F1}%";
-            var sz = g.MeasureString(dpcLabel, fMono);
-            g.DrawString(dpcLabel, fMono, bMuted, coreBox.Right - S(9f) - sz.Width, coreBox.Top + S(5f));
+            DrawTextEllipsis(g, dpcLabel, fMono, bMuted,
+                new RectangleF(coreBox.Left + coreBox.Width * 0.48f, coreBox.Top + S(4f), coreBox.Width * 0.52f - S(9f), S(16f)),
+                align: StringAlignment.Far);
         }
 
         if (cpu != null && cpu.Cores.Count > 0)
@@ -897,6 +904,8 @@ public sealed class FlyoutHudForm : Form
             float cg = S(3f);
             float cw = (gw - cg * (cols - 1)) / cols;
             float ch = (gh - cg * (rows - 1)) / rows;
+            float barH = Math.Max(2f, S(3f));
+            float cellRadius = S(3f);
 
             for (int i = 0; i < n; i++)
             {
@@ -905,11 +914,28 @@ public sealed class FlyoutHudForm : Form
                 int col = i % cols;
                 var cell = new RectangleF(gx + col * (cw + cg), gy + r * (ch + cg), cw, ch);
 
-                Color fillCol = PickCoreCellFill(pal, c.TotalPct, c.Cluster);
-                Color textCol = DesignTokenPaletteLoader.PickReadableText(fillCol);
+                var (tier, barCol, widthRatio) = GetCoreCellBarSpec(pal, c.TotalPct, c.Cluster == "P");
 
-                FillRoundRect(g, cell, S(3f), fillCol, pal.Border, S(0.6f));
-                DrawCenteredText(g, c.Label, fMonoBold, textCol, cell);
+                // Clean SurfaceRaised plate + bottom precision meter clipped inside S(3f) rounded path
+                FillRoundRect(g, cell, cellRadius, pal.SurfaceRaised, Color.Transparent, 0f);
+                var gState = g.Save();
+                using (var clipPath = CreateRoundRectPath(cell, cellRadius))
+                {
+                    g.SetClip(clipPath, CombineMode.Intersect);
+                    using (var trackBrush = new SolidBrush(pal.DataTrack))
+                        g.FillRectangle(trackBrush, cell.X, cell.Bottom - barH, cell.Width, barH);
+                    if (tier > 0 && widthRatio > 0f)
+                    {
+                        float fillW = Math.Max(2f, cell.Width * widthRatio);
+                        using var barBrush = new SolidBrush(barCol);
+                        g.FillRectangle(barBrush, cell.X, cell.Bottom - barH, fillW, barH);
+                    }
+                }
+                g.Restore(gState);
+                StrokeRoundRect(g, cell, cellRadius, pal.Border, S(0.6f));
+
+                var textRect = new RectangleF(cell.X + S(1f), cell.Y, Math.Max(4f, cell.Width - S(2f)), Math.Max(4f, cell.Height - barH));
+                DrawCenteredText(g, c.Label, fMonoBold, pal.Text, textRect);
             }
         }
 
@@ -935,12 +961,14 @@ public sealed class FlyoutHudForm : Form
         string sortLabel = _sortBy switch
         {
             "mem" => "内存",
+            "commit" => "提交",
             "disk" => "磁盘",
             "net" => "网络",
             _ => "处理器"
         };
         float listHeaderY = S(lay.ListHeaderY);
-        g.DrawString($"按 {sortLabel} 排行 Top {lay.TopCount}", fSmall, bAccent, pad, listHeaderY);
+        DrawTextEllipsis(g, $"按 {sortLabel} 排行 Top {lay.TopCount}", fSmall, bAccent,
+            new RectangleF(pad, listHeaderY - S(1f), w * 0.52f, S(18f)));
 
         bool etwActive = string.Equals(net?.PerProcessNetStatus, "active", StringComparison.OrdinalIgnoreCase);
         if (_sortBy == "net" && !etwActive && !_isElevated)
@@ -959,33 +987,52 @@ public sealed class FlyoutHudForm : Form
         else
         {
             _netUnlockRect = RectangleF.Empty;
-            const string hint = "点击卡片切换排行";
-            var hintSz = g.MeasureString(hint, fSmall);
-            g.DrawString(hint, fSmall, bMuted, w - pad - hintSz.Width, listHeaderY);
+            DrawTextEllipsis(g, "点击卡片切换排行", fSmall, bMuted,
+                new RectangleF(w * 0.52f, listHeaderY - S(1f), w * 0.48f - pad, S(18f)),
+                align: StringAlignment.Far);
         }
 
         _locateRects.Clear();
         float listStartY = S(lay.ListStartY);
         float rowH = S(lay.RowH);
         float rowGap = S(lay.RowGap);
+        float rowRadius = S(6f);
+        float rowTrackH = Math.Max(2f, S(2.5f));
+        float textShiftUp = S(1.5f);
 
         for (int i = 0; i < lay.TopCount; i++)
         {
             var rowRect = new RectangleF(pad, listStartY + i * (rowH + rowGap), w - pad * 2f, rowH);
-            FillRoundRect(g, rowRect, S(6f), pal.Surface, pal.Border, S(1f));
+            FillRoundRect(g, rowRect, rowRadius, pal.Surface, Color.Transparent, 0f);
 
             if (i < _top5.Count)
             {
                 var p = _top5[i];
-                // 4-state geometric risk dual-encoding (§2.3.5: L0 diamond, L1 square, L2 triangle, L3 circle)
-                DrawRiskShape(g, p.RiskLevel, rowRect.Left + S(8f), rowRect.Top + (rowH - S(8f)) / 2f, S(8f), pal);
+                var (barRatio, barColor) = ComputeTopRowMeterSpec(_sortBy, p, _frame, etwActive, pal);
 
-                string nameText = p.Name.Length > 19 ? p.Name[..18] + "…" : p.Name;
-                g.DrawString(nameText, fBody, bText, rowRect.Left + S(21f), rowRect.Top + (rowH - S(15f)) / 2f);
+                var rowState = g.Save();
+                using (var rowClip = CreateRoundRectPath(rowRect, rowRadius))
+                {
+                    g.SetClip(rowClip, CombineMode.Intersect);
+                    using (var trkBrush = new SolidBrush(pal.DataTrack))
+                        g.FillRectangle(trkBrush, rowRect.X, rowRect.Bottom - rowTrackH, rowRect.Width, rowTrackH);
+                    if (barRatio > 0)
+                    {
+                        using var fillBrush = new SolidBrush(barColor);
+                        g.FillRectangle(fillBrush, rowRect.X, rowRect.Bottom - rowTrackH,
+                            Math.Max(2f, rowRect.Width * (float)barRatio), rowTrackH);
+                    }
+                }
+                g.Restore(rowState);
+                StrokeRoundRect(g, rowRect, rowRadius, pal.Border, S(1f));
+
+                // 4-state geometric risk dual-encoding (§2.3.5: L0 diamond, L1 square, L2 triangle, L3 circle)
+                DrawRiskShape(g, p.RiskLevel, rowRect.Left + S(8f), rowRect.Top + (rowH - S(8f)) / 2f - textShiftUp, S(8f), pal);
 
                 string metricText = _sortBy switch
                 {
                     "mem" => $"物理 {p.PrivateWsMb:0}MB · 提交 {p.CommitMb:0}MB",
+                    "commit" => $"提交 {p.CommitMb:0}MB ({p.CommitRatio:0.0}x)",
                     "disk" => $"{p.IoReadMbSec + p.IoWriteMbSec:F1} MB/s",
                     "net" => etwActive
                         ? FormatNetRowRate(p.NetDownBytesSec, p.NetUpBytesSec, _netRateUnit)
@@ -993,15 +1040,28 @@ public sealed class FlyoutHudForm : Form
                     _ => $"{p.EquivCores:F2}核 · {p.CpuPct:F1}%"
                 };
 
-                var btnRect = new RectangleF(rowRect.Right - S(52f), rowRect.Top + S(4f), S(46f), rowH - S(8f));
+                var btnRect = new RectangleF(rowRect.Right - S(52f), rowRect.Top + S(3.5f), S(46f), rowH - S(7.5f));
                 _locateRects.Add((btnRect, p.Pid, p.CreateTime));
                 bool hovered = _hoverKey == "locate:" + i;
                 FillRoundRect(g, btnRect, S(5f), hovered ? pal.AccentFill : pal.SurfaceRaised, hovered ? pal.Accent : pal.Border, S(1f));
                 DrawCenteredText(g, "定位→", fSmall, hovered ? pal.OnAccentFill : pal.Text, btnRect);
 
-                var mSz = g.MeasureString(metricText, fMono);
-                g.DrawString(metricText, fMono, p.IsCommitInversion ? bWarning : bMuted,
-                    btnRect.Left - S(7f) - mSz.Width, rowRect.Top + (rowH - S(13f)) / 2f);
+                float metricReserveW = S(116f);
+                var metricRect = new RectangleF(
+                    btnRect.Left - S(6f) - metricReserveW,
+                    rowRect.Top + S(1f) - textShiftUp,
+                    metricReserveW,
+                    rowH - rowTrackH);
+                DrawTextEllipsis(g, metricText, fMono, p.IsCommitInversion ? bWarning : bMuted, metricRect, align: StringAlignment.Far);
+
+                float nameX = rowRect.Left + S(21f);
+                float nameW = Math.Max(28f, metricRect.Left - nameX - S(6f));
+                var nameRect = new RectangleF(nameX, rowRect.Top + S(1f) - textShiftUp, nameW, rowH - rowTrackH);
+                DrawTextEllipsis(g, p.Name, fBody, bText, nameRect);
+            }
+            else
+            {
+                StrokeRoundRect(g, rowRect, rowRadius, pal.Border, S(1f));
             }
         }
 
@@ -1013,12 +1073,13 @@ public sealed class FlyoutHudForm : Form
         float footerBtnY = S(lay.FooterButtonY);
         float footerBtnH = S(lay.FooterButtonH);
 
+        _openConsoleRect = new RectangleF(w - pad - S(128f), footerBtnY, S(128f), footerBtnH);
         string selfText = _frame != null
             ? $"自身 {_frame.Self.SelfCpuPct:0.0}% · {_frame.Self.HostPrivateWsMb:0} MB"
             : "正在采集...";
-        g.DrawString(selfText, fMono, bMuted, pad, footerBtnY + S(7f));
+        DrawTextEllipsis(g, selfText, fMono, bMuted,
+            new RectangleF(pad, footerBtnY, Math.Max(40f, _openConsoleRect.Left - pad - S(8f)), footerBtnH));
 
-        _openConsoleRect = new RectangleF(w - pad - S(128f), footerBtnY, S(128f), footerBtnH);
         bool ctaHover = _hoverKey == "open_console";
         FillRoundRect(g, _openConsoleRect, S(6f), ctaHover ? pal.PrimaryHover : pal.AccentFill, pal.Accent, S(1f));
         DrawCenteredText(g, "打开主控台 →", fBody, pal.OnAccentFill, _openConsoleRect);
@@ -1175,19 +1236,74 @@ public sealed class FlyoutHudForm : Form
 
         using var bMuted = new SolidBrush(pal.TextMuted);
         using var bText = new SolidBrush(pal.Text);
-        g.DrawString(title, fSmall, bMuted, rect.Left + S(10f), rect.Top + S(5f));
-        g.DrawString(primary, fVal, bText, rect.Left + S(9f), rect.Top + S(19f));
-        g.DrawString(sub, fSub, bMuted, rect.Left + S(9f), rect.Bottom - S(15f));
+        float tx = rect.Left + S(10f);
+        float tw = Math.Max(20f, rect.Width - S(16f));
+        DrawTextEllipsis(g, title, fSmall, bMuted, new RectangleF(tx, rect.Top + S(4f), tw, S(15f)));
+        DrawTextEllipsis(g, primary, fVal, bText, new RectangleF(rect.Left + S(9f), rect.Top + S(18f), tw, S(24f)));
+        DrawTextEllipsis(g, sub, fSub, bMuted, new RectangleF(rect.Left + S(9f), rect.Bottom - S(17f), tw, S(15f)));
     }
 
     private void DrawProgressTrack(Graphics g, float x, float y, float w, string label, double ratio, Color fill, Font f, NativeThemePalette pal)
     {
         using var bMuted = new SolidBrush(pal.TextMuted);
-        g.DrawString(label, f, bMuted, x, y);
+        DrawTextEllipsis(g, label, f, bMuted, new RectangleF(x, y - S(1f), w, S(14f)));
         var track = new RectangleF(x, y + S(12f), w, S(5f));
         FillRoundRect(g, track, S(2.5f), pal.DataTrack, Color.Transparent, 0);
         float fw = (float)(w * Math.Clamp(ratio, 0.02, 1.0));
         FillRoundRect(g, new RectangleF(x, y + S(12f), fw, S(5f)), S(2.5f), fill, Color.Transparent, 0);
+    }
+
+    private static (double Ratio, Color FillColor) ComputeTopRowMeterSpec(
+        string sortBy,
+        ProcessEntry p,
+        FullCapturedFrame? frame,
+        bool etwActive,
+        NativeThemePalette pal)
+    {
+        switch (sortBy)
+        {
+            case "mem":
+            {
+                double refMb = Math.Max(1024.0, (frame?.Memory.PhysicalTotalGb ?? 16.0) * 1024.0 * 0.25);
+                return (Math.Clamp(p.PrivateWsMb / refMb, 0.02, 1.0),
+                    p.IsCommitInversion ? pal.Warning : pal.VizMemPhys);
+            }
+            case "commit":
+            {
+                double refMb = Math.Max(1024.0, (frame?.Memory.CommitLimitGb ?? 16.0) * 1024.0 * 0.25);
+                return (Math.Clamp(p.CommitMb / refMb, 0.02, 1.0),
+                    p.IsCommitInversion ? pal.Warning : pal.VizMemCommit);
+            }
+            case "disk":
+            {
+                double totalDisk = Math.Max(0.0, p.IoReadMbSec + p.IoWriteMbSec);
+                double ratio = totalDisk > 0 ? Math.Clamp(Math.Log10(1.0 + totalDisk) / Math.Log10(501.0), 0.02, 1.0) : 0.0;
+                Color col = totalDisk >= 400.0 ? pal.Danger
+                    : totalDisk >= 100.0 ? pal.Warning
+                    : (p.IoWriteMbSec > p.IoReadMbSec ? pal.VizDiskWrite : pal.VizDiskRead);
+                return (ratio, col);
+            }
+            case "net":
+            {
+                if (etwActive)
+                {
+                    double mbSec = Math.Max(0.0, p.NetTotalBytesSec / (1024.0 * 1024.0));
+                    double ratio = mbSec > 0.0001 ? Math.Clamp(Math.Log10(1.0 + mbSec) / Math.Log10(101.0), 0.02, 1.0) : 0.0;
+                    Color col = mbSec >= 50.0 ? pal.Danger
+                        : mbSec >= 10.0 ? pal.Warning
+                        : (p.NetUpBytesSec > p.NetDownBytesSec ? pal.VizNetUp : pal.VizNetDown);
+                    return (ratio, col);
+                }
+                double connRatio = p.ActiveConnections > 0 ? Math.Clamp(p.ActiveConnections / 64.0, 0.04, 1.0) : 0.0;
+                return (connRatio, pal.VizNetDown);
+            }
+            default:
+            {
+                double ratio = p.CpuPct > 0.05 ? Math.Clamp(p.CpuPct / 100.0, 0.02, 1.0) : 0.0;
+                Color col = p.CpuPct >= 50.0 ? pal.Danger : (p.CpuPct >= 25.0 ? pal.Warning : pal.VizCpuP);
+                return (ratio, col);
+            }
+        }
     }
 
     private static void DrawMiniHexLogo(Graphics g, float x, float y, float size, NativeThemePalette pal)
@@ -1209,10 +1325,10 @@ public sealed class FlyoutHudForm : Form
         g.FillEllipse(dot, cx - size * 0.14f, cy - size * 0.14f, size * 0.28f, size * 0.28f);
     }
 
-    private static void FillRoundRect(Graphics g, RectangleF r, float radius, Color fill, Color border, float borderW)
+    private static GraphicsPath CreateRoundRectPath(RectangleF r, float radius)
     {
         float d = Math.Min(radius * 2, Math.Min(r.Width, r.Height));
-        using var path = new GraphicsPath();
+        var path = new GraphicsPath();
         if (d <= 0.5f)
         {
             path.AddRectangle(r);
@@ -1225,6 +1341,20 @@ public sealed class FlyoutHudForm : Form
             path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
             path.CloseFigure();
         }
+        return path;
+    }
+
+    private static void StrokeRoundRect(Graphics g, RectangleF r, float radius, Color border, float borderW)
+    {
+        if (border.A <= 0 || borderW <= 0) return;
+        using var path = CreateRoundRectPath(r, radius);
+        using var p = new Pen(border, borderW);
+        g.DrawPath(p, path);
+    }
+
+    private static void FillRoundRect(Graphics g, RectangleF r, float radius, Color fill, Color border, float borderW)
+    {
+        using var path = CreateRoundRectPath(r, radius);
         if (fill.A > 0)
         {
             using var b = new SolidBrush(fill);
@@ -1240,18 +1370,31 @@ public sealed class FlyoutHudForm : Form
     private static void DrawCenteredText(Graphics g, string text, Font font, Color color, RectangleF rect)
     {
         using var b = new SolidBrush(color);
-        using var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+        using var sf = new StringFormat(StringFormatFlags.NoWrap)
+        {
+            Alignment = StringAlignment.Center,
+            LineAlignment = StringAlignment.Center,
+            Trimming = StringTrimming.EllipsisCharacter
+        };
         g.DrawString(text, font, b, rect, sf);
     }
 
-    private static Color LerpColor(Color a, Color b, float t)
+    private static void DrawTextEllipsis(
+        Graphics g,
+        string text,
+        Font font,
+        Brush brush,
+        RectangleF rect,
+        StringAlignment align = StringAlignment.Near,
+        StringAlignment lineAlign = StringAlignment.Center)
     {
-        t = Math.Clamp(t, 0f, 1f);
-        return Color.FromArgb(
-            255,
-            (int)(a.R + (b.R - a.R) * t),
-            (int)(a.G + (b.G - a.G) * t),
-            (int)(a.B + (b.B - a.B) * t));
+        using var sf = new StringFormat(StringFormatFlags.NoWrap)
+        {
+            Alignment = align,
+            LineAlignment = lineAlign,
+            Trimming = StringTrimming.EllipsisCharacter
+        };
+        g.DrawString(text, font, brush, rect, sf);
     }
 
     protected override void Dispose(bool disposing)

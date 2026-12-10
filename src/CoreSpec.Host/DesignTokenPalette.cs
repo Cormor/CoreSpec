@@ -16,26 +16,62 @@ public static class SystemThemeHelper
 {
     private const string PersonalizeKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
 
-    public static string GetSystemTheme()
+    public static string GetSystemTheme() => ReadPersonalizeLightFlag("AppsUseLightTheme") ? "light" : "dark";
+
+    /// <summary>
+    /// Reads Windows taskbar light/dark theme from SystemUsesLightTheme (falling back to AppsUseLightTheme).
+    /// Completely decoupled from app/console ThemeFollowMode so L0 tray stays legible against any taskbar.
+    /// </summary>
+    public static bool GetTaskbarLightTheme()
     {
         try
         {
             using var key = Registry.CurrentUser.OpenSubKey(PersonalizeKeyPath, writable: false);
             if (key != null)
             {
-                object? val = key.GetValue("AppsUseLightTheme");
-                if (val is int i)
-                    return i == 0 ? "dark" : "light";
-                if (val is long l)
-                    return l == 0 ? "dark" : "light";
-                if (val != null && int.TryParse(val.ToString(), out int parsed))
-                    return parsed == 0 ? "dark" : "light";
+                if (TryReadBoolValue(key.GetValue("SystemUsesLightTheme"), out bool sysLight))
+                    return sysLight;
+                if (TryReadBoolValue(key.GetValue("AppsUseLightTheme"), out bool appsLight))
+                    return appsLight;
             }
         }
         catch
         {
         }
-        return "dark";
+        return false;
+    }
+
+    private static bool ReadPersonalizeLightFlag(string valueName)
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(PersonalizeKeyPath, writable: false);
+            if (key != null && TryReadBoolValue(key.GetValue(valueName), out bool isLight))
+                return isLight;
+        }
+        catch
+        {
+        }
+        return false;
+    }
+
+    private static bool TryReadBoolValue(object? val, out bool isLight)
+    {
+        switch (val)
+        {
+            case int i:
+                isLight = i != 0;
+                return true;
+            case long l:
+                isLight = l != 0;
+                return true;
+            case not null when int.TryParse(val.ToString(), out int parsed):
+                isLight = parsed != 0;
+                return true;
+            default:
+                isLight = false;
+                return false;
+        }
     }
 
     public static string ResolveEffectiveTheme(AppSettings settings) =>
@@ -93,7 +129,20 @@ public sealed record NativeThemePalette(
     Color VizNetUp,
     Color VizNetLoopback,
     bool IsLight,
-    bool IsColorVision);
+    bool IsColorVision,
+    Color VizDanger,
+    Color Heat1Bg,
+    Color Heat1BgSelected,
+    Color Heat1Bar,
+    Color Heat1Ink,
+    Color Heat2Bg,
+    Color Heat2BgSelected,
+    Color Heat2Bar,
+    Color Heat2Ink,
+    Color Heat3Bg,
+    Color Heat3BgSelected,
+    Color Heat3Bar,
+    Color Heat3Ink);
 
 public static class DesignTokenPaletteLoader
 {
@@ -148,40 +197,54 @@ public static class DesignTokenPaletteLoader
         Color textMuted = ParseColor(map, "text-muted", isLight ? "#405669" : "#9CB3CA", canvas);
         Color border = ParseColor(map, "border", isLight ? "#C2D1DC" : "#243142", canvas);
         Color borderControl = ParseColor(map, "border-control", isLight ? "#566A7E" : "#6688AA", canvas);
-        Color accent = ParseColor(map, "accent", isLight ? "#005A6A" : "#38E1F5", canvas);
+        Color accent = ParseColor(map, "accent", isLight ? "#00647A" : "#38E1F5", canvas);
         Color onAccent = ParseColor(map, "on-accent", isLight ? "#FFFFFF" : "#04151D", canvas);
-        Color accentFill = ParseColor(map, "accent-fill", isLight ? "#005A6A" : "#2DD4E8", canvas);
+        Color accentFill = ParseColor(map, "accent-fill", isLight ? "#00738C" : "#2DD4E8", canvas);
         Color onAccentFill = ParseColor(map, "on-accent-fill", isLight ? "#FFFFFF" : "#04151D", canvas);
         Color selection = ParseColor(map, "selection", isLight ? "#D4EFF5" : "#133C4D", canvas);
         Color onSelection = ParseColor(map, "on-selection", isLight ? "#073842" : "#BDF5FF", canvas);
         Color controlHover = ParseColor(map, "control-hover", isLight ? "#DCE6EE" : "#1C293B", canvas);
-        Color primaryHover = ParseColor(map, "primary-hover", isLight ? "#004956" : "#52E8F9", canvas);
+        Color primaryHover = ParseColor(map, "primary-hover", isLight ? "#005D73" : "#52E8F9", canvas);
 
-        Color success = ParseColor(map, "success", isLight ? "#0A5F39" : "#34D399", canvas);
+        Color success = ParseColor(map, "success", isLight ? "#046A46" : "#34D399", canvas);
         Color onSuccess = ParseColor(map, "on-success", isLight ? "#FFFFFF" : "#052216", canvas);
-        Color warning = ParseColor(map, "warning", isLight ? "#824400" : "#FBBF24", canvas);
+        Color warning = ParseColor(map, "warning", isLight ? "#994800" : "#FBBF24", canvas);
         Color onWarning = ParseColor(map, "on-warning", isLight ? "#FFFFFF" : "#261800", canvas);
-        Color danger = ParseColor(map, "danger", isLight ? "#AD1832" : "#FF7D8C", canvas);
+        Color danger = ParseColor(map, "danger", isLight ? "#BD1737" : "#FF7D8C", canvas);
         Color onDanger = ParseColor(map, "on-danger", isLight ? "#FFFFFF" : "#2C070B", canvas);
-        Color info = ParseColor(map, "info", isLight ? "#104F91" : "#6CB6FF", canvas);
+        Color info = ParseColor(map, "info", isLight ? "#0E58A8" : "#6CB6FF", canvas);
         Color onInfo = ParseColor(map, "on-info", isLight ? "#FFFFFF" : "#071D33", canvas);
         Color dataTrack = ParseColor(map, "data-track", isLight ? "#D2DFE9" : "#1C2A3B", canvas);
 
-        Color chart1 = ParseColor(map, "chart-category-1", isLight ? "#005E70" : "#38E1F5", canvas);
-        Color chart2 = ParseColor(map, "chart-category-2", isLight ? "#1D4ED8" : "#6BA8FF", canvas);
-        Color chart3 = ParseColor(map, "chart-category-3", isLight ? "#9A4300" : "#F59E0B", canvas);
-        Color chart4 = ParseColor(map, "chart-category-4", isLight ? "#7E22CE" : "#E879F9", canvas);
+        Color chart1 = ParseColor(map, "chart-category-1", isLight ? "#00839E" : "#38E1F5", canvas);
+        Color chart2 = ParseColor(map, "chart-category-2", isLight ? "#2563EB" : "#6BA8FF", canvas);
+        Color chart3 = ParseColor(map, "chart-category-3", isLight ? "#C75B00" : "#F59E0B", canvas);
+        Color chart4 = ParseColor(map, "chart-category-4", isLight ? "#B824B8" : "#E879F9", canvas);
 
-        Color vizCpuP = ParseColor(map, "viz-cpu-p", isLight ? "#005E70" : "#38E1F5", canvas);
-        Color vizCpuE = ParseColor(map, "viz-cpu-e", isLight ? "#1D4ED8" : "#6BA8FF", canvas);
-        Color vizCpuKernel = ParseColor(map, "viz-cpu-kernel", isLight ? "#9A4300" : "#F59E0B", canvas);
-        Color vizMemPhys = ParseColor(map, "viz-mem-phys", isLight ? "#1554A1" : "#5EA8FF", canvas);
-        Color vizMemCommit = ParseColor(map, "viz-mem-commit", isLight ? "#6D28D9" : "#C084FC", canvas);
-        Color vizDiskRead = ParseColor(map, "viz-disk-read", isLight ? "#0A5F39" : "#34D399", canvas);
-        Color vizDiskWrite = ParseColor(map, "viz-disk-write", isLight ? "#8A4500" : "#FBBF24", canvas);
-        Color vizNetDown = ParseColor(map, "viz-net-down", isLight ? "#005E70" : "#2DD4E8", canvas);
-        Color vizNetUp = ParseColor(map, "viz-net-up", isLight ? "#7E22CE" : "#E879F9", canvas);
+        Color vizCpuP = ParseColor(map, "viz-cpu-p", isLight ? "#00839E" : "#38E1F5", canvas);
+        Color vizCpuE = ParseColor(map, "viz-cpu-e", isLight ? "#2563EB" : "#6BA8FF", canvas);
+        Color vizCpuKernel = ParseColor(map, "viz-cpu-kernel", isLight ? "#C75B00" : "#F59E0B", canvas);
+        Color vizMemPhys = ParseColor(map, "viz-mem-phys", isLight ? "#1D68D8" : "#5EA8FF", canvas);
+        Color vizMemCommit = ParseColor(map, "viz-mem-commit", isLight ? "#7C3AED" : "#C084FC", canvas);
+        Color vizDiskRead = ParseColor(map, "viz-disk-read", isLight ? "#05855A" : "#34D399", canvas);
+        Color vizDiskWrite = ParseColor(map, "viz-disk-write", isLight ? "#C45E00" : "#FBBF24", canvas);
+        Color vizNetDown = ParseColor(map, "viz-net-down", isLight ? "#00839E" : "#2DD4E8", canvas);
+        Color vizNetUp = ParseColor(map, "viz-net-up", isLight ? "#B824B8" : "#E879F9", canvas);
+        Color vizDanger = ParseColor(map, "viz-danger", isLight ? "#DC2244" : "#FF7D8C", canvas);
         Color vizNetLoopback = ParseColor(map, "viz-net-loopback", isLight ? "#475569" : "#8CA6C2", canvas);
+
+        Color heat1Bg = ParseColor(map, "heat-1-bg", isLight ? "#DCF1F7" : "#0F2433", canvas);
+        Color heat1BgSel = ParseColor(map, "heat-1-bg-selected", isLight ? "#CDEBF4" : "#15364A", canvas);
+        Color heat1Bar = ParseColor(map, "heat-1-bar", isLight ? "#00839E" : "#38E1F5", canvas);
+        Color heat1Ink = ParseColor(map, "heat-1-ink", isLight ? "#00596E" : "#7CEEFF", canvas);
+        Color heat2Bg = ParseColor(map, "heat-2-bg", isLight ? "#FEF0D6" : "#2B200B", canvas);
+        Color heat2BgSel = ParseColor(map, "heat-2-bg-selected", isLight ? "#F5E7CC" : "#322B16", canvas);
+        Color heat2Bar = ParseColor(map, "heat-2-bar", isLight ? "#C75B00" : "#FBBF24", canvas);
+        Color heat2Ink = ParseColor(map, "heat-2-ink", isLight ? "#8E4100" : "#FFD25C", canvas);
+        Color heat3Bg = ParseColor(map, "heat-3-bg", isLight ? "#FDE2E7" : "#34121B", canvas);
+        Color heat3BgSel = ParseColor(map, "heat-3-bg-selected", isLight ? "#F3D9E2" : "#3A1C28", canvas);
+        Color heat3Bar = ParseColor(map, "heat-3-bar", isLight ? "#DC2244" : "#FF7D8C", canvas);
+        Color heat3Ink = ParseColor(map, "heat-3-ink", isLight ? "#A6122E" : "#FF9AA6", canvas);
 
         return new NativeThemePalette(
             Canvas: canvas,
@@ -223,7 +286,20 @@ public static class DesignTokenPaletteLoader
             VizNetUp: vizNetUp,
             VizNetLoopback: vizNetLoopback,
             IsLight: isLight,
-            IsColorVision: isCv);
+            IsColorVision: isCv,
+            VizDanger: vizDanger,
+            Heat1Bg: heat1Bg,
+            Heat1BgSelected: heat1BgSel,
+            Heat1Bar: heat1Bar,
+            Heat1Ink: heat1Ink,
+            Heat2Bg: heat2Bg,
+            Heat2BgSelected: heat2BgSel,
+            Heat2Bar: heat2Bar,
+            Heat2Ink: heat2Ink,
+            Heat3Bg: heat3Bg,
+            Heat3BgSelected: heat3BgSel,
+            Heat3Bar: heat3Bar,
+            Heat3Ink: heat3Ink);
     }
 
     // ==================== Pure Static WCAG 2.1 Utilities ====================

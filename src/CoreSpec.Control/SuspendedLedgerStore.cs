@@ -1,12 +1,13 @@
 using System.Text;
 using System.Text.Json;
 using CoreSpec.Native;
+using CoreSpec.Telemetry;
 
 namespace CoreSpec.Control;
 
 /// <summary>
 /// Atomic JSON ledger tracking processes suspended by CoreSpec, keyed strictly by (Pid, CreateTime).
-/// Enables automatic clean-exit resume and crash-recovery banner resume.
+/// Includes mtime-guarded in-memory cache (O(1) zero-scan fast path when empty) and Layer 2 O(K) snapshot reconciliation.
 /// </summary>
 public sealed class SuspendedLedgerStore
 {
@@ -18,6 +19,9 @@ public sealed class SuspendedLedgerStore
 
     private readonly string _path;
     private readonly object _lock = new();
+    private List<SuspendedLedgerEntry>? _cachedEntries;
+    private DateTime _cachedLastWriteUtc = DateTime.MinValue;
+    private bool _cachedExists;
 
     public SuspendedLedgerStore(string? path = null)
     {
@@ -26,11 +30,19 @@ public sealed class SuspendedLedgerStore
 
     public string FilePath => _path;
 
+    public int GetCachedCount()
+    {
+        lock (_lock)
+        {
+            return EnsureCacheLoadedLocked().Count;
+        }
+    }
+
     public IReadOnlyList<SuspendedLedgerEntry> LoadAll()
     {
         lock (_lock)
         {
-            return LoadInternal();
+            return EnsureCacheLoadedLocked().ToList();
         }
     }
 
@@ -38,7 +50,7 @@ public sealed class SuspendedLedgerStore
     {
         lock (_lock)
         {
-            var list = LoadInternal();
+            var list = EnsureCacheLoadedLocked();
             list.RemoveAll(x => x.Pid == pid && x.CreateTime == createTime);
             list.Add(new SuspendedLedgerEntry(pid, createTime, name, DateTimeOffset.Now.ToString("O")));
             SaveInternal(list);
@@ -49,39 +61,43 @@ public sealed class SuspendedLedgerStore
     {
         lock (_lock)
         {
-            var list = LoadInternal();
+            var list = EnsureCacheLoadedLocked();
             int removed = list.RemoveAll(x => x.Pid == pid && x.CreateTime == createTime);
             if (removed > 0) SaveInternal(list);
         }
     }
 
-    public IReadOnlyList<SuspendedLedgerEntry> GetAliveSuspendedEntries()
+    public IReadOnlyList<SuspendedLedgerEntry> ReconcileAlive(IReadOnlyList<ProcessEntry>? processes)
     {
         lock (_lock)
         {
-            var list = LoadInternal();
+            var list = EnsureCacheLoadedLocked();
             if (list.Count == 0) return Array.Empty<SuspendedLedgerEntry>();
 
-            var alive = new List<SuspendedLedgerEntry>();
+            // Empty or null process snapshots (e.g. Tier-0 / pre-scan frames) must NOT clear a non-empty ledger.
+            if (processes == null || processes.Count == 0)
+                return ReconcileAliveFromNtLocked(list);
+
+            var targetMap = new Dictionary<(uint Pid, long CreateTime), bool>(list.Count);
+            foreach (var entry in list)
+                targetMap[(entry.Pid, entry.CreateTime)] = false;
+
+            for (int i = 0; i < processes.Count; i++)
+            {
+                var p = processes[i];
+                var key = (p.Pid, p.CreateTime);
+                if (targetMap.ContainsKey(key) && p.IsSuspended)
+                    targetMap[key] = true;
+            }
+
+            var alive = new List<SuspendedLedgerEntry>(list.Count);
             bool dirty = false;
-
-            using var reader = new NtSystemSnapshotReader();
-            var snapshot = new List<RawProcessRecord>(1024);
-            reader.ReadAllProcesses(snapshot);
-
-            var aliveMap = new Dictionary<(uint, long), RawProcessRecord>(snapshot.Count);
-            foreach (var r in snapshot) aliveMap[(r.Pid, r.CreateTime)] = r;
-
             foreach (var entry in list)
             {
-                if (aliveMap.TryGetValue((entry.Pid, entry.CreateTime), out var rec) && rec.IsSuspended)
-                {
+                if (targetMap.TryGetValue((entry.Pid, entry.CreateTime), out bool stillSuspended) && stillSuspended)
                     alive.Add(entry);
-                }
                 else
-                {
                     dirty = true;
-                }
             }
 
             if (dirty) SaveInternal(alive);
@@ -89,21 +105,69 @@ public sealed class SuspendedLedgerStore
         }
     }
 
-    private List<SuspendedLedgerEntry> LoadInternal()
+    public IReadOnlyList<SuspendedLedgerEntry> GetAliveSuspendedEntries(IReadOnlyList<ProcessEntry>? aliveProcesses = null)
+        => ReconcileAlive(aliveProcesses);
+
+    private IReadOnlyList<SuspendedLedgerEntry> ReconcileAliveFromNtLocked(List<SuspendedLedgerEntry> list)
+    {
+        var alive = new List<SuspendedLedgerEntry>(list.Count);
+        bool dirty = false;
+
+        using var reader = new NtSystemSnapshotReader();
+        var snapshot = new List<RawProcessRecord>(1024);
+        reader.ReadAllProcesses(snapshot);
+
+        var aliveMap = new Dictionary<(uint, long), RawProcessRecord>(snapshot.Count);
+        foreach (var r in snapshot) aliveMap[(r.Pid, r.CreateTime)] = r;
+
+        foreach (var entry in list)
+        {
+            if (aliveMap.TryGetValue((entry.Pid, entry.CreateTime), out var rec) && rec.IsSuspended)
+            {
+                alive.Add(entry);
+            }
+            else
+            {
+                dirty = true;
+            }
+        }
+
+        if (dirty) SaveInternal(alive);
+        return alive;
+    }
+
+    private List<SuspendedLedgerEntry> EnsureCacheLoadedLocked()
     {
         try
         {
-            if (File.Exists(_path))
+            bool exists = File.Exists(_path);
+            if (!exists)
             {
-                string json = File.ReadAllText(_path, Encoding.UTF8);
-                var items = JsonSerializer.Deserialize<List<SuspendedLedgerEntry>>(json, JsonOpts);
-                if (items != null) return items;
+                _cachedExists = false;
+                _cachedLastWriteUtc = DateTime.MinValue;
+                _cachedEntries ??= new List<SuspendedLedgerEntry>();
+                if (_cachedEntries.Count > 0) _cachedEntries = new List<SuspendedLedgerEntry>();
+                return _cachedEntries;
             }
+
+            DateTime writeUtc = File.GetLastWriteTimeUtc(_path);
+            if (_cachedEntries != null && _cachedExists && writeUtc == _cachedLastWriteUtc)
+            {
+                return _cachedEntries;
+            }
+
+            string json = File.ReadAllText(_path, Encoding.UTF8);
+            var items = JsonSerializer.Deserialize<List<SuspendedLedgerEntry>>(json, JsonOpts) ?? new List<SuspendedLedgerEntry>();
+            _cachedEntries = items;
+            _cachedExists = true;
+            _cachedLastWriteUtc = writeUtc;
+            return _cachedEntries;
         }
         catch
         {
+            _cachedEntries ??= new List<SuspendedLedgerEntry>();
+            return _cachedEntries;
         }
-        return new List<SuspendedLedgerEntry>();
     }
 
     private void SaveInternal(List<SuspendedLedgerEntry> entries)
@@ -115,6 +179,9 @@ public sealed class SuspendedLedgerStore
             string tmp = _path + ".tmp";
             File.WriteAllText(tmp, JsonSerializer.Serialize(entries, JsonOpts), new UTF8Encoding(false));
             File.Move(tmp, _path, overwrite: true);
+            _cachedEntries = new List<SuspendedLedgerEntry>(entries);
+            _cachedExists = true;
+            _cachedLastWriteUtc = File.GetLastWriteTimeUtc(_path);
         }
         catch
         {

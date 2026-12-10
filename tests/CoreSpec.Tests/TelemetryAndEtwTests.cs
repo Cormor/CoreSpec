@@ -306,4 +306,107 @@ public class TelemetryAndEtwTests
         var selfDetail = cache.InspectProcessDetail(selfPid, 0, "dotnet.exe", "L3", false, Array.Empty<NetworkConnectionEntry>());
         Assert.Equal("none", selfDetail.CommandLineDenyReason);
     }
+
+    [Fact]
+    public void EtwSplitHarvest_And_Rolling1sWindow_PreventPrematureConnBucketDropAndSawtooth()
+    {
+        using var collector = new EtwNetworkTraceCollector("CoreSpec_SingleHarvestTest_v1");
+        collector.SetConnectionTrackingEnabled(true);
+
+        // Inject physical outbound + connection packet (non-loopback)
+        collector.AccumulateParsedPacket(new ParsedNetPacket(
+            Pid: 4242, SizeBytes: 1_000_000, IsSend: false, IsUdp: false, IsIpv6: false, IsLoopback: false, LocalPort: 50000, RemotePort: 443));
+
+        // HarvestPidDeltaBytes ONLY harvests PID deltas and NEVER clears _tcpConnAccum / _udpConnAccum
+        var pidBatch1 = collector.HarvestPidDeltaBytes();
+        Assert.True(pidBatch1.PidDeltas.ContainsKey(4242u));
+        Assert.Equal(1_000_000, pidBatch1.PidDeltas[4242u].PhysDownBytes);
+
+        // Connection buckets must STILL hold full 1_000_000 bytes after HarvestPidDeltaBytes!
+        var connRates = collector.HarvestConnRates(1.0);
+        Assert.True(connRates.TcpConnRates.TryGetValue(new TcpConnRateKey(4242u, 50000, 443), out var cr));
+        Assert.Equal(1_000_000.0, cr.DownBytesSec);
+
+        // 1000ms rolling byte window smooths a 1s ETW FlushTimer burst across 10 x 100ms Layer 1 ticks (~1 MB/s, zero 0/10x sawtooth)
+        var win = new SystemTelemetryEngine.EtwRollingByteWindow();
+        win.Push(pidBatch1, 1000, 100);
+        for (int t = 1100; t <= 1900; t += 100)
+        {
+            var empty = new EtwPidDeltaBatch(new Dictionary<uint, PidDeltaBytes>(0), 0, 0);
+            win.Push(empty, t, 100);
+            var smoothed = win.GetSmoothedRates(t, out _);
+            Assert.True(smoothed.TryGetValue(4242u, out var r), $"Expected PID 4242 rate to stay smoothed at tick {t}");
+            Assert.InRange(r.PhysDownBytesSec, 900_000.0, 1_100_000.0);
+        }
+    }
+
+    [Fact]
+    public void FilterSortConnections_9Cols_DomainSearchAndTop200Truncation_Work()
+    {
+        var list = new List<NetworkConnectionEntry>();
+        for (uint i = 1; i <= 250; i++)
+        {
+            list.Add(new NetworkConnectionEntry(
+                Pid: i,
+                ProcessName: i == 7 ? "curl.exe" : $"app{i:000}.exe",
+                Protocol: i % 2 == 0 ? "TCP" : "UDP",
+                State: i % 3 == 0 ? "LISTEN" : "ESTABLISHED",
+                LocalAddress: "192.168.1.10",
+                LocalPort: (int)(10000 + i),
+                RemoteAddress: i % 5 == 0 ? "192.168.1.99" : "1.1.1.1",
+                RemotePort: 443,
+                Domain: i % 5 == 0 ? "LAN" : "WAN",
+                DownBytesSec: i * 100.0,
+                UpBytesSec: i * 10.0));
+        }
+
+        // Top 200 truncation + ALL domain case-insensitive
+        var allFilter = new TelemetryViewFilterSnapshot("all", "", "cpu", true, "", -1, 80, "network", Array.Empty<string>(), false, null, "all", "", "downBytesSec", true);
+        var (top200, totalCount, filteredCount) = SystemTelemetryEngine.FilterSortConnections(list, allFilter);
+        Assert.Equal(250, totalCount);
+        Assert.Equal(250, filteredCount);
+        Assert.Equal(200, top200.Count);
+        Assert.Equal(250u, top200[0].Pid);
+
+        // Domain filter + endpoint search + sort by localEndpoint asc
+        var lanFilter = new TelemetryViewFilterSnapshot("all", "", "cpu", true, "", -1, 80, "network", Array.Empty<string>(), false, null, "LAN", "10005", "localEndpoint", false);
+        var (lanFiltered, _, lanCount) = SystemTelemetryEngine.FilterSortConnections(list, lanFilter);
+        Assert.Equal(1, lanCount);
+        Assert.Equal(5u, lanFiltered[0].Pid);
+    }
+
+    [Fact]
+    public void SuspendedLedgerStore_ReconcileAlive_WorksWithoutNtScan_And_EmptyFastPath()
+    {
+        string tmpDir = Path.Combine(Path.GetTempPath(), "CoreSpecLedgerReconcile_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            var store = new CoreSpec.Control.SuspendedLedgerStore(Path.Combine(tmpDir, "suspended-ledger.json"));
+            Assert.Equal(0, store.GetCachedCount());
+            Assert.Empty(store.ReconcileAlive(Array.Empty<ProcessEntry>()));
+
+            store.RecordSuspended(101, 555L, "alive-susp.exe");
+            store.RecordSuspended(102, 666L, "externally-resumed.exe");
+            store.RecordSuspended(103, 777L, "exited.exe");
+            Assert.Equal(3, store.GetCachedCount());
+
+            var snapshot = new[]
+            {
+                new ProcessEntry("101:555", 101, 4, 555L, "alive-susp.exe", "alive", "app", "L0", false, false, IsSuspended: true, IsEcoMode: false,
+                    0, 0, 0, 10, 10, 10, 1, false, 0, 0, 1, 1, 8, 0, "-", "-", "", "", "", "", Array.Empty<double>()),
+                new ProcessEntry("102:666", 102, 4, 666L, "externally-resumed.exe", "res", "app", "L0", false, false, IsSuspended: false, IsEcoMode: false,
+                    0, 0, 0, 10, 10, 10, 1, false, 0, 0, 1, 1, 8, 0, "-", "-", "", "", "", "", Array.Empty<double>())
+            };
+
+            var alive = store.ReconcileAlive(snapshot);
+            var single = Assert.Single(alive);
+            Assert.Equal(101u, single.Pid);
+            Assert.Equal(1, store.GetCachedCount());
+        }
+        finally
+        {
+            try { Directory.Delete(tmpDir, true); } catch { }
+        }
+    }
 }

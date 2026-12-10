@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using CoreSpec.Native;
 using CoreSpec.Telemetry;
@@ -49,7 +50,9 @@ public sealed class ProcessController
 
             _ledger.RecordSuspended(pid, expectedCreateTime, actualName);
             _logger.Info("Control", $"Suspended pid={pid} ct={expectedCreateTime} name={actualName}");
-            return ControlActionResult.Success($"已挂起进程 {actualName} (PID {pid})，已登记至安全恢复账本。", new { pid, createTime = expectedCreateTime, name = actualName, suspended = true });
+            return ControlActionResult.Success(
+                $"已挂起进程 {actualName} (PID {pid})，已登记至安全恢复账本。",
+                new { pid, createTime = expectedCreateTime.ToString(CultureInfo.InvariantCulture), name = actualName, suspended = true });
         }
         finally
         {
@@ -78,7 +81,9 @@ public sealed class ProcessController
 
             _ledger.Remove(pid, expectedCreateTime);
             _logger.Info("Control", $"Resumed pid={pid} ct={expectedCreateTime} name={actualName}");
-            return ControlActionResult.Success($"已恢复进程 {actualName} (PID {pid}) 运行。", new { pid, createTime = expectedCreateTime, name = actualName, suspended = false });
+            return ControlActionResult.Success(
+                $"已恢复进程 {actualName} (PID {pid}) 运行。",
+                new { pid, createTime = expectedCreateTime.ToString(CultureInfo.InvariantCulture), name = actualName, suspended = false });
         }
         finally
         {
@@ -86,7 +91,13 @@ public sealed class ProcessController
         }
     }
 
-    public IReadOnlyList<SuspendedLedgerEntry> GetAliveSuspendedLedger() => _ledger.GetAliveSuspendedEntries();
+    public int GetCachedSuspendedCount() => _ledger.GetCachedCount();
+
+    public IReadOnlyList<SuspendedLedgerEntry> GetAliveSuspendedLedger(IReadOnlyList<ProcessEntry>? aliveProcesses = null) =>
+        _ledger.GetAliveSuspendedEntries(aliveProcesses);
+
+    public IReadOnlyList<SuspendedLedgerEntry> ReconcileSuspendedLedger(IReadOnlyList<ProcessEntry> aliveProcesses) =>
+        _ledger.ReconcileAlive(aliveProcesses);
 
     public ControlActionResult ResumeAllFromLedger()
     {
@@ -133,7 +144,9 @@ public sealed class ProcessController
 
             _ledger.Remove(pid, expectedCreateTime);
             _logger.Info("Control", $"Terminated pid={pid} ct={expectedCreateTime} name={actualName}");
-            return ControlActionResult.Success($"已结束进程 {actualName} (PID {pid})。", new { pid, createTime = expectedCreateTime, name = actualName });
+            return ControlActionResult.Success(
+                $"已结束进程 {actualName} (PID {pid})。",
+                new { pid, createTime = expectedCreateTime.ToString(CultureInfo.InvariantCulture), name = actualName });
         }
         finally
         {
@@ -156,6 +169,9 @@ public sealed class ProcessController
         var rootIdx = all.FindIndex(p => p.Pid == rootPid && p.CreateTime == rootCreateTime);
         if (rootIdx < 0)
         {
+            int pidIdx = all.FindIndex(p => p.Pid == rootPid);
+            long actualCt = pidIdx >= 0 ? all[pidIdx].CreateTime : 0;
+            _logger.Warn("Control", $"PID_REUSED tree pid={rootPid} expectedCt={rootCreateTime} actualCt={actualCt} diff={actualCt - rootCreateTime}");
             return ControlActionResult.Fail("PID_REUSED", 0, $"进程 PID {rootPid} 已退出或已被系统复用，未执行操作。");
         }
 
@@ -349,7 +365,12 @@ public sealed class ProcessController
             _logger.Info("Control", $"SetAffinity pid={pid} name={actualName} req=0x{effectiveReq:X} readback=0x{readbackMask:X}");
             return ControlActionResult.Success(
                 $"已更新 {actualName} (PID {pid}) CPU 亲和性（生效掩码 0x{readbackMask:X}）。",
-                new { pid, affinityMask = readbackMask, systemAffinityMask = (ulong)sysMask });
+                new
+                {
+                    pid,
+                    affinityMask = readbackMask.ToString(CultureInfo.InvariantCulture),
+                    systemAffinityMask = ((ulong)sysMask).ToString(CultureInfo.InvariantCulture)
+                });
         }
         finally
         {
@@ -644,8 +665,10 @@ public sealed class ProcessController
                 return ControlActionResult.Fail("VERIFY_TIME_FAILED", err, $"无法核对进程 {actualName} (PID {pid}) 的启动时间，已中止操作。");
             }
 
-            if (ct.ToInt64() != expectedCreateTime)
+            long actualCt = ct.ToInt64();
+            if (actualCt != expectedCreateTime)
             {
+                _logger.Warn("Control", $"PID_REUSED pid={pid} name={actualName} expectedCt={expectedCreateTime} actualCt={actualCt} diff={actualCt - expectedCreateTime}");
                 Kernel32Api.CloseHandle(handle);
                 return ControlActionResult.Fail("PID_REUSED", 0, $"防误杀拦截：进程号 {pid} 已被其他新进程复用，已中止本次操作。");
             }

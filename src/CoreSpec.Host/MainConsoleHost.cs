@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using CoreSpec.Control;
@@ -317,9 +318,21 @@ public sealed class MainConsoleHost
     private string _activeView = "overview";
     private int _replayOffsetSec;
     private int _pushInFlightFlag;
+    private int _fastPushInFlightFlag;
     private bool _forceClosing;
     private bool _offscreenNoActivate;
     private Point? _offscreenOrigin;
+
+    private readonly object _workspaceLock = new();
+    private PendingWorkspacePatch? _pendingWorkspacePatch;
+    private System.Windows.Forms.Timer? _workspaceDebounceTimer;
+    private Rectangle _lastValidNormalBounds;
+    private bool _lastWindowMaximized;
+
+    // Strictly in-memory session drawer restore for same-process L2 unload -> reopen (never saved to disk)
+    private uint _sessionSelectedPid;
+    private long _sessionSelectedCreateTime;
+    private string _sessionDrawerTab = "overview";
 
     private ElevatedHandoffSnapshot? _pendingHandoffSnapshot;
     private AutostartTakeoverSnapshot? _pendingTakeoverSnapshot;
@@ -371,16 +384,65 @@ public sealed class MainConsoleHost
         _pendingTakeoverSnapshot = takeoverSnapshot;
         _autoElevateDeclined = autoElevateDeclined;
 
-        _activeView = ElevatedHandoffArgs.NormalizeView(handoffSnapshot?.ActiveView ?? initialView);
-        _viewFilter.ActiveView = _activeView;
-        _viewFilter.SortBy = ElevatedHandoffArgs.NormalizeSortBy(handoffSnapshot?.SortBy ?? initialSortBy);
-        _viewFilter.SortDesc = handoffSnapshot?.SortDesc ?? initialSortDesc ?? true;
+        var settings = _settingsStore.Load();
+        var ws = settings.Workspace;
+        if (ws.WindowWidth is > 0 && ws.WindowHeight is > 0 && ws.WindowX.HasValue && ws.WindowY.HasValue)
+        {
+            _lastValidNormalBounds = new Rectangle(ws.WindowX.Value, ws.WindowY.Value, ws.WindowWidth.Value, ws.WindowHeight.Value);
+            _lastWindowMaximized = string.Equals(ws.WindowState, "maximized", StringComparison.OrdinalIgnoreCase);
+        }
+
         if (handoffSnapshot != null)
         {
+            _activeView = ElevatedHandoffArgs.NormalizeView(handoffSnapshot.ActiveView);
+            _viewFilter.ActiveView = _activeView;
+            _viewFilter.SortBy = ElevatedHandoffArgs.NormalizeSortBy(handoffSnapshot.SortBy);
+            _viewFilter.SortDesc = handoffSnapshot.SortDesc;
             _viewFilter.Search = handoffSnapshot.Search ?? "";
             _viewFilter.Category = string.IsNullOrWhiteSpace(handoffSnapshot.Category) ? "all" : handoffSnapshot.Category;
-            _viewFilter.ClusterFilter = string.IsNullOrWhiteSpace(handoffSnapshot.ClusterFilter) ? null : handoffSnapshot.ClusterFilter;
+            _viewFilter.ClusterFilter = string.IsNullOrWhiteSpace(handoffSnapshot.ClusterFilter) ? "all" : handoffSnapshot.ClusterFilter;
             _viewFilter.CoreFilterIndex = handoffSnapshot.CoreFilterIndex;
+            _viewFilter.NetDomain = string.IsNullOrWhiteSpace(handoffSnapshot.NetDomain) ? "ALL" : handoffSnapshot.NetDomain.Trim().ToUpperInvariant();
+            _viewFilter.NetSearch = handoffSnapshot.NetSearch ?? "";
+            _sessionDrawerTab = string.IsNullOrWhiteSpace(handoffSnapshot.DrawerTab) ? "overview" : handoffSnapshot.DrawerTab;
+            if (settings.TablePrefs.TryGetValue("process", out var handoffProcPref))
+            {
+                _viewFilter.IncludeCpuHist = handoffProcPref.Columns.Any(c =>
+                    string.Equals(c.Id, "spark", StringComparison.OrdinalIgnoreCase) && c.Visible);
+            }
+        }
+        else
+        {
+            _activeView = ElevatedHandoffArgs.NormalizeView(initialView ?? ws.ActiveView);
+            _viewFilter.ActiveView = _activeView;
+
+            string? savedProcSort = null;
+            bool? savedProcDesc = null;
+            if (settings.TablePrefs.TryGetValue("process", out var procPref))
+            {
+                if (!string.IsNullOrWhiteSpace(procPref.SortBy))
+                    savedProcSort = procPref.SortBy;
+                savedProcDesc = procPref.SortDesc;
+                _viewFilter.IncludeCpuHist = procPref.Columns.Any(c =>
+                    string.Equals(c.Id, "spark", StringComparison.OrdinalIgnoreCase) && c.Visible);
+            }
+
+            _viewFilter.SortBy = ElevatedHandoffArgs.NormalizeSortBy(initialSortBy ?? savedProcSort);
+            _viewFilter.SortDesc = initialSortDesc ?? savedProcDesc ?? true;
+            _viewFilter.Search = ws.ProcessSearch ?? "";
+            _viewFilter.Category = string.IsNullOrWhiteSpace(ws.ProcessCategory) ? "all" : ws.ProcessCategory;
+            _viewFilter.ClusterFilter = string.IsNullOrWhiteSpace(ws.ClusterFilter) ? "all" : ws.ClusterFilter;
+            _viewFilter.CoreFilterIndex = ws.CoreFilterIndex;
+            _viewFilter.NetDomain = string.IsNullOrWhiteSpace(ws.NetDomain) ? "ALL" : ws.NetDomain.Trim().ToUpperInvariant();
+            _viewFilter.NetSearch = ws.NetSearch ?? "";
+            _sessionDrawerTab = string.IsNullOrWhiteSpace(ws.DrawerTab) ? "overview" : ws.DrawerTab;
+        }
+
+        if (settings.TablePrefs.TryGetValue("networkConn", out var netPref) &&
+            !string.IsNullOrWhiteSpace(netPref.SortBy))
+        {
+            _viewFilter.NetSortBy = NormalizeNetSortBy(netPref.SortBy);
+            _viewFilter.NetSortDesc = netPref.SortDesc;
         }
     }
 
@@ -506,7 +568,7 @@ public sealed class MainConsoleHost
                 _engine.SetActiveView(activeViewSnap);
                 _engine.SetHardwareViewActive(activeViewSnap == "hardware");
                 if (activeViewSnap == "network") _engine.RequestImmediateConnectionRefresh();
-                PostJsonToUi(new { type = "lifecycle", state = "active" });
+                PostJsonToUi(new { type = "lifecycle", state = "active", isPaused = _engine.IsPaused });
                 PushCurrentSnapshotImmediate();
                 PushPendingFocusIfReady();
                 return;
@@ -550,9 +612,38 @@ public sealed class MainConsoleHost
         return Convert.FromBase64String(b64);
     }
 
+    public void PushFastFrame(FastTelemetrySnapshot fast)
+    {
+        if (_state != L2LifecycleState.Active || _webView?.CoreWebView2 == null || _replayOffsetSec > 0 || _engine.IsPaused)
+            return;
+        if (Interlocked.CompareExchange(ref _fastPushInFlightFlag, 1, 0) != 0)
+            return;
+
+        try
+        {
+            string json = JsonSerializer.Serialize(new { type = "telemetry.fast", data = fast }, JsonOpts);
+            PostRawJsonToUi(json);
+        }
+        catch
+        {
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _fastPushInFlightFlag, 0);
+        }
+    }
+
+    public void PushPauseState(bool isPaused)
+    {
+        if (_state == L2LifecycleState.Active && _webView?.CoreWebView2 != null)
+        {
+            PostJsonToUi(new { type = "telemetry.paused", isPaused });
+        }
+    }
+
     public void PushLiveFrame(FullCapturedFrame frame)
     {
-        if (_state != L2LifecycleState.Active || _webView?.CoreWebView2 == null || _replayOffsetSec > 0)
+        if (_state != L2LifecycleState.Active || _webView?.CoreWebView2 == null || _replayOffsetSec > 0 || _engine.IsPaused)
             return;
         if (Interlocked.CompareExchange(ref _pushInFlightFlag, 1, 0) != 0)
             return;
@@ -563,7 +654,7 @@ public sealed class MainConsoleHost
         {
             try
             {
-                int suspendedCount = _processCtrl.GetAliveSuspendedLedger().Count;
+                int suspendedCount = _processCtrl.GetAliveSuspendedLedger(frame.AllProcesses).Count;
                 var snap = _engine.BuildSnapshot(filterSnap, 0, suspendedCount);
                 string json = JsonSerializer.Serialize(new { type = "telemetry", data = snap }, JsonOpts);
                 PostRawJsonToUi(json);
@@ -587,7 +678,7 @@ public sealed class MainConsoleHost
                 Search: _viewFilter.Search ?? "",
                 SortBy: _viewFilter.SortBy ?? "cpu",
                 SortDesc: _viewFilter.SortDesc,
-                ClusterFilter: _viewFilter.ClusterFilter ?? "",
+                ClusterFilter: _viewFilter.ClusterFilter ?? "all",
                 CoreFilterIndex: _viewFilter.CoreFilterIndex ?? -1,
                 MaxRows: _viewFilter.MaxRows,
                 ActiveView: _activeView ?? "overview",
@@ -595,7 +686,12 @@ public sealed class MainConsoleHost
                     ? Array.Empty<string>()
                     : _viewFilter.PinnedKeys.ToArray(),
                 ResetStabilizer: _viewFilter.ResetStabilizer,
-                SelectedKey: _viewFilter.SelectedKey);
+                SelectedKey: _viewFilter.SelectedKey,
+                NetDomain: _viewFilter.NetDomain ?? "ALL",
+                NetSearch: _viewFilter.NetSearch ?? "",
+                NetSortBy: _viewFilter.NetSortBy ?? "downBytesSec",
+                NetSortDesc: _viewFilter.NetSortDesc,
+                IncludeCpuHist: _viewFilter.IncludeCpuHist);
             if (clearResetFlag)
                 _viewFilter.ResetStabilizer = false;
             return snap;
@@ -609,9 +705,14 @@ public sealed class MainConsoleHost
         {
             if (_state != L2LifecycleState.Active) return;
 
+            CaptureFormGeometry(debouncePersist: false);
             PostJsonToUi(new { type = "lifecycle", state = "paused" });
             _engine.SetTier1Active(false);
             _engine.SetHardwareViewActive(false);
+
+            // Allow renderer's synchronous lifecycle:paused handler to emit queued workspace.save IPC before freezing
+            await Task.Delay(60);
+            FlushPendingWorkspaceState();
 
             if (_form != null && !_form.IsDisposed)
                 _form.Hide();
@@ -665,6 +766,9 @@ public sealed class MainConsoleHost
         // Never call Task.GetAwaiter().GetResult() on a captured UI SynchronizationContext (causes STA deadlock).
         _forceClosing = true;
         CancelIdleTimer();
+        CaptureFormGeometry(debouncePersist: false);
+        FlushPendingWorkspaceState();
+        CancelWorkspaceDebounceTimer();
         _engine.SetTier1Active(false);
         _engine.SetHardwareViewActive(false);
 
@@ -789,11 +893,21 @@ public sealed class MainConsoleHost
                 _form.ClientSize = new Size(targetClientW, targetClientH);
                 _form.MinimumSize = new Size(Math.Min(minW, _form.Width), Math.Min(minH, _form.Height));
             }
-            else if (TryGetRestoredWindowBounds(out var restoredBounds, out bool restoredMax))
+            else if (TryGetRestoredWindowBounds(settings, out var restoredBounds, out bool restoredMax))
             {
-                _form.MinimumSize = new Size(minW, minH);
+                var targetCenter = new Point(
+                    restoredBounds.X + restoredBounds.Width / 2,
+                    restoredBounds.Y + restoredBounds.Height / 2);
+                double targetDpiScale = GetTargetDpiScale(targetCenter);
+                var targetWa = Screen.FromPoint(targetCenter).WorkingArea;
+                int targetMinW = Math.Min((int)Math.Round(960 * targetDpiScale), targetWa.Width);
+                int targetMinH = Math.Min((int)Math.Round(640 * targetDpiScale), targetWa.Height);
+
                 _form.StartPosition = FormStartPosition.Manual;
+                _form.MinimumSize = new Size(Math.Min(targetMinW, restoredBounds.Width), Math.Min(targetMinH, restoredBounds.Height));
                 _form.Bounds = restoredBounds;
+                _lastValidNormalBounds = restoredBounds;
+                _lastWindowMaximized = restoredMax;
                 if (restoredMax)
                     _form.WindowState = FormWindowState.Maximized;
             }
@@ -813,6 +927,8 @@ public sealed class MainConsoleHost
             }
 
             _form.FormClosing += OnFormClosing;
+            _form.Move += (_, _) => CaptureFormGeometry(debouncePersist: true);
+            _form.Resize += (_, _) => CaptureFormGeometry(debouncePersist: true);
 
             _webView = new WebView2
             {
@@ -908,7 +1024,14 @@ public sealed class MainConsoleHost
     private void OnFormClosing(object? sender, FormClosingEventArgs e)
     {
         if (_forceClosing || e.CloseReason == CloseReason.WindowsShutDown)
+        {
+            CaptureFormGeometry(debouncePersist: false);
+            FlushPendingWorkspaceState();
             return;
+        }
+
+        CaptureFormGeometry(debouncePersist: false);
+        FlushPendingWorkspaceState();
 
         var settings = _settingsStore.Load();
         if (settings.MinimizeToTrayOnClose)
@@ -1009,15 +1132,42 @@ public sealed class MainConsoleHost
                     _engine.SetActiveView(filterSnap.ActiveView);
                     _engine.SetHardwareViewActive(filterSnap.ActiveView == "hardware");
                     if (filterSnap.ActiveView == "network") _engine.RequestImmediateConnectionRefresh();
-                    var (ledger, snap) = await Task.Run(() =>
+                    var (ledger, snap, rawAllProcs) = await Task.Run(() =>
                     {
-                        var l = _processCtrl.GetAliveSuspendedLedger();
+                        var rawProcs = _engine.GetLatestRawFrame()?.AllProcesses;
+                        var l = _processCtrl.GetAliveSuspendedLedger(rawProcs is { Count: > 0 } ? rawProcs : null);
                         var s = _engine.BuildSnapshot(filterSnap, 0, l.Count);
-                        return (l, s);
+                        return (l, s, rawProcs);
                     });
+
+                    object? sessionRestore = null;
+                    if (_sessionSelectedPid > 0 && _sessionSelectedCreateTime > 0)
+                    {
+                        var checkList = rawAllProcs is { Count: > 0 } ? rawAllProcs : snap.Processes;
+                        bool stillAlive = checkList.Any(p =>
+                            p.Pid == _sessionSelectedPid && p.CreateTime == _sessionSelectedCreateTime);
+                        if (stillAlive)
+                        {
+                            sessionRestore = new
+                            {
+                                selectedPid = _sessionSelectedPid,
+                                selectedCreateTime = _sessionSelectedCreateTime.ToString(CultureInfo.InvariantCulture),
+                                drawerTab = _sessionDrawerTab
+                            };
+                        }
+                        else
+                        {
+                            _sessionSelectedPid = 0;
+                            _sessionSelectedCreateTime = 0;
+                        }
+                    }
+
                     PostReply(reqId, true, "OK", 0, "ready", new
                     {
                         settings,
+                        workspace = settings.Workspace,
+                        isPaused = _engine.IsPaused,
+                        sessionRestore,
                         autoStart = autoStartDto,
                         autoStartStatus = autoStartDto,
                         elevationCapability = elevationCap,
@@ -1049,7 +1199,7 @@ public sealed class MainConsoleHost
                         {
                             if (payload.TryGetProperty("activeView", out var av) && av.ValueKind == JsonValueKind.String)
                             {
-                                _activeView = av.GetString() ?? "overview";
+                                _activeView = ElevatedHandoffArgs.NormalizeView(av.GetString(), _activeView);
                                 _viewFilter.ActiveView = _activeView;
                             }
                             if (payload.TryGetProperty("sortBy", out var sb) && sb.ValueKind == JsonValueKind.String)
@@ -1061,13 +1211,32 @@ public sealed class MainConsoleHost
                             if (payload.TryGetProperty("category", out var cat) && cat.ValueKind == JsonValueKind.String)
                                 _viewFilter.Category = cat.GetString() ?? "all";
                             if (payload.TryGetProperty("selectedKey", out var sk))
-                                _viewFilter.SelectedKey = sk.ValueKind == JsonValueKind.String ? sk.GetString() : null;
+                            {
+                                string? keyStr = sk.ValueKind == JsonValueKind.String ? sk.GetString() : null;
+                                _viewFilter.SelectedKey = keyStr;
+                                UpdateSessionRestoreKey(keyStr);
+                            }
+                            if (payload.TryGetProperty("drawerTab", out var dt) && dt.ValueKind == JsonValueKind.String)
+                            {
+                                string? tab = dt.GetString()?.Trim();
+                                if (!string.IsNullOrEmpty(tab)) _sessionDrawerTab = tab;
+                            }
                             if (payload.TryGetProperty("clusterFilter", out var cf))
-                                _viewFilter.ClusterFilter = cf.ValueKind == JsonValueKind.String ? cf.GetString() : null;
+                                _viewFilter.ClusterFilter = cf.ValueKind == JsonValueKind.String ? (cf.GetString() ?? "all") : "all";
                             if (payload.TryGetProperty("coreFilterIndex", out var cfi))
-                                _viewFilter.CoreFilterIndex = cfi.ValueKind == JsonValueKind.Number ? cfi.GetInt32() : null;
+                                _viewFilter.CoreFilterIndex = cfi.ValueKind == JsonValueKind.Number && cfi.TryGetInt32(out int cfIdx) ? cfIdx : null;
                             if (payload.TryGetProperty("replayOffsetSec", out var ro) && ro.ValueKind == JsonValueKind.Number)
                                 _replayOffsetSec = Math.Clamp(ro.GetInt32(), 0, 59);
+                            if (payload.TryGetProperty("netDomain", out var nd))
+                                _viewFilter.NetDomain = nd.ValueKind == JsonValueKind.String ? (nd.GetString() ?? "ALL") : "ALL";
+                            if (payload.TryGetProperty("netSearch", out var ns))
+                                _viewFilter.NetSearch = ns.ValueKind == JsonValueKind.String ? (ns.GetString() ?? "") : "";
+                            if (payload.TryGetProperty("netSortBy", out var nsb) && nsb.ValueKind == JsonValueKind.String)
+                                _viewFilter.NetSortBy = NormalizeNetSortBy(nsb.GetString());
+                            if (payload.TryGetProperty("netSortDesc", out var nsd) && (nsd.ValueKind == JsonValueKind.True || nsd.ValueKind == JsonValueKind.False))
+                                _viewFilter.NetSortDesc = nsd.GetBoolean();
+                            if (payload.TryGetProperty("includeCpuHist", out var ich) && (ich.ValueKind == JsonValueKind.True || ich.ValueKind == JsonValueKind.False))
+                                _viewFilter.IncludeCpuHist = ich.GetBoolean();
                             if (payload.TryGetProperty("pinnedKeys", out var pk) && pk.ValueKind == JsonValueKind.Array)
                             {
                                 _viewFilter.PinnedKeys.Clear();
@@ -1100,7 +1269,8 @@ public sealed class MainConsoleHost
                     var filterSnap = CloneFilterSnapshot(clearResetFlag: true);
                     var snap = await Task.Run(() =>
                     {
-                        int suspendedCount = _processCtrl.GetAliveSuspendedLedger().Count;
+                        var rawProcs = _engine.GetLatestRawFrame()?.AllProcesses;
+                        int suspendedCount = _processCtrl.GetAliveSuspendedLedger(rawProcs is { Count: > 0 } ? rawProcs : null).Count;
                         return _engine.BuildSnapshot(filterSnap, nextReplayOffset, suspendedCount);
                     });
                     PostReply(reqId, true, "OK", 0, "updated", snap);
@@ -1271,59 +1441,128 @@ public sealed class MainConsoleHost
                     break;
                 }
 
-                case "settings.save":
+                case "workspace.save":
                 {
-                    var current = _settingsStore.Load();
+                    bool immediate = payload.ValueKind == JsonValueKind.Object &&
+                                     payload.TryGetProperty("immediate", out var im) &&
+                                     im.ValueKind == JsonValueKind.True;
+
                     if (payload.ValueKind == JsonValueKind.Object)
                     {
-                        if (payload.TryGetProperty("palette", out var p) && p.ValueKind == JsonValueKind.String)
-                            current.Palette = p.GetString() ?? current.Palette;
-                        if (payload.TryGetProperty("theme", out var t) && t.ValueKind == JsonValueKind.String)
-                            current.Theme = t.GetString() ?? current.Theme;
-                        if (payload.TryGetProperty("a11y", out var a) && a.ValueKind == JsonValueKind.String)
-                            current.A11y = a.GetString() ?? current.A11y;
-                        if (payload.TryGetProperty("reducedMotion", out var rm) && (rm.ValueKind == JsonValueKind.True || rm.ValueKind == JsonValueKind.False))
-                            current.ReducedMotion = rm.GetBoolean();
-                        if (payload.TryGetProperty("trayStyle", out var ts) && ts.ValueKind == JsonValueKind.String)
-                            current.TrayStyle = ts.GetString() ?? current.TrayStyle;
-                        if (payload.TryGetProperty("l2IdleDisposeSec", out var id) && id.ValueKind == JsonValueKind.Number)
-                            current.L2IdleDisposeSec = id.GetInt32();
-                        if (payload.TryGetProperty("hardwareGpuAccel", out var ga) && (ga.ValueKind == JsonValueKind.True || ga.ValueKind == JsonValueKind.False))
-                            current.HardwareGpuAccel = ga.GetBoolean();
-                        if (payload.TryGetProperty("minimizeToTrayOnClose", out var mt) && (mt.ValueKind == JsonValueKind.True || mt.ValueKind == JsonValueKind.False))
-                            current.MinimizeToTrayOnClose = mt.GetBoolean();
-                        if (payload.TryGetProperty("netTraceMode", out var ntm) && ntm.ValueKind == JsonValueKind.String)
-                            current.NetTraceMode = ntm.GetString() ?? current.NetTraceMode;
-                        if (payload.TryGetProperty("netRateUnit", out var nru) && nru.ValueKind == JsonValueKind.String)
-                            current.NetRateUnit = nru.GetString() ?? current.NetRateUnit;
-                        if (payload.TryGetProperty("sampleIntervalMs", out var si) && si.ValueKind == JsonValueKind.Number)
-                            current.SampleIntervalMs = si.GetInt32();
-                        if (payload.TryGetProperty("overviewHeaderMode", out var ohm) && ohm.ValueKind == JsonValueKind.String)
-                            current.OverviewHeaderMode = ohm.GetString() ?? current.OverviewHeaderMode;
-                        if (payload.TryGetProperty("overviewHeaderHeightPx", out var ohh) && ohh.ValueKind == JsonValueKind.Number)
-                            current.OverviewHeaderHeightPx = ohh.GetInt32();
-                        if (payload.TryGetProperty("themeFollowMode", out var tfm) && tfm.ValueKind == JsonValueKind.String)
-                            current.ThemeFollowMode = tfm.GetString() ?? current.ThemeFollowMode;
-                        if (payload.TryGetProperty("autoElevateOnManualLaunch", out var aeml) && (aeml.ValueKind == JsonValueKind.True || aeml.ValueKind == JsonValueKind.False))
-                            current.AutoElevateOnManualLaunch = aeml.GetBoolean();
-                        if (payload.TryGetProperty("tablePrefsVersion", out var tpv) && tpv.ValueKind == JsonValueKind.Number)
-                            current.TablePrefsVersion = tpv.GetInt32();
-                        if (payload.TryGetProperty("tablePrefs", out var tp) && tp.ValueKind == JsonValueKind.Object)
-                        {
-                            var incoming = JsonSerializer.Deserialize<Dictionary<string, TablePref>>(tp.GetRawText(), JsonOpts);
-                            SettingsStore.MergeTablePrefs(current, incoming);
-                        }
+                        var patch = ParseWorkspacePatch(payload);
+                        if (patch.HasDrawerTab && !string.IsNullOrWhiteSpace(patch.DrawerTab))
+                            _sessionDrawerTab = patch.DrawerTab!;
+                        QueueWorkspacePatch(patch);
                     }
-                    var saved = _settingsStore.Save(current);
+
+                    if (immediate)
+                    {
+                        var savedWs = FlushPendingWorkspaceStateAndReturn();
+                        PostReply(reqId, true, "OK", 0, "工作区状态已保存", savedWs);
+                    }
+                    else
+                    {
+                        ScheduleWorkspaceDebounceSave();
+                        PostReply(reqId, true, "OK", 0, "工作区状态已缓存", new { queued = true });
+                    }
+                    break;
+                }
+
+                case "settings.save":
+                {
+                    bool visualOrSamplingChanged = false;
+                    var saved = _settingsStore.Update(current =>
+                    {
+                        string prevPalette = current.Palette;
+                        string prevTheme = current.Theme;
+                        string prevA11y = current.A11y;
+                        bool prevRm = current.ReducedMotion;
+                        string prevTray = current.TrayStyle;
+                        int prevIdle = current.L2IdleDisposeSec;
+                        bool prevGpu = current.HardwareGpuAccel;
+                        bool prevMinTray = current.MinimizeToTrayOnClose;
+                        string prevNtm = current.NetTraceMode;
+                        string prevNru = current.NetRateUnit;
+                        int prevInterval = current.SampleIntervalMs;
+                        string prevTfm = current.ThemeFollowMode;
+                        bool prevAeml = current.AutoElevateOnManualLaunch;
+
+                        if (payload.ValueKind == JsonValueKind.Object)
+                        {
+                            if (payload.TryGetProperty("palette", out var p) && p.ValueKind == JsonValueKind.String)
+                                current.Palette = p.GetString() ?? current.Palette;
+                            if (payload.TryGetProperty("theme", out var t) && t.ValueKind == JsonValueKind.String)
+                                current.Theme = t.GetString() ?? current.Theme;
+                            if (payload.TryGetProperty("a11y", out var a) && a.ValueKind == JsonValueKind.String)
+                                current.A11y = a.GetString() ?? current.A11y;
+                            if (payload.TryGetProperty("reducedMotion", out var rm) && (rm.ValueKind == JsonValueKind.True || rm.ValueKind == JsonValueKind.False))
+                                current.ReducedMotion = rm.GetBoolean();
+                            if (payload.TryGetProperty("trayStyle", out var ts) && ts.ValueKind == JsonValueKind.String)
+                                current.TrayStyle = ts.GetString() ?? current.TrayStyle;
+                            if (payload.TryGetProperty("l2IdleDisposeSec", out var id) && id.ValueKind == JsonValueKind.Number)
+                                current.L2IdleDisposeSec = id.GetInt32();
+                            if (payload.TryGetProperty("hardwareGpuAccel", out var ga) && (ga.ValueKind == JsonValueKind.True || ga.ValueKind == JsonValueKind.False))
+                                current.HardwareGpuAccel = ga.GetBoolean();
+                            if (payload.TryGetProperty("minimizeToTrayOnClose", out var mt) && (mt.ValueKind == JsonValueKind.True || mt.ValueKind == JsonValueKind.False))
+                                current.MinimizeToTrayOnClose = mt.GetBoolean();
+                            if (payload.TryGetProperty("netTraceMode", out var ntm) && ntm.ValueKind == JsonValueKind.String)
+                                current.NetTraceMode = ntm.GetString() ?? current.NetTraceMode;
+                            if (payload.TryGetProperty("netRateUnit", out var nru) && nru.ValueKind == JsonValueKind.String)
+                                current.NetRateUnit = nru.GetString() ?? current.NetRateUnit;
+                            if (payload.TryGetProperty("sampleIntervalMs", out var si) && si.ValueKind == JsonValueKind.Number)
+                                current.SampleIntervalMs = si.GetInt32();
+                            if (payload.TryGetProperty("overviewHeaderMode", out var ohm) && ohm.ValueKind == JsonValueKind.String)
+                                current.OverviewHeaderMode = ohm.GetString() ?? current.OverviewHeaderMode;
+                            if (payload.TryGetProperty("overviewHeaderHeightPx", out var ohh) && ohh.ValueKind == JsonValueKind.Number)
+                                current.OverviewHeaderHeightPx = ohh.GetInt32();
+                            if (payload.TryGetProperty("themeFollowMode", out var tfm) && tfm.ValueKind == JsonValueKind.String)
+                                current.ThemeFollowMode = tfm.GetString() ?? current.ThemeFollowMode;
+                            if (payload.TryGetProperty("autoElevateOnManualLaunch", out var aeml) && (aeml.ValueKind == JsonValueKind.True || aeml.ValueKind == JsonValueKind.False))
+                                current.AutoElevateOnManualLaunch = aeml.GetBoolean();
+                            if (payload.TryGetProperty("tablePrefsVersion", out var tpv) && tpv.ValueKind == JsonValueKind.Number)
+                                current.TablePrefsVersion = tpv.GetInt32();
+                            if (payload.TryGetProperty("tablePrefs", out var tp) && tp.ValueKind == JsonValueKind.Object)
+                            {
+                                var incoming = JsonSerializer.Deserialize<Dictionary<string, TablePref>>(tp.GetRawText(), JsonOpts);
+                                SettingsStore.MergeTablePrefs(current, incoming);
+                            }
+                            if (payload.TryGetProperty("workspace", out var wsEl) && wsEl.ValueKind == JsonValueKind.Object)
+                            {
+                                ApplyWorkspacePatch(current.Workspace, ParseWorkspacePatch(wsEl));
+                            }
+                        }
+
+                        var preview = SettingsStore.Normalize(current);
+                        visualOrSamplingChanged =
+                            !string.Equals(prevPalette, preview.Palette, StringComparison.OrdinalIgnoreCase) ||
+                            !string.Equals(prevTheme, preview.Theme, StringComparison.OrdinalIgnoreCase) ||
+                            !string.Equals(prevA11y, preview.A11y, StringComparison.OrdinalIgnoreCase) ||
+                            prevRm != preview.ReducedMotion ||
+                            !string.Equals(prevTray, preview.TrayStyle, StringComparison.OrdinalIgnoreCase) ||
+                            prevIdle != preview.L2IdleDisposeSec ||
+                            prevGpu != preview.HardwareGpuAccel ||
+                            prevMinTray != preview.MinimizeToTrayOnClose ||
+                            !string.Equals(prevNtm, preview.NetTraceMode, StringComparison.OrdinalIgnoreCase) ||
+                            !string.Equals(prevNru, preview.NetRateUnit, StringComparison.OrdinalIgnoreCase) ||
+                            prevInterval != preview.SampleIntervalMs ||
+                            !string.Equals(prevTfm, preview.ThemeFollowMode, StringComparison.OrdinalIgnoreCase) ||
+                            prevAeml != preview.AutoElevateOnManualLaunch;
+                    });
+
                     _engine.SetSampleIntervalMs(saved.SampleIntervalMs);
                     _engine.SetNetTraceMode(saved.NetTraceMode);
-                    _uiSync.Post(_ => _onSettingsChanged(saved), null);
+                    if (visualOrSamplingChanged)
+                    {
+                        _uiSync.Post(_ => _onSettingsChanged(saved), null);
+                    }
                     PostReply(reqId, true, "OK", 0, "设置已保存", saved);
                     break;
                 }
 
                 case "app.relaunchElevated":
                 {
+                    CaptureFormGeometry(debouncePersist: false);
+                    FlushPendingWorkspaceState();
                     var snapshot = BuildConsoleHandoffSnapshot(payload);
                     var res = await _elevationCoord.RelaunchElevatedAsync(snapshot, _logger);
                     PostControlResult(reqId, res);
@@ -1473,13 +1712,27 @@ public sealed class MainConsoleHost
         int wx = 0, wy = 0, ww = 0, wh = 0;
         if (_form != null && !_form.IsDisposed)
         {
-            bool isMax = _form.WindowState == FormWindowState.Maximized;
-            winState = isMax ? "maximized" : "normal";
-            var bounds = isMax ? _form.RestoreBounds : _form.Bounds;
-            wx = bounds.X;
-            wy = bounds.Y;
-            ww = bounds.Width;
-            wh = bounds.Height;
+            if (_form.WindowState == FormWindowState.Minimized)
+            {
+                var rb = _form.RestoreBounds;
+                bool useRb = rb.Width > 0 && rb.Height > 0 && rb.X > -30_000 && rb.Y > -30_000;
+                var valid = useRb ? rb : _lastValidNormalBounds;
+                winState = _lastWindowMaximized ? "maximized" : "normal";
+                wx = valid.X;
+                wy = valid.Y;
+                ww = valid.Width;
+                wh = valid.Height;
+            }
+            else
+            {
+                bool isMax = _form.WindowState == FormWindowState.Maximized;
+                winState = isMax ? "maximized" : "normal";
+                var bounds = isMax ? _form.RestoreBounds : _form.Bounds;
+                wx = bounds.X;
+                wy = bounds.Y;
+                ww = bounds.Width;
+                wh = bounds.Height;
+            }
         }
 
         return new ElevatedHandoffSnapshot(
@@ -1506,7 +1759,7 @@ public sealed class MainConsoleHost
             HighlightTarget: highlight);
     }
 
-    private bool TryGetRestoredWindowBounds(out Rectangle bounds, out bool isMaximized)
+    private bool TryGetRestoredWindowBounds(AppSettings settings, out Rectangle bounds, out bool isMaximized)
     {
         bounds = Rectangle.Empty;
         isMaximized = false;
@@ -1536,6 +1789,19 @@ public sealed class MainConsoleHost
             state = _pendingTakeoverSnapshot.WindowState;
             _pendingTakeoverSnapshot = null;
         }
+        else if (settings.Workspace.WindowWidth is > 0 &&
+                 settings.Workspace.WindowHeight is > 0 &&
+                 settings.Workspace.WindowX.HasValue &&
+                 settings.Workspace.WindowY.HasValue &&
+                 settings.Workspace.WindowX.Value > -30_000 &&
+                 settings.Workspace.WindowY.Value > -30_000)
+        {
+            x = settings.Workspace.WindowX.Value;
+            y = settings.Workspace.WindowY.Value;
+            w = settings.Workspace.WindowWidth.Value;
+            h = settings.Workspace.WindowHeight.Value;
+            state = settings.Workspace.WindowState;
+        }
         else
         {
             return false;
@@ -1548,6 +1814,323 @@ public sealed class MainConsoleHost
         bounds = new Rectangle(cx, cy, cw, ch);
         isMaximized = string.Equals(state, "maximized", StringComparison.OrdinalIgnoreCase);
         return true;
+    }
+
+    private static string NormalizeNetSortBy(string? sortBy)
+    {
+        string s = (sortBy ?? "").Trim();
+        return s.ToLowerInvariant() switch
+        {
+            "processname" => "processName",
+            "pid" => "pid",
+            "protocol" => "protocol",
+            "state" => "state",
+            "domain" => "domain",
+            "downbytessec" => "downBytesSec",
+            "upbytessec" => "upBytesSec",
+            "localendpoint" => "localEndpoint",
+            "remoteendpoint" => "remoteEndpoint",
+            _ => "downBytesSec"
+        };
+    }
+
+    private void UpdateSessionRestoreKey(string? selectedKey)
+    {
+        if (string.IsNullOrWhiteSpace(selectedKey))
+        {
+            _sessionSelectedPid = 0;
+            _sessionSelectedCreateTime = 0;
+            return;
+        }
+
+        int colon = selectedKey.IndexOf(':');
+        if (colon > 0 &&
+            uint.TryParse(selectedKey[..colon].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out uint pid) &&
+            long.TryParse(selectedKey[(colon + 1)..].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long ct) &&
+            pid > 0 && ct > 0)
+        {
+            _sessionSelectedPid = pid;
+            _sessionSelectedCreateTime = ct;
+        }
+        else
+        {
+            _sessionSelectedPid = 0;
+            _sessionSelectedCreateTime = 0;
+        }
+    }
+
+    private sealed class PendingWorkspacePatch
+    {
+        public bool HasWindowRect; public int? WindowX; public int? WindowY; public int? WindowWidth; public int? WindowHeight;
+        public bool HasWindowState; public string? WindowState;
+        public bool HasActiveView; public string? ActiveView;
+        public bool HasRailCollapsed; public bool? RailCollapsed;
+        public bool HasClusterFilter; public string? ClusterFilter;
+        public bool HasCoreFilterIndex; public int? CoreFilterIndex;
+        public bool HasCameraYaw; public double? CameraYaw;
+        public bool HasCameraPitch; public double? CameraPitch;
+        public bool HasCameraZoom; public double? CameraZoom;
+        public bool HasTimelineMetric; public string? TimelineMetric;
+        public bool HasProcessCategory; public string? ProcessCategory;
+        public bool HasProcessSearch; public string? ProcessSearch;
+        public bool HasNetDomain; public string? NetDomain;
+        public bool HasNetSearch; public string? NetSearch;
+        public bool HasServiceSearch; public string? ServiceSearch;
+        public bool HasAboutTechExpanded; public bool AboutTechExpanded;
+        public bool HasDrawerTab; public string? DrawerTab;
+        public bool HasFlyoutSortBy; public string? FlyoutSortBy;
+        public bool HasFlyoutPinned; public bool FlyoutPinned;
+
+        public void MergeFrom(PendingWorkspacePatch src)
+        {
+            if (src.HasWindowRect) { HasWindowRect = true; WindowX = src.WindowX; WindowY = src.WindowY; WindowWidth = src.WindowWidth; WindowHeight = src.WindowHeight; }
+            if (src.HasWindowState) { HasWindowState = true; WindowState = src.WindowState; }
+            if (src.HasActiveView) { HasActiveView = true; ActiveView = src.ActiveView; }
+            if (src.HasRailCollapsed) { HasRailCollapsed = true; RailCollapsed = src.RailCollapsed; }
+            if (src.HasClusterFilter) { HasClusterFilter = true; ClusterFilter = src.ClusterFilter; }
+            if (src.HasCoreFilterIndex) { HasCoreFilterIndex = true; CoreFilterIndex = src.CoreFilterIndex; }
+            if (src.HasCameraYaw) { HasCameraYaw = true; CameraYaw = src.CameraYaw; }
+            if (src.HasCameraPitch) { HasCameraPitch = true; CameraPitch = src.CameraPitch; }
+            if (src.HasCameraZoom) { HasCameraZoom = true; CameraZoom = src.CameraZoom; }
+            if (src.HasTimelineMetric) { HasTimelineMetric = true; TimelineMetric = src.TimelineMetric; }
+            if (src.HasProcessCategory) { HasProcessCategory = true; ProcessCategory = src.ProcessCategory; }
+            if (src.HasProcessSearch) { HasProcessSearch = true; ProcessSearch = src.ProcessSearch; }
+            if (src.HasNetDomain) { HasNetDomain = true; NetDomain = src.NetDomain; }
+            if (src.HasNetSearch) { HasNetSearch = true; NetSearch = src.NetSearch; }
+            if (src.HasServiceSearch) { HasServiceSearch = true; ServiceSearch = src.ServiceSearch; }
+            if (src.HasAboutTechExpanded) { HasAboutTechExpanded = true; AboutTechExpanded = src.AboutTechExpanded; }
+            if (src.HasDrawerTab) { HasDrawerTab = true; DrawerTab = src.DrawerTab; }
+            if (src.HasFlyoutSortBy) { HasFlyoutSortBy = true; FlyoutSortBy = src.FlyoutSortBy; }
+            if (src.HasFlyoutPinned) { HasFlyoutPinned = true; FlyoutPinned = src.FlyoutPinned; }
+        }
+    }
+
+    private static PendingWorkspacePatch ParseWorkspacePatch(JsonElement obj)
+    {
+        var p = new PendingWorkspacePatch();
+        if (obj.ValueKind != JsonValueKind.Object) return p;
+
+        if (obj.TryGetProperty("windowX", out var wx) &&
+            obj.TryGetProperty("windowY", out var wy) &&
+            obj.TryGetProperty("windowWidth", out var ww) &&
+            obj.TryGetProperty("windowHeight", out var wh))
+        {
+            p.HasWindowRect = true;
+            p.WindowX = wx.ValueKind == JsonValueKind.Number && wx.TryGetInt32(out int vx) ? vx : null;
+            p.WindowY = wy.ValueKind == JsonValueKind.Number && wy.TryGetInt32(out int vy) ? vy : null;
+            p.WindowWidth = ww.ValueKind == JsonValueKind.Number && ww.TryGetInt32(out int vw) ? vw : null;
+            p.WindowHeight = wh.ValueKind == JsonValueKind.Number && wh.TryGetInt32(out int vh) ? vh : null;
+        }
+        if (obj.TryGetProperty("windowState", out var wsEl) && wsEl.ValueKind == JsonValueKind.String)
+        {
+            string val = wsEl.GetString() ?? "normal";
+            if (!string.Equals(val, "minimized", StringComparison.OrdinalIgnoreCase))
+            {
+                p.HasWindowState = true;
+                p.WindowState = val;
+            }
+        }
+        if (obj.TryGetProperty("activeView", out var av) && av.ValueKind == JsonValueKind.String)
+        {
+            p.HasActiveView = true;
+            p.ActiveView = av.GetString();
+        }
+        if (obj.TryGetProperty("railCollapsed", out var rc))
+        {
+            p.HasRailCollapsed = true;
+            p.RailCollapsed = rc.ValueKind == JsonValueKind.True ? true : (rc.ValueKind == JsonValueKind.False ? false : null);
+        }
+        if (obj.TryGetProperty("clusterFilter", out var cf))
+        {
+            p.HasClusterFilter = true;
+            p.ClusterFilter = cf.ValueKind == JsonValueKind.String ? (cf.GetString() ?? "all") : "all";
+        }
+        if (obj.TryGetProperty("coreFilterIndex", out var cfi))
+        {
+            p.HasCoreFilterIndex = true;
+            p.CoreFilterIndex = cfi.ValueKind == JsonValueKind.Number && cfi.TryGetInt32(out int idx) ? idx : null;
+        }
+        if (obj.TryGetProperty("cameraYaw", out var cy))
+        {
+            p.HasCameraYaw = true;
+            p.CameraYaw = cy.ValueKind == JsonValueKind.Number && cy.TryGetDouble(out double d) ? d : null;
+        }
+        if (obj.TryGetProperty("cameraPitch", out var cp))
+        {
+            p.HasCameraPitch = true;
+            p.CameraPitch = cp.ValueKind == JsonValueKind.Number && cp.TryGetDouble(out double d) ? d : null;
+        }
+        if (obj.TryGetProperty("cameraZoom", out var cz))
+        {
+            p.HasCameraZoom = true;
+            p.CameraZoom = cz.ValueKind == JsonValueKind.Number && cz.TryGetDouble(out double d) ? d : null;
+        }
+        if (obj.TryGetProperty("timelineMetric", out var tm) && tm.ValueKind == JsonValueKind.String)
+        {
+            p.HasTimelineMetric = true;
+            p.TimelineMetric = tm.GetString();
+        }
+        if (obj.TryGetProperty("processCategory", out var pc) && pc.ValueKind == JsonValueKind.String)
+        {
+            p.HasProcessCategory = true;
+            p.ProcessCategory = pc.GetString();
+        }
+        if (obj.TryGetProperty("processSearch", out var ps))
+        {
+            p.HasProcessSearch = true;
+            p.ProcessSearch = ps.ValueKind == JsonValueKind.String ? (ps.GetString() ?? "") : "";
+        }
+        if (obj.TryGetProperty("netDomain", out var nd))
+        {
+            p.HasNetDomain = true;
+            p.NetDomain = nd.ValueKind == JsonValueKind.String ? (nd.GetString() ?? "ALL") : "ALL";
+        }
+        if (obj.TryGetProperty("netSearch", out var ns))
+        {
+            p.HasNetSearch = true;
+            p.NetSearch = ns.ValueKind == JsonValueKind.String ? (ns.GetString() ?? "") : "";
+        }
+        if (obj.TryGetProperty("serviceSearch", out var ss))
+        {
+            p.HasServiceSearch = true;
+            p.ServiceSearch = ss.ValueKind == JsonValueKind.String ? (ss.GetString() ?? "") : "";
+        }
+        if (obj.TryGetProperty("aboutTechExpanded", out var ate) && (ate.ValueKind == JsonValueKind.True || ate.ValueKind == JsonValueKind.False))
+        {
+            p.HasAboutTechExpanded = true;
+            p.AboutTechExpanded = ate.GetBoolean();
+        }
+        if (obj.TryGetProperty("drawerTab", out var dt) && dt.ValueKind == JsonValueKind.String)
+        {
+            p.HasDrawerTab = true;
+            p.DrawerTab = dt.GetString();
+        }
+        if (obj.TryGetProperty("flyoutSortBy", out var fs) && fs.ValueKind == JsonValueKind.String)
+        {
+            p.HasFlyoutSortBy = true;
+            p.FlyoutSortBy = fs.GetString();
+        }
+        if (obj.TryGetProperty("flyoutPinned", out var fp) && (fp.ValueKind == JsonValueKind.True || fp.ValueKind == JsonValueKind.False))
+        {
+            p.HasFlyoutPinned = true;
+            p.FlyoutPinned = fp.GetBoolean();
+        }
+        return p;
+    }
+
+    private static void ApplyWorkspacePatch(WorkspaceState target, PendingWorkspacePatch src)
+    {
+        if (src.HasWindowRect)
+        {
+            target.WindowX = src.WindowX;
+            target.WindowY = src.WindowY;
+            target.WindowWidth = src.WindowWidth;
+            target.WindowHeight = src.WindowHeight;
+        }
+        if (src.HasWindowState && src.WindowState != null) target.WindowState = src.WindowState;
+        if (src.HasActiveView && src.ActiveView != null) target.ActiveView = src.ActiveView;
+        if (src.HasRailCollapsed) target.RailCollapsed = src.RailCollapsed;
+        if (src.HasClusterFilter) target.ClusterFilter = src.ClusterFilter ?? "all";
+        if (src.HasCoreFilterIndex) target.CoreFilterIndex = src.CoreFilterIndex;
+        if (src.HasCameraYaw) target.CameraYaw = src.CameraYaw;
+        if (src.HasCameraPitch) target.CameraPitch = src.CameraPitch;
+        if (src.HasCameraZoom) target.CameraZoom = src.CameraZoom;
+        if (src.HasTimelineMetric && src.TimelineMetric != null) target.TimelineMetric = src.TimelineMetric;
+        if (src.HasProcessCategory && src.ProcessCategory != null) target.ProcessCategory = src.ProcessCategory;
+        if (src.HasProcessSearch) target.ProcessSearch = src.ProcessSearch ?? "";
+        if (src.HasNetDomain && src.NetDomain != null) target.NetDomain = src.NetDomain;
+        if (src.HasNetSearch) target.NetSearch = src.NetSearch ?? "";
+        if (src.HasServiceSearch) target.ServiceSearch = src.ServiceSearch ?? "";
+        if (src.HasAboutTechExpanded) target.AboutTechExpanded = src.AboutTechExpanded;
+        if (src.HasDrawerTab && src.DrawerTab != null) target.DrawerTab = src.DrawerTab;
+        if (src.HasFlyoutSortBy && src.FlyoutSortBy != null) target.FlyoutSortBy = src.FlyoutSortBy;
+        if (src.HasFlyoutPinned) target.FlyoutPinned = src.FlyoutPinned;
+    }
+
+    private void QueueWorkspacePatch(PendingWorkspacePatch patch)
+    {
+        lock (_workspaceLock)
+        {
+            _pendingWorkspacePatch ??= new PendingWorkspacePatch();
+            _pendingWorkspacePatch.MergeFrom(patch);
+        }
+    }
+
+    private void CaptureFormGeometry(bool debouncePersist)
+    {
+        if (_offscreenNoActivate || _form == null || _form.IsDisposed || !_form.IsHandleCreated)
+            return;
+        if (_form.WindowState == FormWindowState.Minimized)
+            return;
+
+        bool isMax = _form.WindowState == FormWindowState.Maximized;
+        var rect = isMax ? _form.RestoreBounds : _form.Bounds;
+        if (rect.Width <= 0 || rect.Height <= 0 || rect.X <= -30_000 || rect.Y <= -30_000)
+            return;
+
+        _lastValidNormalBounds = rect;
+        _lastWindowMaximized = isMax;
+
+        QueueWorkspacePatch(new PendingWorkspacePatch
+        {
+            HasWindowRect = true,
+            WindowX = rect.X,
+            WindowY = rect.Y,
+            WindowWidth = rect.Width,
+            WindowHeight = rect.Height,
+            HasWindowState = true,
+            WindowState = isMax ? "maximized" : "normal"
+        });
+
+        if (debouncePersist)
+            ScheduleWorkspaceDebounceSave();
+    }
+
+    private void ScheduleWorkspaceDebounceSave()
+    {
+        _uiSync.Post(_ =>
+        {
+            if (_forceClosing) return;
+            if (_workspaceDebounceTimer == null)
+            {
+                _workspaceDebounceTimer = new System.Windows.Forms.Timer { Interval = 500 };
+                _workspaceDebounceTimer.Tick += (_, _) =>
+                {
+                    _workspaceDebounceTimer?.Stop();
+                    FlushPendingWorkspaceState();
+                };
+            }
+            _workspaceDebounceTimer.Stop();
+            _workspaceDebounceTimer.Start();
+        }, null);
+    }
+
+    private void CancelWorkspaceDebounceTimer()
+    {
+        if (_workspaceDebounceTimer != null)
+        {
+            _workspaceDebounceTimer.Stop();
+            _workspaceDebounceTimer.Dispose();
+            _workspaceDebounceTimer = null;
+        }
+    }
+
+    public void FlushPendingWorkspaceState() => _ = FlushPendingWorkspaceStateAndReturn();
+
+    private WorkspaceState FlushPendingWorkspaceStateAndReturn()
+    {
+        PendingWorkspacePatch? patch;
+        lock (_workspaceLock)
+        {
+            patch = _pendingWorkspacePatch;
+            _pendingWorkspacePatch = null;
+        }
+
+        if (patch == null)
+            return _settingsStore.Load().Workspace;
+
+        var saved = _settingsStore.Update(s => ApplyWorkspacePatch(s.Workspace, patch));
+        return saved.Workspace;
     }
 
     private static string? GetOptionalString(JsonElement obj, string prop)
@@ -1581,7 +2164,8 @@ public sealed class MainConsoleHost
         {
             try
             {
-                int suspendedCount = _processCtrl.GetAliveSuspendedLedger().Count;
+                var rawProcs = _engine.GetLatestRawFrame()?.AllProcesses;
+                int suspendedCount = _processCtrl.GetAliveSuspendedLedger(rawProcs is { Count: > 0 } ? rawProcs : null).Count;
                 var snap = _engine.BuildSnapshot(filterSnap, offset, suspendedCount);
                 string json = JsonSerializer.Serialize(new { type = "telemetry", data = snap }, JsonOpts);
                 PostRawJsonToUi(json);
@@ -1599,7 +2183,12 @@ public sealed class MainConsoleHost
         long ct = _pendingFocusCreateTime;
         _pendingFocusPid = null;
         _pendingFocusCreateTime = 0;
-        PostJsonToUi(new { type = "focusProcess", pid, createTime = ct });
+        PostJsonToUi(new
+        {
+            type = "focusProcess",
+            pid,
+            createTime = ct > 0 ? ct.ToString(CultureInfo.InvariantCulture) : ""
+        });
     }
 
     private void PostControlResult(string reqId, ControlActionResult res)
@@ -1665,6 +2254,9 @@ public sealed class MainConsoleHost
     private async Task DisposeWebViewLockedAsync()
     {
         CancelIdleTimer();
+        CaptureFormGeometry(debouncePersist: false);
+        FlushPendingWorkspaceState();
+        CancelWorkspaceDebounceTimer();
         if (_state == L2LifecycleState.Unloaded) return;
 
         _state = L2LifecycleState.Disposing;
@@ -1773,7 +2365,9 @@ public sealed class MainConsoleHost
         if (obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(prop, out var el))
         {
             if (el.ValueKind == JsonValueKind.Number && el.TryGetInt64(out long v)) return v;
-            if (el.ValueKind == JsonValueKind.String && long.TryParse(el.GetString(), out long s)) return s;
+            if (el.ValueKind == JsonValueKind.String &&
+                long.TryParse(el.GetString()?.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long s))
+                return s;
         }
         return 0;
     }
@@ -1783,7 +2377,9 @@ public sealed class MainConsoleHost
         if (obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(prop, out var el))
         {
             if (el.ValueKind == JsonValueKind.Number && el.TryGetUInt64(out ulong v)) return v;
-            if (el.ValueKind == JsonValueKind.String && ulong.TryParse(el.GetString(), out ulong s)) return s;
+            if (el.ValueKind == JsonValueKind.String &&
+                ulong.TryParse(el.GetString()?.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out ulong s))
+                return s;
         }
         return 0;
     }

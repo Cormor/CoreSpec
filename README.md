@@ -1,8 +1,8 @@
 # 核鉴 · CoreSpec
 
-> **超低自耗 Windows 系统资源与进程精密遥测指挥台（v1.1.0）**
+> **超低自耗 Windows 系统资源与进程精密遥测指挥台（v1.2.0）**
 >
-> 面向高进程密度（600+ 进程）与多核异构（P-Core / E-Core）Windows 桌面环境打造，对标并超越 Windows 任务管理器：以单次批量内核快照与纯 P/Invoke ETW 实时单进程网速引擎取代高耗轮询，以三层渐进架构（L0 托盘微图标 → L1 多屏混 DPI 防裁切纯原生无焦点 HUD → L2 固定视口 3D 光学主控台）兼顾常驻极省与深度图形化诊断。
+> 面向高进程密度（600+ 进程）与多核异构（P-Core / E-Core）Windows 桌面环境打造，对标并超越 Windows 任务管理器：以单次批量内核快照与纯 P/Invoke ETW 实时单进程网速引擎取代高耗轮询，以三层渐进架构（L0 独立任务栏主题高清微图标 → L1 精密刻度纯原生无焦点 HUD → L2 固定视口 3D 光学主控台与 24 项工作区记忆）兼顾常驻极省与深度图形化诊断。
 
 ## 模块级需求与 UE 契约文档（权威归口）
 
@@ -19,7 +19,7 @@
   - **CPU 双口径 + 等效占用核数**：主显真实时间片（`% Time`）与等效核数（如 `3.42 / 20 核`），副显效用率与用户/内核/DPC 分解，动态识别任意 P-Core / E-Core 异构拓扑与 DPC/ISR 中断异常；
   - **内存物理 vs 虚拟提交双账本**：区分物理工作集（Private WS）与虚拟提交大小（Commit Size），以紫晶斜拉光带与双轨叠条一眼揪出物理极低但提交暴涨的高虚拟提交大户；
   - **磁盘延迟优先 + ETW 单进程实时网速**：盘符吞吐/IOPS/平均延迟 ms/队列深度 QD 四维一体；网络区分物理网卡、虚拟适配器与本机环回吞吐，支持纯 P/Invoke ETW 实时单进程与连接级网速（含全入口实时无损提权 `handoff-<32hex>.json` / `QUIT_HANDOFF` 移交与四类场景就地权限恢复）、IPv4/IPv6 全连接表、Loopback/LAN/WAN 三域分类与 `:端口` 秒搜。
-- **固定视口、27 列引擎、管理员免确认自启与人因防误杀**：总览固定视口三态顶舱与零跳动表头，统一表格引擎覆盖全站 6+1 张表与 27 列全排序；墙钟滞回稳态器 + 悬停锁序（`HOVER_LOCKED`）、`Space` 一键冻结、60 秒四维真回放（CPU/网速/内存/磁盘 + `NET` 尖峰检测）、四主题 WCAG 高对比覆写与色觉友好形状双编码、L0–L3 风险分级、挂起持久化账本、Task Scheduler 2.0 COM 三态互斥开机自启（关闭 / 标准权限 / 管理员权限免确认）与正交手动默认提权开关，以及管理员态 `SeDebugPrivilege`、`TaskbarCreated` UIPI 放行、`explorer.exe` 先克隆再终止脱权重启等 5 项系统安全根治。
+- **固定视口、27 列 `.col-filler` 引擎、管理员免确认自启、64 位精确身份与全量工作区记忆**：总览固定视口三态顶舱与零裁切表头，全站 7+1 张表采用绝对像素列宽 + `.col-filler` 尾列布局（`TablePrefsVersion = 2` 无损升级）；`0.1s–5.0s` 三层解耦采样与恒定 1Hz 60 秒四维真回放（`telemetry.fast` 极速流 + ETW 单收割 1000ms 滑动字节窗）；`MeterCell` 同行精密刻度与 4 级墙钟滞回热力高亮；昼间铂白高光与五套主题纯 Hex 覆写、L0 五档 DPI（16/20/24/28/32px）与独立任务栏主题感知、24 项 `WorkspaceState` 原子持久化、64 位 `CreateTime` / `AffinityMask` 零容差字符串协议、挂起账本内存缓存与 Layer 2 O(K) 对账、Task Scheduler 2.0 COM 三态互斥开机自启及正交手动默认提权开关。
 
 ## 构建与交付形态
 
@@ -35,4 +35,4 @@
 
 ## 项目维护规则
 
-详见 [AGENTS.md](AGENTS.md)。公共控件消费锁定版本 `LixingComponents`（Web 工件 `0.1.6`，Git 提交 `bb8872c`），归属声明见 [ui/vendor/lixing-components/NOTICE.txt](ui/vendor/lixing-components/NOTICE.txt)。
+详见 [AGENTS.md](AGENTS.md)。公共控件消费锁定版本 `LixingComponents`（Web 工件 `0.3.1`，Git 提交 `24429b9`），归属声明见 [ui/vendor/lixing-components/NOTICE.txt](ui/vendor/lixing-components/NOTICE.txt)。

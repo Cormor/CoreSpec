@@ -145,17 +145,19 @@
 :where([data-palette="telemetry"][data-theme="light"]) {
   --canvas: #F1F7F7; --surface: #FBFFFF; --surface-raised: #E8F2F3;
   --text: #162D32; --text-muted: #3E565D; --border: #A1B8BD;
-  --border-control: #57777B; --accent: #00675F; --accent-fill: #B6E9E3;
-  --on-accent-fill: #073B36; --accent-edge: #247973; --choice-fill: #B6E9E3;
-  --on-choice-fill: #073B36; --link: #005B75; --selection: #D2F1EB;
-  --on-selection: #073B36; --focus: #156C69; --chart-category-1: #006A61;
-  --chart-category-2: #23598E; --chart-category-3: #984C13; --chart-category-4: #844487;
-  --chart-sequence-1: #D0E5E3; --chart-sequence-2: #A6CFCB; --chart-sequence-3: #6CAFA8;
-  --chart-sequence-4: #367D76; --chart-sequence-5: #06574F; --control-hover: #EDF2F3;
-  --control-pressed: #E0E6E6; --primary-hover: #AEE1DB; --primary-pressed: #A6D9D3;
-  --selection-hover: #C9E9E3; --selection-pressed: #C0E1DB; --disabled-fill: #F3F8F8;
-  --disabled-text: #7B898C; --disabled-edge: #BFC8CA; --focus-on-selection: #073B36;
-  --data-track: #E8F2F3; --progress-fill: #247973; --meter-fill: #006A61;
+  --border-control: #57777B; --accent: #00647A; --accent-fill: #00738C;
+  --on-accent-fill: #FFFFFF; --accent-edge: #00647A; --choice-fill: #00738C;
+  --on-choice-fill: #FFFFFF; --link: #005B75; --selection: #D2F1EB;
+  --on-selection: #073B36; --success: #046A46; --warning: #994800;
+  --danger: #BD1737; --info: #0E58A8; --focus: #156C69;
+  --chart-category-1: #00839E; --chart-category-2: #2563EB; --chart-category-3: #C75B00;
+  --chart-category-4: #7C3AED; --chart-sequence-1: #D0E5E3; --chart-sequence-2: #A6CFCB;
+  --chart-sequence-3: #6CAFA8; --chart-sequence-4: #367D76; --chart-sequence-5: #06574F;
+  --control-hover: #EDF2F3; --control-pressed: #E0E6E6; --primary-hover: #0B7991;
+  --primary-pressed: #178096; --selection-hover: #C9E9E3; --selection-pressed: #C0E1DB;
+  --disabled-fill: #F3F8F8; --disabled-text: #7B898C; --disabled-edge: #BFC8CA;
+  --focus-on-selection: #073B36; --data-track: #E8F2F3; --progress-fill: #00647A;
+  --meter-fill: #00839E;
 }
 :where([data-a11y="color-vision"]:not([data-palette="workbench"], [data-palette="reading"], [data-palette="telemetry"]):not([data-theme="light"])) {
   --success: #A1E6DB; --on-success: #0C1016; --warning: #E6C15C;

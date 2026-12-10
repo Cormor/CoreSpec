@@ -20,6 +20,14 @@ public readonly record struct RawProcessRecord(
     int BasePriority,
     bool IsSuspended);
 
+public readonly record struct SystemPerformanceFastSample(
+    uint AvailablePages,
+    uint CommittedPages,
+    uint CommitLimit,
+    uint PeakCommitment,
+    uint PagedPoolPages,
+    uint NonPagedPoolPages);
+
 /// <summary>
 /// Reusable unmanaged-buffer reader for NtQuerySystemInformation(SystemProcessInformation = 5)
 /// and SystemProcessorPerformanceInformation = 8.
@@ -245,6 +253,30 @@ public sealed unsafe class NtSystemSnapshotReader : IDisposable
         }
 
         return output.Count;
+    }
+
+    public bool TryReadSystemPerformance(out SystemPerformanceFastSample sample)
+    {
+        sample = default;
+        if (_disposed) return false;
+
+        byte* buf = stackalloc byte[512];
+        int status = NtApi.NtQuerySystemInformation(
+            NativeConstants.SystemPerformanceInformation,
+            (IntPtr)buf,
+            512,
+            out uint retLen);
+        if (status != NativeConstants.STATUS_SUCCESS || retLen < 0x78)
+            return false;
+
+        sample = new SystemPerformanceFastSample(
+            AvailablePages: *(uint*)(buf + 0x2C),
+            CommittedPages: *(uint*)(buf + 0x30),
+            CommitLimit: *(uint*)(buf + 0x34),
+            PeakCommitment: *(uint*)(buf + 0x38),
+            PagedPoolPages: *(uint*)(buf + 0x70),
+            NonPagedPoolPages: *(uint*)(buf + 0x74));
+        return true;
     }
 
     public void Dispose()

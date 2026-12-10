@@ -1,7 +1,10 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using CoreSpec.Control;
 using CoreSpec.Native;
+using CoreSpec.Telemetry;
 using Xunit;
 
 namespace CoreSpec.Tests;
@@ -227,11 +230,26 @@ public class ProcessControlTests
         }
     }
 
+    private sealed class NoopElevatedStoreAndRunner : IElevatedTaskStore, IElevatedTaskOpRunner
+    {
+        public ElevatedTaskInfo Query(string userSid) => new(false, false, null, null, null, 0);
+        public ControlActionResult Install(string userSid, string exePath) => ControlActionResult.Success("mock");
+        public ControlActionResult Remove(string userSid) => ControlActionResult.Success("mock");
+    }
+
     [Fact]
     public void AutoStart_StartupApproved_And_ServiceGuard_Work()
     {
-        // 1. AutoStart isolated registry test key (never touches real CoreSpec key)
-        var auto = new AutoStartManager("CoreSpec_UnitTest_Temp_Key");
+        // 1. AutoStart isolated registry test key + mock elevated task store/runner (never touches real \Lixing\CoreSpec_ElevatedAutoStart_* or triggers UAC)
+        var regStore = new RegistryStandardAutoStartStore("CoreSpec_UnitTest_Temp_Key");
+        var mockElev = new NoopElevatedStoreAndRunner();
+        var auto = new AutoStartManager(
+            regStore,
+            mockElev,
+            mockElev,
+            () => ElevationCapability.CanElevateSameUser,
+            () => "S-1-5-21-1234567890-2345678901-3456789012-1001",
+            _ => true);
         string fakeExe = @"C:\Temp\CoreSpec.exe";
         try
         {
@@ -308,6 +326,165 @@ public class ProcessControlTests
             var openEmpty = ctrl.OpenFileLocation("");
             Assert.False(openEmpty.Ok);
             AssertSanitizedMessage(openEmpty.Message);
+        }
+        finally
+        {
+            try { Directory.Delete(tmpDir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void P0_Int64StringJsonConverter_Non16Multiple_RoundTripsWithZeroLoss()
+    {
+        // Explicitly non-multiple of 16: IEEE-754 double binary64 (ULP=16 around 1.34e17) corrupts it!
+        const long non16Ct = 134468123456789013L;
+        Assert.NotEqual(non16Ct, (long)(double)non16Ct);
+
+        const ulong largeAffinity = (1UL << 63) | (1UL << 12) | 1UL;
+        var opts = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+
+        // 1. ProcessEntry, HistoryTopProcess, ProcessDetailInfo, SuspendedLedgerEntry
+        var proc = new ProcessEntry(
+            Key: $"1234:{non16Ct}", Pid: 1234, ParentPid: 4, CreateTime: non16Ct,
+            Name: "test.exe", FamilyKey: "test", Category: "app", RiskLevel: "L0",
+            IsCritical: false, IsSelfOrOwned: false, IsSuspended: false, IsEcoMode: false,
+            CpuPct: 1, CpuUtilityPct: 1, EquivCores: 0.1, PrivateWsMb: 10, WorkingSetMb: 12,
+            CommitMb: 15, CommitRatio: 1.5, IsCommitInversion: false, IoReadMbSec: 0, IoWriteMbSec: 0,
+            Threads: 2, Handles: 10, BasePriority: 8, ActiveConnections: 0, PrimaryNetDomain: "-",
+            PortsSummary: "-", Publisher: "", Description: "", ExePath: "", ServicesSummary: "",
+            CpuHist: Array.Empty<double>(), AffinityMask: largeAffinity);
+
+        string procJson = JsonSerializer.Serialize(proc, opts);
+        Assert.Contains($"\"createTime\":\"{non16Ct}\"", procJson);
+        Assert.Contains($"\"affinityMask\":\"{largeAffinity}\"", procJson);
+        var procBack = JsonSerializer.Deserialize<ProcessEntry>(procJson, opts)!;
+        Assert.Equal(non16Ct, procBack.CreateTime);
+        Assert.Equal(largeAffinity, procBack.AffinityMask);
+
+        var histTop = new HistoryTopProcess(1234, non16Ct, "test.exe", 1, 0.1, 10, 15, 0, 0, 0);
+        string histJson = JsonSerializer.Serialize(histTop, opts);
+        Assert.Contains($"\"createTime\":\"{non16Ct}\"", histJson);
+        Assert.Equal(non16Ct, JsonSerializer.Deserialize<HistoryTopProcess>(histJson, opts)!.CreateTime);
+
+        var detail = new ProcessDetailInfo(
+            1234, non16Ct, "test.exe", "", "", false, "", "",
+            largeAffinity, ulong.MaxValue, "Normal", false, false, false, "L0",
+            Array.Empty<string>(), Array.Empty<NetworkConnectionEntry>());
+        string detailJson = JsonSerializer.Serialize(detail, opts);
+        Assert.Contains($"\"createTime\":\"{non16Ct}\"", detailJson);
+        Assert.Contains($"\"affinityMask\":\"{largeAffinity}\"", detailJson);
+        Assert.Contains($"\"systemAffinityMask\":\"{ulong.MaxValue}\"", detailJson);
+        var detailBack = JsonSerializer.Deserialize<ProcessDetailInfo>(detailJson, opts)!;
+        Assert.Equal(non16Ct, detailBack.CreateTime);
+        Assert.Equal(largeAffinity, detailBack.AffinityMask);
+        Assert.Equal(ulong.MaxValue, detailBack.SystemAffinityMask);
+
+        // Legacy Number input compatibility on SuspendedLedgerEntry + String output
+        string legacyLedgerJson = $"[{{\"pid\":1234,\"createTime\":{non16Ct},\"name\":\"legacy.exe\",\"suspendedAtIso\":\"2026-01-01T00:00:00Z\"}}]";
+        var parsedLegacy = JsonSerializer.Deserialize<List<SuspendedLedgerEntry>>(legacyLedgerJson, opts)!;
+        Assert.Single(parsedLegacy);
+        Assert.Equal(non16Ct, parsedLegacy[0].CreateTime);
+        string serializedLedger = JsonSerializer.Serialize(parsedLegacy, opts);
+        Assert.Contains($"\"createTime\":\"{non16Ct}\"", serializedLedger);
+
+        // ElevatedHandoffSnapshot.ToUiHandoffContextDto(): 0 -> "", non-zero -> exact decimal string
+        var dtoZero = JsonSerializer.Serialize(new ElevatedHandoffSnapshot(SelectedCreateTime: 0).ToUiHandoffContextDto(), opts);
+        Assert.Contains("\"selectedCreateTime\":\"\"", dtoZero);
+        var dtoNon16 = JsonSerializer.Serialize(new ElevatedHandoffSnapshot(SelectedPid: 1234, SelectedCreateTime: non16Ct).ToUiHandoffContextDto(), opts);
+        Assert.Contains($"\"selectedCreateTime\":\"{non16Ct}\"", dtoNon16);
+    }
+
+    [Fact]
+    public void P0_JsonStringRoundtrip_AgainstLiveTargetProcess_ZeroPidReused()
+    {
+        using var target = new IsolatedTargetHarness(children: 0);
+        string tmpDir = Path.Combine(Path.GetTempPath(), "CoreSpecP0Roundtrip_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            var ledger = new SuspendedLedgerStore(Path.Combine(tmpDir, "ledger.json"));
+            var logger = new BoundedLogger(Path.Combine(tmpDir, "logs"));
+            var ctrl = new ProcessController(ledger, logger);
+            var opts = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+
+            // Simulate exact Host -> JS -> Host JSON string roundtrip of ProcessEntry.CreateTime
+            string procJson = JsonSerializer.Serialize(new
+            {
+                pid = target.RootPid,
+                createTime = target.RootCreateTime.ToString(CultureInfo.InvariantCulture)
+            }, opts);
+            using var doc = JsonDocument.Parse(procJson);
+            Assert.Equal(JsonValueKind.String, doc.RootElement.GetProperty("createTime").ValueKind);
+            long ctRoundtrip = long.Parse(doc.RootElement.GetProperty("createTime").GetString()!, NumberStyles.Integer, CultureInfo.InvariantCulture);
+            Assert.Equal(target.RootCreateTime, ctRoundtrip);
+
+            var pri = ctrl.SetPriority(target.RootPid, ctRoundtrip, "below_normal", "CoreSpec.TestTarget.exe");
+            Assert.True(pri.Ok, pri.Message);
+            Assert.NotEqual("PID_REUSED", pri.ErrorCode);
+
+            var aff = ctrl.SetAffinity(target.RootPid, ctRoundtrip, 1UL, "CoreSpec.TestTarget.exe");
+            Assert.True(aff.Ok, aff.Message);
+            string affJson = JsonSerializer.Serialize(aff.Data, opts);
+            using (var affDoc = JsonDocument.Parse(affJson))
+            {
+                Assert.Equal(JsonValueKind.String, affDoc.RootElement.GetProperty("affinityMask").ValueKind);
+                Assert.Equal(JsonValueKind.String, affDoc.RootElement.GetProperty("systemAffinityMask").ValueKind);
+            }
+
+            var ecoOn = ctrl.SetEcoMode(target.RootPid, ctRoundtrip, true, "CoreSpec.TestTarget.exe");
+            Assert.True(ecoOn.Ok, ecoOn.Message);
+            var ecoOff = ctrl.SetEcoMode(target.RootPid, ctRoundtrip, false, "CoreSpec.TestTarget.exe");
+            Assert.True(ecoOff.Ok, ecoOff.Message);
+
+            var susp = ctrl.SuspendProcess(target.RootPid, ctRoundtrip, "CoreSpec.TestTarget.exe");
+            Assert.True(susp.Ok, susp.Message);
+            using (var suspDoc = JsonDocument.Parse(JsonSerializer.Serialize(susp.Data, opts)))
+            {
+                Assert.Equal(JsonValueKind.String, suspDoc.RootElement.GetProperty("createTime").ValueKind);
+            }
+
+            var res = ctrl.ResumeProcess(target.RootPid, ctRoundtrip, "CoreSpec.TestTarget.exe");
+            Assert.True(res.Ok, res.Message);
+
+            var term = ctrl.TerminateProcess(target.RootPid, ctRoundtrip, "CoreSpec.TestTarget.exe");
+            Assert.True(term.Ok, term.Message);
+        }
+        finally
+        {
+            try { Directory.Delete(tmpDir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void SuspendedLedgerStore_NonEmptyLedger_EmptyProcessArray_FallsBackToNtAndPreservesSuspended()
+    {
+        using var target = new IsolatedTargetHarness(children: 0);
+        string tmpDir = Path.Combine(Path.GetTempPath(), "CoreSpecLedgerEmptyFallback_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            var ledger = new SuspendedLedgerStore(Path.Combine(tmpDir, "suspended-ledger.json"));
+            var logger = new BoundedLogger(Path.Combine(tmpDir, "logs"));
+            var ctrl = new ProcessController(ledger, logger);
+
+            var susp = ctrl.SuspendProcess(target.RootPid, target.RootCreateTime, "CoreSpec.TestTarget.exe");
+            Assert.True(susp.Ok, susp.Message);
+            Assert.Equal(1, ledger.GetCachedCount());
+
+            var afterReconcileEmpty = ledger.ReconcileAlive(Array.Empty<ProcessEntry>());
+            var preserved1 = Assert.Single(afterReconcileEmpty);
+            Assert.Equal(target.RootPid, preserved1.Pid);
+            Assert.Equal(target.RootCreateTime, preserved1.CreateTime);
+            Assert.Equal(1, ledger.GetCachedCount());
+
+            var afterGetAliveEmpty = ledger.GetAliveSuspendedEntries(Array.Empty<ProcessEntry>());
+            var preserved2 = Assert.Single(afterGetAliveEmpty);
+            Assert.Equal(target.RootPid, preserved2.Pid);
+
+            var res = ctrl.ResumeProcess(target.RootPid, target.RootCreateTime, "CoreSpec.TestTarget.exe");
+            Assert.True(res.Ok, res.Message);
+            Assert.Empty(ledger.ReconcileAlive(Array.Empty<ProcessEntry>()));
+            Assert.Equal(0, ledger.GetCachedCount());
         }
         finally
         {

@@ -193,8 +193,8 @@ public class HistoryReplayTests
         var net = new NetworkTelemetry(60.0, 15.0, 0, 0, 10, 2, 0, 2, 8, Array.Empty<NetworkAdapterTelemetry>(), Array.Empty<NetworkConnectionEntry>());
         var procs = new[]
         {
-            new ProcessEntry("1:1", 1, 0, 1, "idle.exe", "idle", "app", "L0", false, false, false, false, 1, 1, 0.1, 50, 50, 50, 1, false, 0, 0, 1, 10, 8, 1, "WAN", ":80", "", "", "", "", Array.Empty<double>(), Array.Empty<double>(), NetDownBytesSec: 100, NetUpBytesSec: 100, NetTotalBytesSec: 200),
-            new ProcessEntry("2:2", 2, 0, 2, "steam.exe", "steam", "app", "L0", false, false, false, false, 5, 5, 0.4, 200, 200, 250, 1.25, false, 0, 0, 4, 80, 8, 5, "WAN", ":443", "", "", "", "", Array.Empty<double>(), Array.Empty<double>(), NetDownBytesSec: 7_500_000, NetUpBytesSec: 500_000, NetTotalBytesSec: 8_000_000)
+            new ProcessEntry("1:1", 1, 0, 1, "idle.exe", "idle", "app", "L0", false, false, false, false, 1, 1, 0.1, 50, 50, 50, 1, false, 0, 0, 1, 10, 8, 1, "WAN", ":80", "", "", "", "", Array.Empty<double>(), NetDownBytesSec: 100, NetUpBytesSec: 100, NetTotalBytesSec: 200),
+            new ProcessEntry("2:2", 2, 0, 2, "steam.exe", "steam", "app", "L0", false, false, false, false, 5, 5, 0.4, 200, 200, 250, 1.25, false, 0, 0, 4, 80, 8, 5, "WAN", ":443", "", "", "", "", Array.Empty<double>(), NetDownBytesSec: 7_500_000, NetUpBytesSec: 500_000, NetTotalBytesSec: 8_000_000)
         };
 
         var ev = SystemTelemetryEngine.DetectSpike(123456, "12:00:00", cpu, mem, disk, net, 2.0, procs);

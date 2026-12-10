@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace CoreSpec.Telemetry;
 
 public enum CoreClusterType
@@ -142,7 +144,9 @@ public sealed record NetworkTelemetry(
     string PerProcessNetStatus = "elevation_required", // "active" | "elevation_required" | "paused_tier0" | "error"
     string PerProcessNetError = "",
     long EtwEventsLost = 0,
-    double EtwEventsPerSec = 0);
+    double EtwEventsPerSec = 0,
+    int TotalConnectionCount = 0,
+    int FilteredConnectionCount = 0);
 
 public sealed record GpuDeviceTelemetry(
     int Index,
@@ -163,7 +167,7 @@ public sealed record ProcessEntry(
     string Key,             // "{pid}:{createTime}"
     uint Pid,
     uint ParentPid,
-    long CreateTime,
+    [property: JsonConverter(typeof(Int64StringJsonConverter))] long CreateTime,
     string Name,
     string FamilyKey,
     string Category,        // "app", "browser", "dev", "system", "gpu", "service"
@@ -193,14 +197,13 @@ public sealed record ProcessEntry(
     string ExePath,
     string ServicesSummary,
     double[] CpuHist,
-    double[] MemHist,
     double NetDownBytesSec = 0,
     double NetUpBytesSec = 0,
     double NetTotalBytesSec = 0,
     double NetLoopbackBytesSec = 0,
-    double[]? NetHist = null,
     string RowState = "normal", // "normal" | "grace_leaving" | "grace_exited" | "pinned_hold"
-    ulong AffinityMask = 0);
+    [property: JsonConverter(typeof(UInt64StringJsonConverter))] ulong AffinityMask = 0,
+    double SparkPeak = 0);
 
 public sealed record TailSummary(
     int ProcessCount,
@@ -245,11 +248,12 @@ public sealed record HistoryTickSummary(
     double NetDownMbps = 0,
     double NetUpMbps = 0,
     double NetLoopbackMbps = 0,
-    bool PerProcessNetRecorded = false);
+    bool PerProcessNetRecorded = false,
+    string SpikeType = "");
 
 public sealed record HistoryTopProcess(
     uint Pid,
-    long CreateTime,
+    [property: JsonConverter(typeof(Int64StringJsonConverter))] long CreateTime,
     string Name,
     double CpuPct,
     double EquivCores,
@@ -304,19 +308,33 @@ public sealed record TelemetrySnapshot(
     TailSummary Tail,
     IReadOnlyList<HistoryTickSummary> Timeline,
     IReadOnlyList<SpikeEvent> Spikes,
-    int SuspendedLedgerCount = 0);
+    int SuspendedLedgerCount = 0,
+    long FrameSeq = 0);
+
+public sealed record FastTelemetrySnapshot(
+    long FrameSeq,
+    long TimestampMs,
+    string TimeLabel,
+    string HealthLevel,
+    string HealthReason,
+    CpuTelemetry Cpu,
+    MemoryTelemetry Memory,
+    DiskTelemetry Disk,
+    NetworkTelemetry Network,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    IReadOnlyDictionary<string, double[]>? PidNetRates = null);
 
 public sealed record ProcessDetailInfo(
     uint Pid,
-    long CreateTime,
+    [property: JsonConverter(typeof(Int64StringJsonConverter))] long CreateTime,
     string Name,
     string ExePath,
     string CommandLine,
     bool CommandLineAccessDenied,
     string Publisher,
     string Description,
-    ulong AffinityMask,
-    ulong SystemAffinityMask,
+    [property: JsonConverter(typeof(UInt64StringJsonConverter))] ulong AffinityMask,
+    [property: JsonConverter(typeof(UInt64StringJsonConverter))] ulong SystemAffinityMask,
     string PriorityName,
     bool IsCritical,
     bool IsSuspended,
@@ -337,7 +355,12 @@ public sealed record TelemetryViewFilterSnapshot(
     string ActiveView,
     IReadOnlyList<string> PinnedKeys,
     bool ResetStabilizer,
-    string? SelectedKey = null);
+    string? SelectedKey = null,
+    string NetDomain = "ALL",
+    string NetSearch = "",
+    string NetSortBy = "downBytesSec",
+    bool NetSortDesc = true,
+    bool IncludeCpuHist = false);
 
 public sealed class TelemetryViewFilter
 {
@@ -352,6 +375,11 @@ public sealed class TelemetryViewFilter
     public int MaxRows { get; set; } = 80;
     public string ActiveView { get; set; } = "overview";
     public bool ResetStabilizer { get; set; }
+    public string NetDomain { get; set; } = "ALL";
+    public string NetSearch { get; set; } = "";
+    public string NetSortBy { get; set; } = "downBytesSec";
+    public bool NetSortDesc { get; set; } = true;
+    public bool IncludeCpuHist { get; set; }
 
     public TelemetryViewFilterSnapshot ToSnapshot() => new(
         Category: Category ?? "all",
@@ -364,5 +392,10 @@ public sealed class TelemetryViewFilter
         ActiveView: ActiveView ?? "overview",
         PinnedKeys: PinnedKeys.Count == 0 ? Array.Empty<string>() : PinnedKeys.ToArray(),
         ResetStabilizer: ResetStabilizer,
-        SelectedKey: SelectedKey);
+        SelectedKey: SelectedKey,
+        NetDomain: NetDomain ?? "ALL",
+        NetSearch: NetSearch ?? "",
+        NetSortBy: NetSortBy ?? "downBytesSec",
+        NetSortDesc: NetSortDesc,
+        IncludeCpuHist: IncludeCpuHist);
 }

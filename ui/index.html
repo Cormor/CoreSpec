@@ -22,7 +22,7 @@
       </div>
 
       <div class="topbar-mid">
-        <div class="status-pill live mono" id="streamStatusPill">● 实时</div>
+        <button type="button" class="status-pill live mono" id="streamStatusPill" aria-haspopup="dialog" aria-expanded="false">● 实时 · 1s ▾</button>
         <button type="button" class="priv-pill standard" id="btnPrivilegePill" aria-haspopup="dialog" aria-expanded="false">
           <span class="priv-pill-icon" aria-hidden="true">
             <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
@@ -35,12 +35,12 @@
           自身占用 <strong id="selfCpuVal">--</strong> · <strong id="selfTotalMemVal">--</strong>
         </div>
         <button type="button" class="suspended-pill" id="btnSuspendedPill" hidden>
-          ■ 已挂起 <span class="mono" id="suspendedPillCount">0</span> 项
+          <span class="suspended-pill-prefix">■ 已挂起</span><span class="suspended-pill-compact">■ 挂起</span> <span class="mono" id="suspendedPillCount">0</span> <span class="suspended-pill-unit">项</span>
         </button>
       </div>
 
       <div class="topbar-actions">
-        <button type="button" class="tool-btn" id="btnFreeze" aria-pressed="false">暂停 Space</button>
+        <button type="button" class="tool-btn" id="btnFreeze" aria-pressed="false"><span id="btnFreezeLabel">暂停</span><span class="freeze-key-hint"> Space</span></button>
         <div class="seg-group" role="group" aria-label="配色主题">
           <button type="button" class="seg-btn" id="themeCyan" data-theme-preset="cyan" aria-pressed="true">冷青</button>
           <button type="button" class="seg-btn" id="themeGold" data-theme-preset="gold" aria-pressed="false">黑金</button>
@@ -230,20 +230,52 @@
           <div class="overview-collapsed-strip" id="overviewCollapsedStrip">
             <div class="collapsed-metrics-grid">
               <button type="button" class="collapsed-metric-btn" id="collapsedCpuBtn" data-sort-jump="cpu">
-                <span class="collapsed-metric-label">CPU</span>
-                <span class="collapsed-metric-val mono" id="collapsedCpuVal">--%</span>
+                <span class="collapsed-metric-top">
+                  <span class="collapsed-metric-label">
+                    <svg class="collapsed-metric-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+                      <rect x="4" y="4" width="8" height="8" rx="1.2"/><path d="M6 2v2M10 2v2M6 12v2M10 12v2M2 6h2M2 10h2M12 6h2M12 10h2"/>
+                    </svg>
+                    <span>CPU</span>
+                  </span>
+                  <span class="collapsed-metric-val mono" id="collapsedCpuVal">--%</span>
+                </span>
+                <span class="lx-meter-track"><span class="lx-meter-fill" id="collapsedCpuFill" style="transform:scaleX(0)"></span></span>
               </button>
               <button type="button" class="collapsed-metric-btn" id="collapsedMemBtn" data-sort-jump="mem">
-                <span class="collapsed-metric-label">内存</span>
-                <span class="collapsed-metric-val mono" id="collapsedMemVal">--%</span>
+                <span class="collapsed-metric-top">
+                  <span class="collapsed-metric-label">
+                    <svg class="collapsed-metric-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+                      <rect x="2" y="4.5" width="12" height="6" rx="1"/><path d="M5 7v1.5M8 7v1.5M11 7v1.5M4.5 10.5V12.5M8 10.5V12.5M11.5 10.5V12.5"/>
+                    </svg>
+                    <span>内存</span>
+                  </span>
+                  <span class="collapsed-metric-val mono" id="collapsedMemVal">--%</span>
+                </span>
+                <span class="lx-meter-track"><span class="lx-meter-fill" id="collapsedMemFill" style="transform:scaleX(0)"></span></span>
               </button>
               <button type="button" class="collapsed-metric-btn" id="collapsedDiskBtn" data-sort-jump="disk">
-                <span class="collapsed-metric-label">磁盘</span>
-                <span class="collapsed-metric-val mono" id="collapsedDiskVal">-- MB/s</span>
+                <span class="collapsed-metric-top">
+                  <span class="collapsed-metric-label">
+                    <svg class="collapsed-metric-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+                      <ellipse cx="8" cy="4.2" rx="5" ry="2"/><path d="M3 4.2v7.6c0 1.1 2.2 2 5 2s5-.9 5-2V4.2M3 8c0 1.1 2.2 2 5 2s5-.9 5-2"/>
+                    </svg>
+                    <span>磁盘</span>
+                  </span>
+                  <span class="collapsed-metric-val mono" id="collapsedDiskVal">-- MB/s</span>
+                </span>
+                <span class="lx-meter-track"><span class="lx-meter-fill" id="collapsedDiskFill" style="transform:scaleX(0)"></span></span>
               </button>
               <button type="button" class="collapsed-metric-btn" id="collapsedNetBtn" data-sort-jump="netTotal">
-                <span class="collapsed-metric-label">网络</span>
-                <span class="collapsed-metric-val mono" id="collapsedNetVal">-- Mbps</span>
+                <span class="collapsed-metric-top">
+                  <span class="collapsed-metric-label">
+                    <svg class="collapsed-metric-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+                      <path d="M5 12V3.5M5 3.5L2.8 5.7M5 3.5L7.2 5.7M11 4v8.5M11 12.5L8.8 10.3M11 12.5l2.2-2.2" stroke-linecap="round" stroke-linejoin="round"/>
+                    </svg>
+                    <span>网络</span>
+                  </span>
+                  <span class="collapsed-metric-val mono" id="collapsedNetVal">-- Mbps</span>
+                </span>
+                <span class="lx-meter-track"><span class="lx-meter-fill" id="collapsedNetFill" style="transform:scaleX(0)"></span></span>
               </button>
             </div>
             <div class="seg-group" id="overviewCollapsedModeSeg" role="group" aria-label="顶部仪表区密度">
@@ -279,7 +311,10 @@
         <div class="card deck-card">
           <div class="deck-toolbar">
             <div class="deck-search-wrap">
-              <input class="search-input mono" id="procSearch" type="search" placeholder="搜索进程名 / PID / 服务名 / :端口 (/)">
+              <div class="search-input-wrap" id="procSearchWrap">
+                <input class="lx-input search-input mono" id="procSearch" type="search" placeholder="搜索进程名 / PID / 服务名 / :端口 (/)">
+                <button type="button" class="search-clear-btn" id="btnClearProcSearch" aria-label="清除搜索" hidden>×</button>
+              </div>
             </div>
             <div class="filter-pills" id="categoryPills">
               <button type="button" class="pill-chip" data-cat="all" aria-pressed="true">全部</button>
@@ -302,16 +337,17 @@
 
           <div class="table-frame">
             <div class="table-scroll" id="procTableScroll">
-              <table class="proc-table" id="procTable" data-table-id="process">
+              <table class="proc-table lx-table" id="procTable" data-table-id="process">
                 <colgroup id="procColGroup">
-                  <col data-col-id="name" style="width:192px">
-                  <col data-col-id="pid" style="width:74px">
+                  <col data-col-id="name" style="width:220px">
+                  <col data-col-id="pid" style="width:68px">
                   <col data-col-id="cpu" style="width:112px">
-                  <col data-col-id="mem" style="width:84px">
-                  <col data-col-id="commit" style="width:140px">
-                  <col data-col-id="disk" style="width:88px">
-                  <col data-col-id="netTotal" style="width:114px">
-                  <col data-col-id="netConns" style="width:152px">
+                  <col data-col-id="mem" style="width:88px">
+                  <col data-col-id="commit" style="width:94px">
+                  <col data-col-id="disk" style="width:96px">
+                  <col data-col-id="netTotal" style="width:104px">
+                  <col data-col-id="netConns" style="width:148px">
+                  <col class="col-filler" style="width:0px">
                 </colgroup>
                 <thead>
                   <tr id="procHeadRow">
@@ -323,12 +359,13 @@
                     <th class="sortable num-col" data-col-id="disk" data-sort="disk">磁盘读写</th>
                     <th class="sortable num-col" data-col-id="netTotal" data-sort="netTotal">网速</th>
                     <th class="sortable num-col" data-col-id="netConns" data-sort="netConns">连接与端口</th>
+                    <th class="col-filler" aria-hidden="true"></th>
                   </tr>
                 </thead>
                 <tbody id="procTableBody"></tbody>
               </table>
               <div class="table-empty-state" id="procEmptyState" hidden>
-                <div>没有匹配的进程</div>
+                <div id="procEmptyMessage">没有匹配的进程</div>
                 <button type="button" class="tool-btn" id="btnClearProcFilters">清除筛选</button>
               </div>
             </div>
@@ -370,17 +407,18 @@
             </div>
           </div>
           <div class="table-scroll sec-table-scroll hw-cores-scroll" id="hwCoreTableScroll">
-            <table class="proc-table" id="hwCoreTable" data-table-id="hwCores">
+            <table class="proc-table lx-table" id="hwCoreTable" data-table-id="hwCores">
               <colgroup id="hwCoreColGroup">
                 <col data-col-id="label" style="width:92px">
                 <col data-col-id="cluster" style="width:78px">
-                <col data-col-id="totalPct" style="width:76px">
+                <col data-col-id="totalPct" style="width:82px">
                 <col data-col-id="userPct" style="width:68px">
                 <col data-col-id="kernelPurePct" style="width:68px">
                 <col data-col-id="dpcPct" style="width:64px">
                 <col data-col-id="isrPct" style="width:64px">
-                <col data-col-id="freqMhz" style="width:94px">
-                <col data-col-id="tempC" style="width:70px">
+                <col data-col-id="freqMhz" style="width:98px">
+                <col data-col-id="tempC" style="width:76px">
+                <col class="col-filler" style="width:0px">
               </colgroup>
               <thead>
                 <tr id="hwCoreHeadRow">
@@ -393,6 +431,7 @@
                   <th class="sortable num-col" data-col-id="isrPct" data-sort="isrPct">ISR</th>
                   <th class="sortable num-col" data-col-id="freqMhz" data-sort="freqMhz">频率</th>
                   <th class="sortable num-col" data-col-id="tempC" data-sort="tempC">温度</th>
+                  <th class="col-filler" aria-hidden="true"></th>
                 </tr>
               </thead>
               <tbody id="hwCoreTableBody"></tbody>
@@ -409,7 +448,7 @@
             </div>
           </div>
           <div class="table-scroll sec-table-scroll hw-disks-scroll" id="hwDiskTableScroll">
-            <table class="proc-table" id="hwDiskTable" data-table-id="hwDisks">
+            <table class="proc-table lx-table" id="hwDiskTable" data-table-id="hwDisks">
               <colgroup id="hwDiskColGroup">
                 <col data-col-id="drive" style="width:110px">
                 <col data-col-id="readMbSec" style="width:96px">
@@ -417,7 +456,8 @@
                 <col data-col-id="iops" style="width:72px">
                 <col data-col-id="latencyMs" style="width:84px">
                 <col data-col-id="queueDepth" style="width:68px">
-                <col data-col-id="capacity" style="width:140px">
+                <col data-col-id="capacity" style="width:146px">
+                <col class="col-filler" style="width:0px">
               </colgroup>
               <thead>
                 <tr id="hwDiskHeadRow">
@@ -428,6 +468,7 @@
                   <th class="sortable num-col" data-col-id="latencyMs" data-sort="latencyMs">延迟</th>
                   <th class="sortable num-col" data-col-id="queueDepth" data-sort="queueDepth">队列</th>
                   <th class="sortable num-col" data-col-id="capacity" data-sort="capacity">可用 / 总容量</th>
+                  <th class="col-filler" aria-hidden="true"></th>
                 </tr>
               </thead>
               <tbody id="hwDiskTableBody"></tbody>
@@ -455,7 +496,10 @@
           </div>
           <div class="deck-toolbar">
             <div class="deck-search-wrap">
-              <input class="search-input mono" id="netConnSearch" type="search" placeholder="筛选进程名 / :端口 / IP 地址...">
+              <div class="search-input-wrap" id="netSearchWrap">
+                <input class="lx-input search-input mono" id="netConnSearch" type="search" placeholder="筛选进程名 / :端口 / IP 地址...">
+                <button type="button" class="search-clear-btn" id="btnClearNetSearch" aria-label="清除搜索" hidden>×</button>
+              </div>
             </div>
             <div class="filter-pills" id="netDomainPills">
               <button type="button" class="pill-chip" data-domain="ALL" aria-pressed="true">全部</button>
@@ -468,34 +512,45 @@
               <button type="button" class="tool-btn" id="btnNetColumnConfig">列配置</button>
             </div>
           </div>
-          <div class="table-scroll sec-table-scroll-tall" id="netConnTableScroll">
-            <table class="proc-table" id="netConnTable" data-table-id="networkConn">
-              <colgroup id="netConnColGroup">
-                <col data-col-id="processName" style="width:168px">
-                <col data-col-id="pid" style="width:68px">
-                <col data-col-id="protocol" style="width:68px">
-                <col data-col-id="state" style="width:102px">
-                <col data-col-id="domain" style="width:86px">
-                <col data-col-id="downBytesSec" style="width:94px">
-                <col data-col-id="upBytesSec" style="width:94px">
-                <col data-col-id="localEndpoint" style="width:176px">
-                <col data-col-id="remoteEndpoint" style="width:186px">
-              </colgroup>
-              <thead>
-                <tr id="netConnHeadRow">
-                  <th class="sortable" data-col-id="processName" data-sort="processName">进程</th>
-                  <th class="sortable num-col" data-col-id="pid" data-sort="pid">PID</th>
-                  <th class="sortable" data-col-id="protocol" data-sort="protocol">协议</th>
-                  <th class="sortable" data-col-id="state" data-sort="state">状态</th>
-                  <th class="sortable" data-col-id="domain" data-sort="domain">网络域</th>
-                  <th class="sortable num-col" data-col-id="downBytesSec" data-sort="downBytesSec">下载速率</th>
-                  <th class="sortable num-col" data-col-id="upBytesSec" data-sort="upBytesSec">上传速率</th>
-                  <th class="sortable" data-col-id="localEndpoint" data-sort="localEndpoint">本地地址 : 端口</th>
-                  <th class="sortable" data-col-id="remoteEndpoint" data-sort="remoteEndpoint">远端地址 : 端口</th>
-                </tr>
-              </thead>
-              <tbody id="netConnTableBody"></tbody>
-            </table>
+          <div class="table-frame">
+            <div class="table-scroll sec-table-scroll-tall" id="netConnTableScroll">
+              <table class="proc-table lx-table" id="netConnTable" data-table-id="networkConn">
+                <colgroup id="netConnColGroup">
+                  <col data-col-id="processName" style="width:168px">
+                  <col data-col-id="pid" style="width:68px">
+                  <col data-col-id="protocol" style="width:68px">
+                  <col data-col-id="state" style="width:102px">
+                  <col data-col-id="domain" style="width:94px">
+                  <col data-col-id="downBytesSec" style="width:98px">
+                  <col data-col-id="upBytesSec" style="width:98px">
+                  <col data-col-id="localEndpoint" style="width:176px">
+                  <col data-col-id="remoteEndpoint" style="width:186px">
+                  <col class="col-filler" style="width:0px">
+                </colgroup>
+                <thead>
+                  <tr id="netConnHeadRow">
+                    <th class="sortable" data-col-id="processName" data-sort="processName">进程</th>
+                    <th class="sortable num-col" data-col-id="pid" data-sort="pid">PID</th>
+                    <th class="sortable" data-col-id="protocol" data-sort="protocol">协议</th>
+                    <th class="sortable" data-col-id="state" data-sort="state">状态</th>
+                    <th class="sortable" data-col-id="domain" data-sort="domain">网络域</th>
+                    <th class="sortable num-col sorted" data-col-id="downBytesSec" data-sort="downBytesSec">下载速率 ▼</th>
+                    <th class="sortable num-col" data-col-id="upBytesSec" data-sort="upBytesSec">上传速率</th>
+                    <th class="sortable" data-col-id="localEndpoint" data-sort="localEndpoint">本地地址 : 端口</th>
+                    <th class="sortable" data-col-id="remoteEndpoint" data-sort="remoteEndpoint">远端地址 : 端口</th>
+                    <th class="col-filler" aria-hidden="true"></th>
+                  </tr>
+                </thead>
+                <tbody id="netConnTableBody"></tbody>
+              </table>
+              <div class="table-empty-state" id="netEmptyState" hidden>
+                <div id="netEmptyMessage">暂无匹配连接</div>
+                <button type="button" class="tool-btn" id="btnClearNetFilters">清除筛选</button>
+              </div>
+            </div>
+            <div class="table-footer-bar" id="netFooterBar">
+              <span class="table-footer-summary mono" id="netFooterSummary">0 条连接</span>
+            </div>
           </div>
         </div>
       </section>
@@ -513,12 +568,13 @@
             </div>
             <div class="lx-status elev-recovery-bar" id="startupElevationBar" data-tone="warning" role="alert" hidden></div>
             <div class="table-scroll sec-table-scroll-tall" id="startupTableScroll">
-              <table class="proc-table" id="startupTable" data-table-id="startup">
+              <table class="proc-table lx-table" id="startupTable" data-table-id="startup">
                 <colgroup id="startupColGroup">
                   <col data-col-id="name" style="width:240px">
                   <col data-col-id="scope" style="width:96px">
                   <col data-col-id="status" style="width:76px">
                   <col data-col-id="actions" style="width:88px">
+                  <col class="col-filler" style="width:0px">
                 </colgroup>
                 <thead>
                   <tr id="startupHeadRow">
@@ -526,6 +582,7 @@
                     <th class="sortable" data-col-id="scope" data-sort="scope">作用域</th>
                     <th class="sortable" data-col-id="status" data-sort="status">状态</th>
                     <th class="num-col" data-col-id="actions">操作</th>
+                    <th class="col-filler" aria-hidden="true"></th>
                   </tr>
                 </thead>
                 <tbody id="startupTableBody"></tbody>
@@ -537,30 +594,44 @@
             <div class="card-head">
               <div class="card-title">系统服务</div>
               <div class="card-head-actions">
-                <input class="search-input mono" id="serviceSearch" style="width:156px;height:26px;" placeholder="搜索服务名...">
+                <div class="search-input-wrap search-input-wrap-sm" id="serviceSearchWrap">
+                  <input class="lx-input search-input mono" id="serviceSearch" type="search" placeholder="搜索服务名...">
+                  <button type="button" class="search-clear-btn" id="btnClearServiceSearch" aria-label="清除搜索" hidden>×</button>
+                </div>
                 <button type="button" class="tool-btn" id="btnServicesColConfig">列配置</button>
                 <button type="button" class="tool-btn" id="btnRefreshServices">刷新</button>
               </div>
             </div>
             <div class="lx-status elev-recovery-bar" id="serviceElevationBar" data-tone="info" role="alert" hidden></div>
-            <div class="table-scroll sec-table-scroll-tall" id="serviceTableScroll">
-              <table class="proc-table" id="serviceTable" data-table-id="services">
-                <colgroup id="serviceColGroup">
-                  <col data-col-id="name" style="width:240px">
-                  <col data-col-id="pid" style="width:72px">
-                  <col data-col-id="status" style="width:84px">
-                  <col data-col-id="actions" style="width:96px">
-                </colgroup>
-                <thead>
-                  <tr id="serviceHeadRow">
-                    <th class="sortable" data-col-id="name" data-sort="name">服务名称</th>
-                    <th class="sortable num-col" data-col-id="pid" data-sort="pid">PID</th>
-                    <th class="sortable" data-col-id="status" data-sort="status">状态</th>
-                    <th class="num-col" data-col-id="actions">操作</th>
-                  </tr>
-                </thead>
-                <tbody id="serviceTableBody"></tbody>
-              </table>
+            <div class="table-frame">
+              <div class="table-scroll sec-table-scroll-tall" id="serviceTableScroll">
+                <table class="proc-table lx-table" id="serviceTable" data-table-id="services">
+                  <colgroup id="serviceColGroup">
+                    <col data-col-id="name" style="width:240px">
+                    <col data-col-id="pid" style="width:72px">
+                    <col data-col-id="status" style="width:84px">
+                    <col data-col-id="actions" style="width:96px">
+                    <col class="col-filler" style="width:0px">
+                  </colgroup>
+                  <thead>
+                    <tr id="serviceHeadRow">
+                      <th class="sortable" data-col-id="name" data-sort="name">服务名称</th>
+                      <th class="sortable num-col" data-col-id="pid" data-sort="pid">PID</th>
+                      <th class="sortable" data-col-id="status" data-sort="status">状态</th>
+                      <th class="num-col" data-col-id="actions">操作</th>
+                      <th class="col-filler" aria-hidden="true"></th>
+                    </tr>
+                  </thead>
+                  <tbody id="serviceTableBody"></tbody>
+                </table>
+                <div class="table-empty-state" id="serviceEmptyState" hidden>
+                  <div id="serviceEmptyMessage">无匹配的系统服务</div>
+                  <button type="button" class="tool-btn" id="btnClearServiceFilters">清除筛选</button>
+                </div>
+              </div>
+              <div class="table-footer-bar" id="serviceFooterBar">
+                <span class="table-footer-summary mono" id="serviceFooterSummary">0 项服务</span>
+              </div>
             </div>
           </div>
         </div>
@@ -644,16 +715,27 @@
               </div>
             </div>
 
-            <!-- C20 LixingSegments: 刷新频率 -->
-            <div class="setting-row">
-              <div>
+            <!-- C07 LixingRangePreset: 刷新频率 (0.1s - 5.0s) -->
+            <div class="setting-row setting-row-block setting-range-row" id="sampleIntervalSettingRow">
+              <div class="setting-row-copy">
                 <div class="setting-title">刷新频率</div>
-                <div class="setting-desc">调整主控台采样与列表更新间隔</div>
+                <div class="setting-desc">支持 0.1s–5.0s 精细调节；&lt; 0.5s 仅高频刷新 60s 波形与速率指标</div>
               </div>
-              <div class="lx-segments setting-segments" id="segSampleInterval" role="radiogroup" aria-label="刷新频率" data-lx-component="C20">
-                <label class="lx-choice"><input type="radio" name="sampleIntervalMs" value="1000" checked><span>1 秒</span></label>
-                <label class="lx-choice"><input type="radio" name="sampleIntervalMs" value="2000"><span>2 秒</span></label>
-                <label class="lx-choice"><input type="radio" name="sampleIntervalMs" value="5000"><span>5 秒</span></label>
+              <div class="lx-range-preset" id="sampleIntervalPreset" data-lx-component="C07">
+                <div class="lx-range-preset__pills" id="sampleIntervalPills" role="group" aria-label="刷新频率预设">
+                  <button type="button" class="lx-range-preset__pill" data-interval-ms="100" aria-pressed="false">0.1s</button>
+                  <button type="button" class="lx-range-preset__pill" data-interval-ms="250" aria-pressed="false">0.25s</button>
+                  <button type="button" class="lx-range-preset__pill" data-interval-ms="500" aria-pressed="false">0.5s</button>
+                  <button type="button" class="lx-range-preset__pill" data-interval-ms="1000" aria-pressed="true">1s</button>
+                  <button type="button" class="lx-range-preset__pill" data-interval-ms="2000" aria-pressed="false">2s</button>
+                  <button type="button" class="lx-range-preset__pill" data-interval-ms="5000" aria-pressed="false">5s</button>
+                </div>
+                <div class="lx-range-preset__controls">
+                  <input class="lx-range" id="rangeSampleInterval" type="range" min="0" max="1000" step="1" value="534" aria-label="刷新频率滑块">
+                  <input class="lx-input mono" id="inputSampleIntervalSec" type="number" min="0.1" max="5.0" step="0.05" value="1.00" aria-label="刷新间隔秒数">
+                  <span class="lx-range-preset__unit">s</span>
+                </div>
+                <p class="lx-range-preset__note" id="sampleIntervalSelfNote">标准节奏：兼顾全量进程细节与极低后台占用</p>
               </div>
             </div>
 
@@ -715,12 +797,13 @@
               </div>
             </div>
             <div class="table-scroll sec-table-scroll-tall" id="spikeTableScroll">
-              <table class="proc-table" id="spikeTable" data-table-id="spikes">
+              <table class="proc-table lx-table" id="spikeTable" data-table-id="spikes">
                 <colgroup id="spikeColGroup">
                   <col data-col-id="time" style="width:92px">
                   <col data-col-id="type" style="width:74px">
                   <col data-col-id="summary" style="width:210px">
                   <col data-col-id="process" style="width:140px">
+                  <col class="col-filler" style="width:0px">
                 </colgroup>
                 <thead>
                   <tr id="spikeHeadRow">
@@ -728,6 +811,7 @@
                     <th class="sortable" data-col-id="type" data-sort="type">类型</th>
                     <th class="sortable" data-col-id="summary" data-sort="summary">触发摘要</th>
                     <th class="sortable num-col" data-col-id="process" data-sort="process">关联进程</th>
+                    <th class="col-filler" aria-hidden="true"></th>
                   </tr>
                 </thead>
                 <tbody id="spikeTableBody"></tbody>
@@ -824,7 +908,7 @@
   <div class="cmd-modal" id="cmdModal" role="dialog" aria-modal="true" aria-label="快捷命令面板">
     <div class="cmd-dialog">
       <div style="padding:10px 12px;border-bottom:1px solid var(--border);">
-        <input class="search-input" id="cmdInput" placeholder="输入命令或视图名（如：暂停、冷青、黑金、铂白、网络、启动项、高虚拟提交）...">
+        <input class="lx-input search-input" id="cmdInput" placeholder="输入命令或视图名（如：暂停、冷青、黑金、铂白、网络、启动项、高虚拟提交）...">
       </div>
       <div class="cmd-list" id="cmdList"></div>
     </div>

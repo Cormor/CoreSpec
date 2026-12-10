@@ -7,6 +7,7 @@ public static class NativeConstants
     public const int STATUS_BUFFER_OVERFLOW = unchecked((int)0x80000005);
     public const int STATUS_BUFFER_TOO_SMALL = unchecked((int)0xC0000023);
 
+    public const int SystemPerformanceInformation = 2;
     public const int SystemProcessInformation = 5;
     public const int SystemProcessorPerformanceInformation = 8;
 
@@ -85,6 +86,7 @@ public static class NativeConstants
     public const uint WINEVENT_OUTOFCONTEXT = 0x0000;
     public const uint WINEVENT_SKIPOWNPROCESS = 0x0002;
     public const uint MONITOR_DEFAULTTONEAREST = 0x00000002;
+    public const int SM_CXSMICON = 49;
     public const uint PW_RENDERFULLCONTENT = 0x00000002;
     public const uint GR_GDIOBJECTS = 0;
     public const uint GR_USEROBJECTS = 1;

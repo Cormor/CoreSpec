@@ -22,11 +22,11 @@ public sealed class HostAndDesignTests
         "#0B0C0E", "#141619", "#1E2126", "#F0CA67", "#FF808C", "#FBBF24", "#34D399",
         "#33302A", "#8F8674", "#38D4E6", "#F59E0B", "#F5D47A", "#262930")]
     [InlineData("telemetry", "light", "standard",
-        "#EEF3F7", "#FFFFFF", "#E3ECF2", "#005A6A", "#AD1832", "#824400", "#0A5F39",
-        "#C2D1DC", "#566A7E", "#005E70", "#9A4300", "#004956", "#DCE6EE")]
+        "#EEF3F7", "#FFFFFF", "#E3ECF2", "#00647A", "#BD1737", "#994800", "#046A46",
+        "#C2D1DC", "#566A7E", "#00839E", "#C75B00", "#005D73", "#DCE6EE")]
     [InlineData("gold", "light", "standard",
-        "#EEF3F7", "#FFFFFF", "#E3ECF2", "#005A6A", "#AD1832", "#824400", "#0A5F39",
-        "#C2D1DC", "#566A7E", "#005E70", "#9A4300", "#004956", "#DCE6EE")]
+        "#EEF3F7", "#FFFFFF", "#E3ECF2", "#00647A", "#BD1737", "#994800", "#046A46",
+        "#C2D1DC", "#566A7E", "#00839E", "#C75B00", "#005D73", "#DCE6EE")]
     [InlineData("telemetry", "dark", "color-vision",
         "#070B11", "#0D131D", "#151F2E", "#56B4E9", "#FF7AC2", "#F0C419", "#56B4E9",
         "#243142", "#6688AA", "#56B4E9", "#FF9A5C", "#74C5F2", "#1C293B")]
@@ -86,16 +86,40 @@ public sealed class HostAndDesignTests
         Assert.True(DesignTokenPaletteLoader.ContrastRatio(p.BorderControl, p.Canvas) >= 3.0);
         Assert.True(DesignTokenPaletteLoader.ContrastRatio(p.BorderControl, p.Surface) >= 3.0);
 
-        // Core heatmap 5 discrete tiers + PickReadableText >= 4.58:1
+        // L1 core cell label contrast >= 4.5:1 on clean SurfaceRaised + Tier 1..4 pure-color meter contrast >= 3.0:1 vs BOTH SurfaceRaised & DataTrack
+        Assert.True(DesignTokenPaletteLoader.ContrastRatio(p.Text, p.SurfaceRaised) >= 4.5);
         foreach (bool isP in new[] { true, false })
         {
-            foreach (Color cellBg in FlyoutHudForm.GetCoreHeatTierColors(p, isP))
+            var tierCols = FlyoutHudForm.GetCoreHeatTierColors(p, isP);
+            Assert.Equal(5, tierCols.Length);
+            for (int t = 1; t < tierCols.Length; t++)
             {
-                Color fg = DesignTokenPaletteLoader.PickReadableText(cellBg);
-                double cr = DesignTokenPaletteLoader.ContrastRatio(fg, cellBg);
-                Assert.True(cr >= 4.58, $"PickReadableText contrast {cr:F2} < 4.58 for bg={Hex(cellBg)}");
+                double crRaised = DesignTokenPaletteLoader.ContrastRatio(tierCols[t], p.SurfaceRaised);
+                double crTrack = DesignTokenPaletteLoader.ContrastRatio(tierCols[t], p.DataTrack);
+                Assert.True(crRaised >= 3.0, $"Tier {t} bar {Hex(tierCols[t])} vs SurfaceRaised {Hex(p.SurfaceRaised)} contrast {crRaised:F2} < 3.0");
+                Assert.True(crTrack >= 3.0, $"Tier {t} bar {Hex(tierCols[t])} vs DataTrack {Hex(p.DataTrack)} contrast {crTrack:F2} < 3.0");
             }
         }
+
+        // 4-tier wall-clock heatmap token contrast checks across all 5 themes (and verify overrides CSS uses pure Hex only)
+        Assert.True(DesignTokenPaletteLoader.ContrastRatio(p.Heat1Bar, p.DataTrack) >= 3.0);
+        Assert.True(DesignTokenPaletteLoader.ContrastRatio(p.Heat2Bar, p.DataTrack) >= 3.0);
+        Assert.True(DesignTokenPaletteLoader.ContrastRatio(p.Heat3Bar, p.DataTrack) >= 3.0);
+        Assert.True(DesignTokenPaletteLoader.ContrastRatio(p.Heat1Bar, p.Heat1Bg) >= 3.0);
+        Assert.True(DesignTokenPaletteLoader.ContrastRatio(p.Heat2Bar, p.Heat2Bg) >= 3.0);
+        Assert.True(DesignTokenPaletteLoader.ContrastRatio(p.Heat3Bar, p.Heat3Bg) >= 3.0);
+        Assert.True(DesignTokenPaletteLoader.ContrastRatio(p.Heat1Bar, p.Heat1BgSelected) >= 3.0);
+        Assert.True(DesignTokenPaletteLoader.ContrastRatio(p.Heat2Bar, p.Heat2BgSelected) >= 3.0);
+        Assert.True(DesignTokenPaletteLoader.ContrastRatio(p.Heat3Bar, p.Heat3BgSelected) >= 3.0);
+        Assert.True(DesignTokenPaletteLoader.ContrastRatio(p.Heat1Ink, p.Heat1Bg) >= 4.5);
+        Assert.True(DesignTokenPaletteLoader.ContrastRatio(p.Heat2Ink, p.Heat2Bg) >= 4.5);
+        Assert.True(DesignTokenPaletteLoader.ContrastRatio(p.Heat3Ink, p.Heat3Bg) >= 4.5);
+        Assert.True(DesignTokenPaletteLoader.ContrastRatio(p.Heat1Ink, p.Heat1BgSelected) >= 4.5);
+        Assert.True(DesignTokenPaletteLoader.ContrastRatio(p.Heat2Ink, p.Heat2BgSelected) >= 4.5);
+        Assert.True(DesignTokenPaletteLoader.ContrastRatio(p.Heat3Ink, p.Heat3BgSelected) >= 4.5);
+
+        string overridesCss = assets.ReadUtf8("corespec-theme-overrides.css") ?? "";
+        Assert.DoesNotContain("color-mix(", overridesCss, StringComparison.OrdinalIgnoreCase);
     }
 
     // ==================== 2. FlyoutLayoutSpec Multi-Monitor High-DPI & 4-Edge Taskbar ====================
@@ -193,7 +217,7 @@ public sealed class HostAndDesignTests
 
             Assert.Equal("telemetry", loaded.Palette);
             Assert.Equal("light", loaded.Theme);
-            Assert.Equal(1, loaded.TablePrefsVersion);
+            Assert.Equal(2, loaded.TablePrefsVersion);
             Assert.Equal("tier1_only", loaded.NetTraceMode);
             Assert.Equal("bytes", loaded.NetRateUnit);
             Assert.Equal(1000, loaded.SampleIntervalMs);
@@ -234,8 +258,8 @@ public sealed class HostAndDesignTests
                 SortDesc = true,
                 Columns = new List<ColumnPref>
                 {
-                    new() { Id = "name", Visible = false, WidthPx = 12, Order = 0 },   // must force Visible=true & clamp to 48
-                    new() { Id = "cpu", Visible = true, WidthPx = 9999, Order = 1 },   // must clamp to 600
+                    new() { Id = "name", Visible = false, WidthPx = 12, Order = 0 },   // must force Visible=true & clamp to 44
+                    new() { Id = "cpu", Visible = true, WidthPx = 9999, Order = 1 },   // must clamp to 800
                     new() { Id = "core", Visible = false, WidthPx = 80, Order = 2 },   // primary ID -> Visible=true
                     new() { Id = "drive", Visible = false, WidthPx = 80, Order = 3 },  // primary ID -> Visible=true
                     new() { Id = "proc", Visible = false, WidthPx = 80, Order = 4 },   // primary ID -> Visible=true
@@ -280,12 +304,12 @@ public sealed class HostAndDesignTests
         Assert.True(settings.TablePrefs.ContainsKey("startup"));
         Assert.Equal("name", settings.TablePrefs["startup"].SortBy);
 
-        // Merged table clamped & primary IDs forced visible
+        // Merged table clamped [44, 800] & primary IDs forced visible
         var procPref = settings.TablePrefs["process"];
         Assert.Equal(6, procPref.Columns.Count);
         Assert.True(procPref.Columns[0].Visible);
-        Assert.Equal(48, procPref.Columns[0].WidthPx);
-        Assert.Equal(600, procPref.Columns[1].WidthPx);
+        Assert.Equal(44, procPref.Columns[0].WidthPx);
+        Assert.Equal(800, procPref.Columns[1].WidthPx);
         Assert.All(procPref.Columns.Skip(2), c => Assert.True(c.Visible));
 
         // All 7 tables' primary ID columns ("label", "processName", "time") locked Visible = true
@@ -303,6 +327,13 @@ public sealed class HostAndDesignTests
     [Fact]
     public void SettingsStore_NormalizesRangeFieldsAndDualWebView2Dirs()
     {
+        var s100 = SettingsStore.Normalize(new AppSettings { SampleIntervalMs = 100 });
+        Assert.Equal(100, s100.SampleIntervalMs);
+        var s250 = SettingsStore.Normalize(new AppSettings { SampleIntervalMs = 250 });
+        Assert.Equal(250, s250.SampleIntervalMs);
+        var sLow = SettingsStore.Normalize(new AppSettings { SampleIntervalMs = 50 });
+        Assert.Equal(100, sLow.SampleIntervalMs);
+
         var s = SettingsStore.Normalize(new AppSettings
         {
             SampleIntervalMs = 99999,
@@ -595,5 +626,183 @@ public sealed class HostAndDesignTests
         Assert.EndsWith("MB/s", rowBytes);
         string rowBits = FlyoutHudForm.FormatNetRowRate(2_000_000, 500_000, "bits");
         Assert.EndsWith("Mbps", rowBits);
+    }
+
+    // ==================== 6. v1.2 TablePrefsV1->V2 Migration, Atomic WorkspaceState & Tray Overhaul ====================
+
+    [Fact]
+    public void SettingsStore_TablePrefsV1ToV2Migration_And_AtomicUpdate_Work()
+    {
+        string tmpDir = Path.Combine(Path.GetTempPath(), "CoreSpec_WsTest_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            // 1. Legacy v1 settings with untouched v1.1 default widths -> migrates losslessly to v1.2 widths & WidthsCustomized=false
+            string pathUntouched = Path.Combine(tmpDir, "untouched.json");
+            File.WriteAllText(pathUntouched, @"{
+              ""tablePrefsVersion"": 1,
+              ""tablePrefs"": {
+                ""process"": {
+                  ""sortBy"": ""cpu"",
+                  ""sortDesc"": true,
+                  ""columns"": [
+                    { ""id"": ""name"", ""visible"": true, ""widthPx"": 192, ""order"": 0 },
+                    { ""id"": ""pid"", ""visible"": true, ""widthPx"": 74, ""order"": 1 },
+                    { ""id"": ""cpu"", ""visible"": true, ""widthPx"": 112, ""order"": 2 },
+                    { ""id"": ""commit"", ""visible"": true, ""widthPx"": 140, ""order"": 3 }
+                  ]
+                }
+              }
+            }", Encoding.UTF8);
+
+            var store1 = new SettingsStore(pathUntouched);
+            var migrated1 = store1.Load();
+            Assert.Equal(2, migrated1.TablePrefsVersion);
+            var proc1 = migrated1.TablePrefs["process"];
+            Assert.False(proc1.WidthsCustomized);
+            Assert.Equal(220, proc1.Columns[0].WidthPx);
+            Assert.Equal(68, proc1.Columns[1].WidthPx);
+            Assert.Equal(94, proc1.Columns[3].WidthPx);
+
+            // 2. Legacy v1 settings with user-customized width (name=310) -> preserves custom width & sets WidthsCustomized=true
+            string pathCustom = Path.Combine(tmpDir, "custom.json");
+            File.WriteAllText(pathCustom, @"{
+              ""tablePrefsVersion"": 1,
+              ""tablePrefs"": {
+                ""process"": {
+                  ""sortBy"": ""mem"",
+                  ""sortDesc"": true,
+                  ""columns"": [
+                    { ""id"": ""name"", ""visible"": true, ""widthPx"": 310, ""order"": 0 },
+                    { ""id"": ""pid"", ""visible"": true, ""widthPx"": 74, ""order"": 1 }
+                  ]
+                }
+              }
+            }", Encoding.UTF8);
+
+            var store2 = new SettingsStore(pathCustom);
+            var migrated2 = store2.Load();
+            Assert.Equal(2, migrated2.TablePrefsVersion);
+            var proc2 = migrated2.TablePrefs["process"];
+            Assert.True(proc2.WidthsCustomized);
+            Assert.Equal(310, proc2.Columns[0].WidthPx);
+            Assert.Equal(74, proc2.Columns[1].WidthPx);
+
+            // 3. Atomic multi-writer updates + WorkspaceState normalization guards (rejects minimized / -32000)
+            store2.Update(s =>
+            {
+                s.TrayStyle = "digits";
+                s.Workspace.ActiveView = "network";
+                s.Workspace.NetDomain = "LAN";
+                s.Workspace.CoreFilterIndex = 3;
+            });
+            store2.Update(s =>
+            {
+                s.Workspace.FlyoutSortBy = "net";
+                s.Workspace.FlyoutPinned = true;
+                s.Workspace.WindowState = "minimized";
+                s.Workspace.WindowX = -32000;
+                s.Workspace.WindowY = -32000;
+                s.Workspace.WindowWidth = 1280;
+                s.Workspace.WindowHeight = 800;
+                s.Workspace.CoreFilterIndex = null;
+            });
+
+            var finalSettings = store2.Load();
+            Assert.Equal("digits", finalSettings.TrayStyle);
+            Assert.Equal("network", finalSettings.Workspace.ActiveView);
+            Assert.Equal("LAN", finalSettings.Workspace.NetDomain);
+            Assert.Equal("net", finalSettings.Workspace.FlyoutSortBy);
+            Assert.True(finalSettings.Workspace.FlyoutPinned);
+            Assert.Equal("normal", finalSettings.Workspace.WindowState);
+            Assert.Null(finalSettings.Workspace.WindowX);
+            Assert.Null(finalSettings.Workspace.CoreFilterIndex);
+        }
+        finally
+        {
+            try { Directory.Delete(tmpDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void TrayIconRenderer_AllStylesSizesTaskbarThemes_And_PreviewGrid_Pass()
+    {
+        var cores = Enumerable.Range(0, 16)
+            .Select(i => new CoreSample(i, $"C{i}", i < 8 ? "P" : "E", 48.0, 36.0, 12.0, 0.2, 0.1, 4.0, null))
+            .ToList();
+
+        var sampleFrame = new FullCapturedFrame(
+            TimestampMs: 1, TimeLabel: "12:00:00",
+            TotalProcessCount: 100, TotalThreadCount: 1000, TotalHandleCount: 20000,
+            HealthLevel: "crit", HealthReason: "test",
+            Cpu: new CpuTelemetry("CPU", 16, 8, true, 8, 8, 3.6, 4.2, 52.0, 52.0, 4.2, 38.0, 14.0, 0.4, 0.1, null, cores),
+            Memory: new MemoryTelemetry(32, 20, 12, 62.5, 24, 40, 25, 60.0, 8, 12, 0.5, 6, 4, 0.5, 0.5, 0.2, 2.0, true, 0, 1.0, null),
+            Disk: new DiskTelemetry(20, 10, 100, 2, 0.2, Array.Empty<DiskDriveTelemetry>()),
+            Network: new NetworkTelemetry(12, 4, 0.1, 0.1, 10, 2, 1, 2, 7, Array.Empty<NetworkAdapterTelemetry>(), Array.Empty<NetworkConnectionEntry>()),
+            Gpu: new GpuTelemetry(false, Array.Empty<GpuDeviceTelemetry>()),
+            Self: new SelfOverheadTelemetry(1, 0.02, 20, 0, 0, 0.3, 0.5, 10, 5, 200),
+            AllProcesses: Array.Empty<ProcessEntry>());
+
+        foreach (string style in new[] { "bars", "rings", "matrix", "digits" })
+        {
+            foreach (int size in new[] { 16, 20, 24, 28, 32 })
+            {
+                foreach (bool tbLight in new[] { false, true })
+                {
+                    using var bmp = TrayIconRenderer.RenderBitmapForTest(sampleFrame, style, size, tbLight, isColorVision: false);
+                    Assert.Equal(size, bmp.Width);
+                    Assert.Equal(size, bmp.Height);
+
+                    Color borderPx = bmp.GetPixel(0, 0);
+                    Color expectedCrit = tbLight ? Color.FromArgb(0xC9, 0x1A, 0x3A) : Color.FromArgb(0xFF, 0x5E, 0x73);
+                    Assert.Equal(expectedCrit.ToArgb(), borderPx.ToArgb());
+
+                    // Verify non-empty content differs from solid plate inside interior
+                    Color bgCol = tbLight ? Color.FromArgb(0xFF, 0xFF, 0xFF) : Color.FromArgb(0x0C, 0x14, 0x1C);
+                    int nonBgCount = 0;
+                    for (int y = 2; y < size - 2; y++)
+                    {
+                        for (int x = 2; x < size - 2; x++)
+                        {
+                            if (bmp.GetPixel(x, y).ToArgb() != bgCol.ToArgb()) nonBgCount++;
+                        }
+                    }
+                    Assert.True(nonBgCount > 0, $"Empty tray interior for style={style} size={size} tbLight={tbLight}");
+                }
+            }
+        }
+
+        // Verify 16px & 20px crit strip stops at y=0..1 and NEVER occludes matrix top row at y=2
+        foreach (int smallSize in new[] { 16, 20 })
+        {
+            using var matrixSmall = TrayIconRenderer.RenderBitmapForTest(sampleFrame, "matrix", smallSize, taskbarLight: false);
+            Color row2Px = matrixSmall.GetPixel(2, 2); // Core load is 48% -> Warn Amber (#FFCA28), NOT Crit (#FF5E73)
+            Assert.Equal(Color.FromArgb(0xFF, 0xCA, 0x28).ToArgb(), row2Px.ToArgb());
+        }
+
+        // Verify digits LockBits 1% bucket + matrix core migration key + preview PNG generation
+        var k50 = TrayIconRenderer.ComputeVisualKey(sampleFrame, "digits", 20, false, false);
+        var frame51 = sampleFrame with { Cpu = sampleFrame.Cpu with { TimePct = 53.0 } };
+        var k51 = TrayIconRenderer.ComputeVisualKey(frame51, "digits", 20, false, false);
+        Assert.NotEqual(k50, k51);
+
+        var coresHotSwap = cores.ToList();
+        coresHotSwap[0] = coresHotSwap[0] with { TotalPct = 95.0 };
+        var frameHot = sampleFrame with { Cpu = sampleFrame.Cpu with { Cores = coresHotSwap } };
+        Assert.NotEqual(
+            TrayIconRenderer.ComputeVisualKey(sampleFrame, "matrix", 24, false, false),
+            TrayIconRenderer.ComputeVisualKey(frameHot, "matrix", 24, false, false));
+
+        string tmpPng = Path.Combine(Path.GetTempPath(), $"corespec-tray-grid-{Guid.NewGuid():N}.png");
+        try
+        {
+            TrayIconRenderer.GenerateTrayPreviewGrid(tmpPng);
+            Assert.True(File.Exists(tmpPng));
+            Assert.True(new FileInfo(tmpPng).Length > 10_000);
+        }
+        finally
+        {
+            try { File.Delete(tmpPng); } catch { }
+        }
     }
 }

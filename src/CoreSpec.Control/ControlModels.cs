@@ -1,3 +1,6 @@
+using System.Text.Json.Serialization;
+using CoreSpec.Telemetry;
+
 namespace CoreSpec.Control;
 
 public sealed record ControlActionResult(
@@ -16,7 +19,7 @@ public sealed record ControlActionResult(
 
 public sealed record SuspendedLedgerEntry(
     uint Pid,
-    long CreateTime,
+    [property: JsonConverter(typeof(Int64StringJsonConverter))] long CreateTime,
     string Name,
     string SuspendedAtIso);
 
@@ -56,7 +59,34 @@ public sealed class TablePref
 {
     public string SortBy { get; set; } = "";
     public bool SortDesc { get; set; } = true;
+    public bool WidthsCustomized { get; set; } = false;
     public List<ColumnPref> Columns { get; set; } = new();
+}
+
+public sealed class WorkspaceState
+{
+    public int? WindowX { get; set; }
+    public int? WindowY { get; set; }
+    public int? WindowWidth { get; set; }
+    public int? WindowHeight { get; set; }
+    public string WindowState { get; set; } = "normal";          // "normal" | "maximized"
+    public string ActiveView { get; set; } = "overview";         // "overview" | "hardware" | "network" | "startup" | "settings" | "about"
+    public bool? RailCollapsed { get; set; }
+    public string ClusterFilter { get; set; } = "all";           // "all" | "P" | "E"
+    public int? CoreFilterIndex { get; set; }
+    public double? CameraYaw { get; set; }
+    public double? CameraPitch { get; set; }
+    public double? CameraZoom { get; set; }
+    public string TimelineMetric { get; set; } = "cpu";          // "cpu" | "mem" | "disk" | "net"
+    public string ProcessCategory { get; set; } = "all";
+    public string ProcessSearch { get; set; } = "";
+    public string NetDomain { get; set; } = "ALL";
+    public string NetSearch { get; set; } = "";
+    public string ServiceSearch { get; set; } = "";
+    public bool AboutTechExpanded { get; set; } = false;
+    public string DrawerTab { get; set; } = "overview";
+    public string FlyoutSortBy { get; set; } = "cpu";
+    public bool FlyoutPinned { get; set; } = false;
 }
 
 public sealed class AppSettings
@@ -70,14 +100,15 @@ public sealed class AppSettings
     public bool HardwareGpuAccel { get; set; } = false;        // Default OFF to protect background GPU workloads
     public bool MinimizeToTrayOnClose { get; set; } = true;
 
-    // v1.1 extensions (100% backward compatible with legacy settings.json)
-    public int TablePrefsVersion { get; set; } = 1;
+    // v1.1 / v1.2 extensions (100% backward compatible with legacy settings.json)
+    public int TablePrefsVersion { get; set; } = 2;
     public Dictionary<string, TablePref> TablePrefs { get; set; } = new(StringComparer.Ordinal);
     public string NetTraceMode { get; set; } = "tier1_only";   // "tier1_only" | "always_on"
     public string NetRateUnit { get; set; } = "bytes";         // "bytes" | "bits"
-    public int SampleIntervalMs { get; set; } = 1000;          // 1000 | 2000 | 5000
+    public int SampleIntervalMs { get; set; } = 1000;          // [100, 5000]
     public string OverviewHeaderMode { get; set; } = "auto";   // "auto" | "standard" | "compact" | "collapsed"
     public int OverviewHeaderHeightPx { get; set; } = 248;     // clamped [148, 360]
     public string ThemeFollowMode { get; set; } = "manual";    // "system" | "manual"
     public bool AutoElevateOnManualLaunch { get; set; } = false;
+    public WorkspaceState Workspace { get; set; } = new();
 }
