@@ -725,6 +725,21 @@ internal static class Program
                     onRequestExit: () => { });
                 consoleHost.ConfigureOffscreenVerification(offscreenOrigin);
 
+                void OnVerifyFrameCaptured(FullCapturedFrame f)
+                {
+                    syncCtx.Post(_ => consoleHost.PushLiveFrame(f), null);
+                }
+                void OnVerifyFastFrameCaptured(FastTelemetrySnapshot fast)
+                {
+                    consoleHost.PushFastFrame(fast);
+                }
+
+                engine.FrameCaptured += OnVerifyFrameCaptured;
+                engine.FastFrameCaptured += OnVerifyFastFrameCaptured;
+                try
+                {
+                engine.Start();
+
                 await consoleHost.ShowOrActivateAsync();
                 bool ready = await consoleHost.WaitUiReadyAsync(20000);
                 CheckFocus("L2_First_Open");
@@ -850,6 +865,7 @@ internal static class Program
                         headerJumpZero: {{ ok: false, error: 'missing verifyFilterHeaderStability' }},
                         tablePersistence: {{ ok: false, error: 'missing verifyTablePersistence' }},
                         netReplay60s: {{ ok: false, error: 'missing verifyNetReplay60s' }},
+                        samplingSwitch: {{ ok: false, error: 'missing verifyLiveSamplingFrequencySwitch' }},
                         topbarNoOverflow: {{ ok: false, error: 'missing verifyTopbarNoOverflow' }},
                         workspaceRoundtrip: {{ ok: false, error: 'not run' }}
                     }};
@@ -889,6 +905,7 @@ internal static class Program
                             out.headerJumpZero = await runHook(t && t.verifyFilterHeaderStability);
                             out.tablePersistence = await runHook(t && t.verifyTablePersistence);
                             out.netReplay60s = await runHook(t && t.verifyNetReplay60s);
+                            out.samplingSwitch = await runHook(t && t.verifyLiveSamplingFrequencySwitch);
                             out.topbarNoOverflow = await runHook(t && t.verifyTopbarNoOverflow);
                             out.workspaceRoundtrip = await runHook(wsVerify);
                         }} catch (e) {{
@@ -900,8 +917,8 @@ internal static class Program
                     return true;
                 }})()");
 
-                string selfChecksRaw = "{\"p0Control64Bit\":{\"ok\":false,\"error\":\"timeout\"},\"headerJumpZero\":{\"ok\":false},\"tablePersistence\":{\"ok\":false},\"netReplay60s\":{\"ok\":false},\"topbarNoOverflow\":{\"ok\":false},\"workspaceRoundtrip\":{\"ok\":false}}";
-                while (selfCheckSw.ElapsedMilliseconds < 25000)
+                string selfChecksRaw = "{\"p0Control64Bit\":{\"ok\":false,\"error\":\"timeout\"},\"headerJumpZero\":{\"ok\":false},\"tablePersistence\":{\"ok\":false},\"netReplay60s\":{\"ok\":false},\"samplingSwitch\":{\"ok\":false},\"topbarNoOverflow\":{\"ok\":false},\"workspaceRoundtrip\":{\"ok\":false}}";
+                while (selfCheckSw.ElapsedMilliseconds < 35000)
                 {
                     string pollJson = await consoleHost.EvaluateScriptAsync("window.__coreSpecSelfCheckState");
                     if (!string.IsNullOrWhiteSpace(pollJson) && pollJson != "null")
@@ -1025,6 +1042,7 @@ internal static class Program
                 bool headerStabilityOk = IsHookOk(selfChecksRaw, "headerJumpZero");
                 bool tablePersistenceOk = IsHookOk(selfChecksRaw, "tablePersistence");
                 bool netReplayOk = IsHookOk(selfChecksRaw, "netReplay60s");
+                bool samplingSwitchOk = IsHookOk(selfChecksRaw, "samplingSwitch");
                 bool topbarOverflowOk = IsHookOk(selfChecksRaw, "topbarNoOverflow") && IsHookOk(topbar960);
                 bool workspaceRoundtripOk = IsHookOk(selfChecksRaw, "workspaceRoundtrip") && diskSaveVerified && diskRestoreVerified;
 
@@ -1062,6 +1080,7 @@ internal static class Program
                     headerStabilityOk &&
                     tablePersistenceOk &&
                     netReplayOk &&
+                    samplingSwitchOk &&
                     topbarOverflowOk &&
                     workspaceRoundtripOk;
 
@@ -1086,6 +1105,7 @@ internal static class Program
                         headerStabilityOk,
                         tablePersistenceOk,
                         netReplayOk,
+                        samplingSwitchOk,
                         topbarOverflowOk,
                         workspaceRoundtripOk
                     },
@@ -1111,6 +1131,12 @@ internal static class Program
                 string reportPath = Path.Combine(outDir, "verify-report.json");
                 await File.WriteAllTextAsync(reportPath, JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }), new UTF8Encoding(false));
                 exitCode = report.ok ? 0 : 3;
+                }
+                finally
+                {
+                    engine.FrameCaptured -= OnVerifyFrameCaptured;
+                    engine.FastFrameCaptured -= OnVerifyFastFrameCaptured;
+                }
             }
             catch (Exception ex)
             {

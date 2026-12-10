@@ -798,17 +798,28 @@
     }
   }
 
+  const VISUAL_SETTING_KEYS = ['palette', 'theme', 'a11y', 'reducedMotion', 'themeFollowMode'];
+  let settingsSaveSeq = 0;
+
   function saveSettingsPatch(patch, opts = {}) {
+    const seq = ++settingsSaveSeq;
     Object.assign(state.settings, patch);
+    const hasVisualPatch = Boolean(
+      patch &&
+      typeof patch === 'object' &&
+      VISUAL_SETTING_KEYS.some(k => Object.prototype.hasOwnProperty.call(patch, k))
+    );
     if (patch.themeFollowMode === 'system') {
       state.effectiveTheme = (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) ? 'light' : 'dark';
     } else if (patch.theme) {
       state.effectiveTheme = patch.theme;
     }
-    applyTheme(state.settings.palette, state.settings.theme, state.settings.a11y, state.settings.reducedMotion);
+    if (hasVisualPatch) {
+      applyTheme(state.settings.palette, state.settings.theme, state.settings.a11y, state.settings.reducedMotion);
+    }
     syncSettingsControls();
     return Bridge.invoke('settings.save', patch).then(res => {
-      if (res.ok && res.data && !opts.skipReloadSettings) {
+      if (res.ok && res.data && !opts.skipReloadSettings && seq === settingsSaveSeq) {
         if (res.data.sampleIntervalMs) state.settings.sampleIntervalMs = res.data.sampleIntervalMs;
         if (res.data.netTraceMode) state.settings.netTraceMode = res.data.netTraceMode;
       } else if (!res.ok && !opts.silent) {
@@ -1914,19 +1925,16 @@
 
     updateAboutDiagnostics(activeSnap);
 
-    const nowMs = performance.now();
-    const allowDigitalText = Boolean(opts.forceTextUpdate) ||
-      (state.settings.sampleIntervalMs || 1000) >= 250 ||
-      (nowMs - state.lastDigitalTextMs >= 250);
-    if (allowDigitalText) state.lastDigitalTextMs = nowMs;
-
     if (state.activeView === 'overview') {
-      updateOverviewKpis(activeSnap, { updateText: allowDigitalText });
+      updateOverviewKpis(activeSnap, { updateText: true });
       if (layer1Fresh) {
         redrawEventDrivenCanvases();
         wake3D();
+      } else if (timelineViz) {
+        timelineViz.setMetric(state.timelineMetric);
+        timelineViz.render(activeSnap.timeline, state.replayOffsetSec, Viz.getPalette(), { metric: state.timelineMetric });
       }
-      patchProcessTable(snap, { updateText: allowDigitalText });
+      patchProcessTable(snap, { updateText: true });
     } else if (state.activeView === 'hardware') {
       renderHardwareView(activeSnap);
     } else if (state.activeView === 'network') {
@@ -5355,16 +5363,46 @@
       stop3DRaf();
     });
 
-    // Host push listeners
+    // Host push listeners & lightweight live frame counters
+    const liveStats = window.__coreSpecLiveStats || {
+      fullCount: 0,
+      fastCount: 0,
+      lastFullSeq: 0,
+      lastFastSeq: 0,
+      errors: 0,
+      lastError: ''
+    };
+    window.__coreSpecLiveStats = liveStats;
+
     Bridge.on('telemetry', (msg) => {
-      if (state.streamState === 'LIVE' && msg.data) {
-        onTelemetrySnapshot(msg.data, true);
+      if (msg?.data) {
+        const seq = Number(msg.data.frameSeq ?? msg.data.FrameSeq ?? 0);
+        liveStats.fullCount++;
+        if (seq > liveStats.lastFullSeq) liveStats.lastFullSeq = seq;
+        if (state.streamState === 'LIVE') {
+          try {
+            onTelemetrySnapshot(msg.data, true);
+          } catch (err) {
+            liveStats.errors = (liveStats.errors || 0) + 1;
+            liveStats.lastError = String(err && err.stack ? err.stack : err);
+            throw err;
+          }
+        }
       }
     });
 
     Bridge.on('telemetry.fast', (msg) => {
       if (msg?.data) {
-        onFastTelemetry(msg.data);
+        const seq = Number(msg.data.frameSeq ?? msg.data.FrameSeq ?? 0);
+        liveStats.fastCount++;
+        if (seq > liveStats.lastFastSeq) liveStats.lastFastSeq = seq;
+        try {
+          onFastTelemetry(msg.data);
+        } catch (err) {
+          liveStats.errors = (liveStats.errors || 0) + 1;
+          liveStats.lastError = String(err && err.stack ? err.stack : err);
+          throw err;
+        }
       }
     });
 
@@ -6028,6 +6066,117 @@
       };
     }
 
+    async function verifyLiveSamplingFrequencySwitchImpl() {
+      const stats = window.__coreSpecLiveStats || {
+        fullCount: 0,
+        fastCount: 0,
+        lastFullSeq: 0,
+        lastFastSeq: 0,
+        errors: 0,
+        lastError: ''
+      };
+      const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+      const prevView = state.activeView;
+      const results = [];
+
+      try {
+        if (state.streamState === 'REPLAY') {
+          testHookStep = 'liveSampling:exitReplay';
+          await exitReplay();
+        }
+        if (state.streamState === 'FROZEN') {
+          testHookStep = 'liveSampling:unfreeze';
+          toggleFreeze();
+          await sleep(80);
+        }
+        if (state.activeView !== 'overview') {
+          testHookStep = 'liveSampling:switchOverview';
+          switchView('overview', { skipSave: true });
+          await waitTwoFrames();
+        }
+
+        const steps = [
+          { ms: 100, waitMs: 900, minFastDelta: 3, minFullDelta: 1 },
+          { ms: 250, waitMs: 900, minFastDelta: 2, minFullDelta: 1 },
+          { ms: 500, waitMs: 1200, minFastDelta: 0, minFullDelta: 1 },
+          { ms: 1000, waitMs: 1400, minFastDelta: 0, minFullDelta: 1 }
+        ];
+
+        let allPassed = true;
+        const errorsBefore = stats.errors || 0;
+
+        for (const step of steps) {
+          testHookStep = `liveSampling:set:${step.ms}`;
+          const saveRes = await saveSettingsPatch({ sampleIntervalMs: step.ms }, { silent: true });
+          const saveOk = Boolean(!Bridge.hasHost() || (saveRes && saveRes.ok));
+
+          const startFull = stats.fullCount;
+          const startFast = stats.fastCount;
+          const startFullSeq = stats.lastFullSeq;
+          const startFastSeq = stats.lastFastSeq;
+
+          testHookStep = `liveSampling:wait:${step.ms}`;
+          await sleep(step.waitMs);
+          await waitTwoFrames();
+
+          const fullDelta = stats.fullCount - startFull;
+          const fastDelta = stats.fastCount - startFast;
+          const endFullSeq = stats.lastFullSeq;
+          const endFastSeq = stats.lastFastSeq;
+          const kpiCpuText = (document.getElementById('kpiCpuTime')?.textContent || '').trim();
+          const kpiValid = /^\d+(\.\d+)?%$/.test(kpiCpuText);
+          const pillText = (document.getElementById('streamStatusPill')?.textContent || '').trim();
+          const pillOk = pillText.includes(fmtSampleIntervalLabel(step.ms));
+          const fullSeqOk = endFullSeq > startFullSeq;
+          const fastSeqOk = step.minFastDelta > 0 ? endFastSeq > startFastSeq : true;
+
+          const stepOk =
+            saveOk &&
+            fullDelta >= step.minFullDelta &&
+            fastDelta >= step.minFastDelta &&
+            fullSeqOk &&
+            fastSeqOk &&
+            kpiValid &&
+            pillOk &&
+            (stats.errors || 0) === errorsBefore;
+
+          if (!stepOk) allPassed = false;
+          results.push({
+            ms: step.ms,
+            waitMs: step.waitMs,
+            saveOk,
+            fullDelta,
+            fastDelta,
+            startFullSeq,
+            endFullSeq,
+            startFastSeq,
+            endFastSeq,
+            kpiCpuText,
+            kpiValid,
+            pillText,
+            pillOk,
+            ok: stepOk
+          });
+        }
+
+        return {
+          ok: allPassed && (stats.errors || 0) === errorsBefore,
+          errors: (stats.errors || 0) - errorsBefore,
+          lastError: stats.lastError || '',
+          steps: results,
+          liveStats: { ...stats }
+        };
+      } finally {
+        testHookStep = 'liveSampling:restore';
+        try {
+          await saveSettingsPatch({ sampleIntervalMs: 1000 }, { silent: true });
+        } catch (_) {}
+        if (prevView && prevView !== 'overview') {
+          switchView(prevView, { skipSave: true });
+        }
+      }
+    }
+
     let testHookStep = 'init';
     let testHookChain = Promise.resolve();
     const runSerializedTest = (name, fn, timeoutMs = 3000) => {
@@ -6081,6 +6230,7 @@
       verifyTablePersistence: () => runSerializedTest('tablePersist', verifyTablePersistenceImpl),
       verifyNetReplay60s: () => runSerializedTest('netReplay', verifyNetReplayImpl),
       verifyNetReplay: () => runSerializedTest('netReplay', verifyNetReplayImpl),
+      verifyLiveSamplingFrequencySwitch: () => runSerializedTest('liveSamplingSwitch', verifyLiveSamplingFrequencySwitchImpl, 12000),
       verifyTopbarNoOverflow: () => verifyTopbarNoOverflowImpl(),
       verifyWorkspaceStateRoundtrip: () => verifyWorkspaceStateRoundtripImpl()
     };

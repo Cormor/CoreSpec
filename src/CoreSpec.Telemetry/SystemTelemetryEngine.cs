@@ -233,6 +233,8 @@ public sealed class SystemTelemetryEngine : IDisposable
     {
         int clamped = Math.Clamp(intervalMs <= 0 ? 1000 : intervalMs, 100, 5000);
         _sampleIntervalMs = clamped;
+        Volatile.Write(ref _lastUiPushTickMs, 0);
+        Volatile.Write(ref _lastProcScanTickMs, 0);
         if (_tier1Active || _flyoutVisible)
             SignalWake();
     }
@@ -327,12 +329,13 @@ public sealed class SystemTelemetryEngine : IDisposable
                     continue;
                 }
 
+                FastTelemetrySnapshot? fastOut = null;
+                bool launchLayer2 = false;
+                Layer2Inputs? layer2Inputs = null;
+                bool layer2HandedOff = false;
+
                 try
                 {
-                    FastTelemetrySnapshot? fastOut = null;
-                    bool launchLayer2 = false;
-                    Layer2Inputs? layer2Inputs = null;
-
                     lock (_sampleLock)
                     {
                         RunTier1Layer1TickLocked(out fastOut, out launchLayer2, out layer2Inputs);
@@ -340,16 +343,42 @@ public sealed class SystemTelemetryEngine : IDisposable
 
                     if (fastOut != null && !_paused && !_disposed)
                     {
-                        FastFrameCaptured?.Invoke(fastOut);
+                        try
+                        {
+                            FastFrameCaptured?.Invoke(fastOut);
+                        }
+                        catch
+                        {
+                            // Keep Layer 2 scheduling resilient even if a fast-frame subscriber throws
+                        }
                     }
 
-                    if (launchLayer2 && layer2Inputs != null && !_paused && !_disposed)
+                    if (launchLayer2)
                     {
-                        LaunchLayer2ScanAsync(layer2Inputs);
+                        if (layer2Inputs != null && !_paused && !_disposed)
+                        {
+                            try
+                            {
+                                LaunchLayer2ScanAsync(layer2Inputs);
+                                layer2HandedOff = true;
+                            }
+                            catch
+                            {
+                                Interlocked.Exchange(ref _procScanRunning, 0);
+                            }
+                        }
+                        else
+                        {
+                            Interlocked.Exchange(ref _procScanRunning, 0);
+                        }
                     }
                 }
                 catch
                 {
+                    if (launchLayer2 && !layer2HandedOff)
+                    {
+                        Interlocked.Exchange(ref _procScanRunning, 0);
+                    }
                     // Keep sampler resilient against transient OS errors
                 }
             }
@@ -607,14 +636,16 @@ public sealed class SystemTelemetryEngine : IDisposable
 
         int tUi = Math.Clamp(_sampleIntervalMs, 100, 5000);
         int uiTol = Math.Min(25, Math.Max(4, tUi / 10));
-        bool uiDue = _lastUiPushTickMs == 0 || (s.NowTickMs - _lastUiPushTickMs + uiTol >= tUi);
+        long lastUiPushTickMs = Volatile.Read(ref _lastUiPushTickMs);
+        bool uiDue = lastUiPushTickMs == 0 || (s.NowTickMs - lastUiPushTickMs + uiTol >= tUi);
         if (!uiDue) return;
 
-        _lastUiPushTickMs = s.NowTickMs;
+        Volatile.Write(ref _lastUiPushTickMs, s.NowTickMs);
 
         int tProc = Math.Clamp(Math.Max(tUi, Math.Max(200, (int)Math.Ceiling(_ewmaProcScanMs * 2.5))), 200, 5000);
         int procTol = Math.Min(25, Math.Max(8, tProc / 10));
-        bool procDue = _lastProcScanTickMs == 0 || (s.NowTickMs - _lastProcScanTickMs + procTol >= tProc);
+        long lastProcScanTickMs = Volatile.Read(ref _lastProcScanTickMs);
+        bool procDue = lastProcScanTickMs == 0 || (s.NowTickMs - lastProcScanTickMs + procTol >= tProc);
 
         if (procDue && Interlocked.CompareExchange(ref _procScanRunning, 1, 0) == 0)
         {
@@ -629,43 +660,56 @@ public sealed class SystemTelemetryEngine : IDisposable
 
         if (tUi < 500 || !launchLayer2)
         {
-            long fastSeq = Interlocked.Increment(ref _frameSeq);
-            IReadOnlyDictionary<string, double[]>? pidNetRates = null;
-            if (tUi < 250 && _etw.IsActive)
+            try
             {
-                var rates = _latestSmoothedPidRates;
-                if (rates.Count > 0)
+                long fastSeq = Interlocked.Increment(ref _frameSeq);
+                IReadOnlyDictionary<string, double[]>? pidNetRates = null;
+                if (tUi < 250 && _etw.IsActive)
                 {
-                    var dict = new Dictionary<string, double[]>();
-                    foreach (var kv in rates)
+                    var rates = _latestSmoothedPidRates;
+                    if (rates.Count > 0)
                     {
-                        if (kv.Value.PhysDownBytesSec >= 1.0 ||
-                            kv.Value.PhysUpBytesSec >= 1.0 ||
-                            kv.Value.LoopbackBytesSec >= 1.0)
+                        var dict = new Dictionary<string, double[]>();
+                        foreach (var kv in rates)
                         {
-                            dict[kv.Key.ToString(CultureInfo.InvariantCulture)] = new[]
+                            if (kv.Value.PhysDownBytesSec >= 1.0 ||
+                                kv.Value.PhysUpBytesSec >= 1.0 ||
+                                kv.Value.LoopbackBytesSec >= 1.0)
                             {
-                                Math.Round(kv.Value.PhysDownBytesSec, 1),
-                                Math.Round(kv.Value.PhysUpBytesSec, 1),
-                                Math.Round(kv.Value.LoopbackBytesSec, 1)
-                            };
+                                dict[kv.Key.ToString(CultureInfo.InvariantCulture)] = new[]
+                                {
+                                    Math.Round(kv.Value.PhysDownBytesSec, 1),
+                                    Math.Round(kv.Value.PhysUpBytesSec, 1),
+                                    Math.Round(kv.Value.LoopbackBytesSec, 1)
+                                };
+                            }
                         }
+                        if (dict.Count > 0) pidNetRates = dict;
                     }
-                    if (dict.Count > 0) pidNetRates = dict;
                 }
-            }
 
-            fastOut = new FastTelemetrySnapshot(
-                FrameSeq: fastSeq,
-                TimestampMs: s.NowUtcMs,
-                TimeLabel: s.TimeLabel,
-                HealthLevel: healthLevel,
-                HealthReason: healthReason,
-                Cpu: s.Cpu,
-                Memory: memTelemetry,
-                Disk: s.Disk,
-                Network: s.Net with { Connections = Array.Empty<NetworkConnectionEntry>() },
-                PidNetRates: pidNetRates);
+                fastOut = new FastTelemetrySnapshot(
+                    FrameSeq: fastSeq,
+                    TimestampMs: s.NowUtcMs,
+                    TimeLabel: s.TimeLabel,
+                    HealthLevel: healthLevel,
+                    HealthReason: healthReason,
+                    Cpu: s.Cpu,
+                    Memory: memTelemetry,
+                    Disk: s.Disk,
+                    Network: s.Net with { Connections = Array.Empty<NetworkConnectionEntry>() },
+                    PidNetRates: pidNetRates);
+            }
+            catch
+            {
+                if (launchLayer2)
+                {
+                    Interlocked.Exchange(ref _procScanRunning, 0);
+                    launchLayer2 = false;
+                    layer2Inputs = null;
+                }
+                throw;
+            }
         }
     }
 
@@ -696,9 +740,11 @@ public sealed class SystemTelemetryEngine : IDisposable
 
                 if (!_disposed)
                 {
-                    ProcessScanCompleted?.Invoke(frame.AllProcesses);
+                    try { ProcessScanCompleted?.Invoke(frame.AllProcesses); } catch { }
                     if (inputs.FireFrameCaptured && !_paused)
-                        FrameCaptured?.Invoke(frame);
+                    {
+                        try { FrameCaptured?.Invoke(frame); } catch { }
+                    }
                 }
             }
             catch

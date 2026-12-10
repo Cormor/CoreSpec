@@ -303,7 +303,8 @@ public sealed class MainConsoleHost
     private readonly ElevationCoordinator _elevationCoord;
 
     private readonly SemaphoreSlim _lifecycleGate = new(1, 1);
-    private L2LifecycleState _state = L2LifecycleState.Unloaded;
+    private volatile L2LifecycleState _state = L2LifecycleState.Unloaded;
+    private volatile bool _webViewReady;
 
     private ConsoleWindowForm? _form;
     private WebView2? _webView;
@@ -316,7 +317,7 @@ public sealed class MainConsoleHost
     private readonly object _filterLock = new();
     private readonly TelemetryViewFilter _viewFilter = new();
     private string _activeView = "overview";
-    private int _replayOffsetSec;
+    private volatile int _replayOffsetSec;
     private int _pushInFlightFlag;
     private int _fastPushInFlightFlag;
     private bool _forceClosing;
@@ -562,6 +563,7 @@ public sealed class MainConsoleHost
                 ShowFormRespectingMode();
                 _webView.Visible = true;
                 _state = L2LifecycleState.Active;
+                if (_webView != null) _webViewReady = true;
                 string activeViewSnap;
                 lock (_filterLock) activeViewSnap = _activeView;
                 _engine.SetTier1Active(true);
@@ -614,7 +616,7 @@ public sealed class MainConsoleHost
 
     public void PushFastFrame(FastTelemetrySnapshot fast)
     {
-        if (_state != L2LifecycleState.Active || _webView?.CoreWebView2 == null || _replayOffsetSec > 0 || _engine.IsPaused)
+        if (_state != L2LifecycleState.Active || !_webViewReady || _replayOffsetSec > 0 || _engine.IsPaused)
             return;
         if (Interlocked.CompareExchange(ref _fastPushInFlightFlag, 1, 0) != 0)
             return;
@@ -635,7 +637,7 @@ public sealed class MainConsoleHost
 
     public void PushPauseState(bool isPaused)
     {
-        if (_state == L2LifecycleState.Active && _webView?.CoreWebView2 != null)
+        if (_state == L2LifecycleState.Active && _webViewReady)
         {
             PostJsonToUi(new { type = "telemetry.paused", isPaused });
         }
@@ -643,7 +645,7 @@ public sealed class MainConsoleHost
 
     public void PushLiveFrame(FullCapturedFrame frame)
     {
-        if (_state != L2LifecycleState.Active || _webView?.CoreWebView2 == null || _replayOffsetSec > 0 || _engine.IsPaused)
+        if (_state != L2LifecycleState.Active || !_webViewReady || _replayOffsetSec > 0 || _engine.IsPaused)
             return;
         if (Interlocked.CompareExchange(ref _pushInFlightFlag, 1, 0) != 0)
             return;
@@ -654,6 +656,8 @@ public sealed class MainConsoleHost
         {
             try
             {
+                if (_state != L2LifecycleState.Active || !_webViewReady || _replayOffsetSec > 0 || _engine.IsPaused)
+                    return;
                 int suspendedCount = _processCtrl.GetAliveSuspendedLedger(frame.AllProcesses).Count;
                 var snap = _engine.BuildSnapshot(filterSnap, 0, suspendedCount);
                 string json = JsonSerializer.Serialize(new { type = "telemetry", data = snap }, JsonOpts);
@@ -705,6 +709,7 @@ public sealed class MainConsoleHost
         {
             if (_state != L2LifecycleState.Active) return;
 
+            _webViewReady = false;
             CaptureFormGeometry(debouncePersist: false);
             PostJsonToUi(new { type = "lifecycle", state = "paused" });
             _engine.SetTier1Active(false);
@@ -765,6 +770,7 @@ public sealed class MainConsoleHost
         // Executed on WinForms STA UI thread during app exit.
         // Never call Task.GetAwaiter().GetResult() on a captured UI SynchronizationContext (causes STA deadlock).
         _forceClosing = true;
+        _webViewReady = false;
         CancelIdleTimer();
         CaptureFormGeometry(debouncePersist: false);
         FlushPendingWorkspaceState();
@@ -841,6 +847,7 @@ public sealed class MainConsoleHost
 
     private async Task InitializeFreshWebViewLockedAsync()
     {
+        _webViewReady = false;
         _state = L2LifecycleState.Initializing;
         _uiReadyTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -963,10 +970,13 @@ public sealed class MainConsoleHost
             core.WebMessageReceived += OnWebMessageReceived;
             core.ProcessFailed += (_, e) =>
             {
+                if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited)
+                    _webViewReady = false;
                 _logger.Error("WebView2", $"ProcessFailed kind={e.ProcessFailedKind}");
             };
 
             _state = L2LifecycleState.Active;
+            _webViewReady = _webView != null && !_webView.IsDisposed && _webView.CoreWebView2 != null;
             string activeViewSnap;
             lock (_filterLock) activeViewSnap = _activeView;
             _engine.SetTier1Active(true);
@@ -978,6 +988,7 @@ public sealed class MainConsoleHost
         }
         catch (Exception ex)
         {
+            _webViewReady = false;
             _logger.Error("WebView2", $"Initialization failed, rolling back to Unloaded: {ex.Message}");
             _uiReadyTcs?.TrySetResult(false);
             if (_webView != null)
@@ -2248,11 +2259,14 @@ public sealed class MainConsoleHost
 
     private void OnBrowserProcessExited(object? sender, CoreWebView2BrowserProcessExitedEventArgs e)
     {
+        if (ReferenceEquals(sender, _env))
+            _webViewReady = false;
         _browserExitTcs?.TrySetResult(true);
     }
 
     private async Task DisposeWebViewLockedAsync()
     {
+        _webViewReady = false;
         CancelIdleTimer();
         CaptureFormGeometry(debouncePersist: false);
         FlushPendingWorkspaceState();

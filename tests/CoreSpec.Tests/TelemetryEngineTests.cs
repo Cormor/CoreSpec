@@ -228,4 +228,62 @@ public class TelemetryEngineTests
         Assert.True(finalFull.FrameSeq > fastArr[^1] && finalFull.FrameSeq > fullArr[^1]);
         Assert.All(finalFull.AllProcesses, p => Assert.InRange(p.CpuPct, 0.0, 100.0));
     }
+
+    [Fact]
+    public async Task FastFrameSubscriberThrows_DoesNotDeadlockLayer2OrStopRefresh()
+    {
+        using var engine = new SystemTelemetryEngine();
+        int fastThrows = 0;
+        var fullSeqs = new List<long>();
+        var sync = new object();
+
+        engine.FastFrameCaptured += _ =>
+        {
+            Interlocked.Increment(ref fastThrows);
+            throw new InvalidOperationException("Simulated cross-thread WebView2 COM exception");
+        };
+        engine.FrameCaptured += frame =>
+        {
+            lock (sync) fullSeqs.Add(frame.FrameSeq);
+        };
+
+        engine.SetSampleIntervalMs(100);
+        engine.SetTier1Active(true);
+        engine.Start();
+
+        await Task.Delay(1200);
+
+        int countAfter100ms;
+        long lastSeqAfter100ms;
+        lock (sync)
+        {
+            countAfter100ms = fullSeqs.Count;
+            lastSeqAfter100ms = fullSeqs.Count > 0 ? fullSeqs[^1] : 0;
+        }
+
+        Assert.True(Volatile.Read(ref fastThrows) >= 2,
+            $"Expected throwing FastFrameCaptured subscriber >=2 times at 100ms, got {Volatile.Read(ref fastThrows)}");
+        Assert.True(countAfter100ms >= 2,
+            $"Expected >=2 full Layer 2 FrameCaptured frames despite FastFrameCaptured throwing, got {countAfter100ms}");
+
+        engine.SetSampleIntervalMs(500);
+        await Task.Delay(1300);
+
+        int countAfter500ms;
+        long[] allSeqs;
+        lock (sync)
+        {
+            allSeqs = fullSeqs.ToArray();
+            countAfter500ms = allSeqs.Length - countAfter100ms;
+        }
+
+        Assert.True(countAfter500ms >= 1,
+            $"Expected >=1 additional FrameCaptured frame after switching to 500ms, got {countAfter500ms}");
+        Assert.True(allSeqs[^1] > lastSeqAfter100ms);
+        for (int i = 1; i < allSeqs.Length; i++)
+        {
+            Assert.True(allSeqs[i] > allSeqs[i - 1],
+                $"FrameSeq not monotonic at {i}: {allSeqs[i - 1]} -> {allSeqs[i]}");
+        }
+    }
 }
