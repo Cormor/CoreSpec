@@ -31,6 +31,8 @@ public static class CoreSpecPaths
 
 public static class AppPaths
 {
+    public static string LogDirectory => CoreSpecPaths.LogsDir;
+
     public static string GetWebView2UserDataDir(bool isElevated) =>
         CoreSpecPaths.GetWebView2UserDataDir(isElevated);
 

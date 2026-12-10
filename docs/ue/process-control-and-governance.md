@@ -14,7 +14,7 @@
 - **L1 可重启壳层（管理员下「先克隆再终止」脱权防泄漏）**：仅 `explorer.exe` 列为 L1。终止 `explorer.exe` 前，若当前为管理员权限，先复用已核验旧 `explorer.exe` 句柄调用 `OpenProcessToken` + `DuplicateTokenEx` 克隆其真实标准权限主令牌；终止后等待系统自动拉起窗口延长至 **`1500ms`**；若需手动补拉起且当前为管理员权限，按需启用 `SeImpersonatePrivilege` 后通过 `CreateProcessWithTokenW` 以克隆的标准令牌脱权启动 `%SystemRoot%\explorer.exe` 并核实新 PID；**严禁以管理员身份启动 `explorer.exe`**，脱权失败时诚实提示用户按 `Ctrl+Shift+Esc` 启动。
 
 ## 2. 进程控制动作、命令行受限原因与自然中文文案
-- **挂起 / 恢复与内存缓存对账**：调用 `ntdll.dll!NtSuspendProcess` / `NtResumeProcess`（原子挂起整进程）；每次成功挂起原子写入 `%USERPROFILE%\.lixing\corespec\suspended-ledger.json`（先写 `.tmp` 再 `File.Move(..., overwrite: true)`），恢复后移除该项；`SuspendedLedgerStore` 维护内存缓存 + `LastWriteTimeUtc`（空账本 O(1) 零扫描，Layer 2 全量批采顺带调用 `ReconcileAlive(IReadOnlyList<ProcessEntry>)` 完成 O(K) 存活对账，杜绝重复 2MB 进程快照分配与外部退出残留幽灵徽章）。正常退出时若账本仍有存活挂起项，自动按 `(pid, createTime)` 恢复并记录日志；崩溃或提权移交（`QUIT_HANDOFF` / `QUIT_HANDOFF_AUTOSTART`）保留存活挂起项由新实例无缝接管。
+- **挂起 / 恢复、账本拉齐与控制后即时内核态刷新**：调用 `ntdll.dll!NtSuspendProcess` / `NtResumeProcess`（原子挂起整进程）；每次成功挂起原子写入 `%USERPROFILE%\.lixing\corespec\suspended-ledger.json`（先写 `.tmp` 再 `File.Move(..., overwrite: true)`），恢复后移除该项；`SuspendedLedgerStore` 维护内存缓存 + `LastWriteTimeUtc`（空账本 O(1) 零扫描，Layer 2 全量批采顺带调用 `ReconcileAlive(IReadOnlyList<ProcessEntry>)` 完成 O(K) 存活对账，杜绝重复 2MB 进程快照分配与外部退出残留幽灵徽章）；L2 新增 `process.suspendedLedger` IPC 按需返回全量存活挂起账本（`SuspendedLedgerEntry[]`）。正常退出时若账本仍有存活挂起项，自动按 `(pid, createTime)` 恢复并记录日志；崩溃或提权移交（`QUIT_HANDOFF` / `QUIT_HANDOFF_AUTOSTART`）保留存活挂起项由新实例无缝接管。进程控制动作（挂起/恢复/效率模式/优先级/亲和性）完成后立即调用 `SystemTelemetryEngine.RefreshProcessControlState(pid, createTime)` 实测刷新快照态，同时 `ProcessMetadataCache.InspectProcessDetail` 优先实测内核线程 `WaitReason == Suspended` 与 `GetProcessInformation(ProcessPowerThrottling)` 判定真实挂起与效率模式（解决暂停采样态抽屉状态僵死问题）。
 - **结束进程 / 结束进程树**：单进程调用 `TerminateProcess`；进程树先按 `child.CreateTime >= parent.CreateTime` 递归过滤（彻底杜绝因父 PID 复用误杀孤儿无辜进程！），按叶→根顺序逐个校验 L3 与 `(pid, createTime)`，返回逐节点成败明细。
 - **CPU 亲和性**：`SetProcessAffinityMask`（拒绝 0 掩码，与系统可用掩码取交集），执行后回读 `GetProcessAffinityMask` 返回真实生效掩码。
 - **效率模式**：与 Win11 任务管理器对齐，联合设置 `SetProcessInformation(ProcessPowerThrottling = 4, ControlMask=1, StateMask=1/0)` 与 `SetPriorityClass(IDLE / NORMAL)`；回读 `GetProcessInformation` 遇已知平台 `ERROR_INVALID_PARAMETER (0x57)` 时按已受理并结合优先级回读汇报，不误报失败。
@@ -23,8 +23,8 @@
 - **结构化命令行受限原因与去黑话**：`ProcessDetailInfo` 提供 `CommandLineDenyReason`（`"none" | "kernel_pseudo" | "exited" | "access_denied"`）；全部面向用户的操作结果与失败提示使用自然中文（保留错误码于 `ErrorCode`/`Win32Error` 及日志，不向界面暴露底层内部术语）。
 
 ## 3. 全景启动项、Windows 服务与三态互斥开机自启
-- **启动项**：读取 `当前用户` / `所有用户` 注册表 `Run`（含 32 位兼容分支）与用户/公共 `Startup` 文件夹；启停状态严格读写 Windows 原生 `Explorer\StartupApproved\Run` / `StartupFolder` 的 **12 字节二进制标志**（启用 = `02 00 00 00` + 8×`00`；禁用 = `03 00 00 00` + 8 字节当前 UTC `FILETIME`），100% 可逆不删原键；非管理员修改系统级启动项返回 `ELEVATION_REQUIRED`。
-- **服务治理**：通过 SCM 枚举服务并按 `EnumServicesStatusEx`（x64 步长 56 字节）关联宿主 `svchost.exe` PID；内置关键服务防误停名单（`RpcSs`、`DcomLaunch`、`LSM`、`BFE`、`WinDefend`、`EventLog` 等）；启动/停止无权时返回 `ELEVATION_REQUIRED`。
+- **启动项**：读取 `当前用户` / `所有用户` 注册表 `Run`（含 32 位兼容分支）与用户/公共 `Startup` 文件夹；启停状态严格读写 Windows 原生 `Explorer\StartupApproved\Run` / `StartupFolder` 的 **12 字节二进制标志**（启用 = `02 00 00 00` + 8×`00`；禁用 = `03 00 00 00` + 8 字节当前 UTC `FILETIME`），100% 可逆不删原键；非管理员修改系统级启动项返回 `ELEVATION_REQUIRED`。支持 `startup.openLocation` 仅安全解析命令行首段可执行路径（引号优先 + `.exe`/`.bat`/`.cmd`/`.lnk` 截取 + `File.Exists` 校验）后调用 `explorer.exe /select,"..."`，严禁向 `Process.Start` 透传原始命令行。
+- **服务治理**：通过 SCM 枚举服务并按 `EnumServicesStatusEx`（x64 步长 56 字节）关联宿主 `svchost.exe` PID；内置关键服务防误停名单（`RpcSs`、`DcomLaunch`、`LSM`、`BFE`、`WinDefend`、`EventLog` 等）；支持 `service.restart` 经 `ServiceManager.RestartService(name)` 先停后启带 8s 有界等待并严守关键服务护栏；启动/停止/重启无权时返回 `ELEVATION_REQUIRED`。
 - **自身三态互斥开机自启（遵循 `delivery.md:141`，初始默认 `off`）**：
   - 唯一三态：`AutoStartMode ∈ { "off", "standard", "elevated" }`，任何时刻最多存在一条有效通道：
     - `standard`：写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 值 `CoreSpec = "\"<Environment.ProcessPath>\" --minimized"`；

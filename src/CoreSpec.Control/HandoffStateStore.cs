@@ -32,7 +32,8 @@ public sealed record ElevatedHandoffSnapshot(
     string DrawerTab = "actions",
     bool WasReplayReset = false,
     HandoffHighlightTarget? HighlightTarget = null,
-    long CreatedUtcMs = 0)
+    long CreatedUtcMs = 0,
+    bool WasPaused = false)
 {
     public object ToUiHandoffContextDto() => new
     {
@@ -53,6 +54,7 @@ public sealed record ElevatedHandoffSnapshot(
             : "",
         drawerTab = DrawerTab,
         wasReplayReset = WasReplayReset,
+        wasPaused = WasPaused,
         highlightTarget = HighlightTarget == null
             ? null
             : new

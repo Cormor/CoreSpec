@@ -64,6 +64,9 @@ public readonly record struct FlyoutLayoutSpec(
     public RectangleF HeaderElevationPillRect(bool isElevated) =>
         new(170f, HeaderY + 2f, isElevated ? 66f : 56f, 22f);
 
+    public RectangleF HeaderPausedBadgeRect() =>
+        new(242f, HeaderY + 2f, 76f, 22f);
+
     public RectangleF HeaderPinButtonRect() =>
         new(LogicalWidth - 12f - 24f - 6f - 56f, HeaderY + 1f, 56f, 24f);
 
@@ -255,6 +258,7 @@ public readonly record struct FlyoutLayoutSpec(
 public sealed class FlyoutHudForm : Form
 {
     private const int WM_APP_DISMISS = NativeConstants.WM_APP + 0x41;
+    private const long RepaintThrottleMs = 250;
 
     private NativeThemePalette _palette;
     private readonly bool _isElevated;
@@ -263,7 +267,11 @@ public sealed class FlyoutHudForm : Form
     private string _sortBy = "cpu";
     private string _netRateUnit = "bytes";
     private bool _pinned;
+    private bool _isPaused;
     private long _lastHiddenTick;
+    private long _lastPaintTickMs;
+    private System.Windows.Forms.Timer? _trailingRepaintTimer;
+    internal int RepaintRequestCountForTest { get; private set; }
 
     // Single source of truth for per-monitor DPI & layout
     private int _effectiveDpi = 96;
@@ -297,6 +305,7 @@ public sealed class FlyoutHudForm : Form
     public event Action<Point, bool, string>? ElevateFromFlyoutRequested;
 
     public bool IsPinned => _pinned;
+    public bool IsPaused => _isPaused;
     public string ActiveSort => _sortBy;
     public long LastHiddenTick => _lastHiddenTick;
     public Point LastAnchorPoint => _lastAnchorPt;
@@ -323,7 +332,7 @@ public sealed class FlyoutHudForm : Form
         Size = _layout.Bounds.Size;
 
         MouseMove += OnHudMouseMove;
-        MouseLeave += (_, _) => { _hoverKey = null; Invalidate(); };
+        MouseLeave += (_, _) => { _hoverKey = null; RequestImmediateRepaint(); };
         MouseDown += OnHudMouseDown;
     }
 
@@ -372,7 +381,7 @@ public sealed class FlyoutHudForm : Form
                         Bounds = _layout.Bounds;
                     }
                     UpdateCachedBounds();
-                    Invalidate();
+                    RequestImmediateRepaint();
                 }
             }
             m.Result = IntPtr.Zero;
@@ -392,13 +401,20 @@ public sealed class FlyoutHudForm : Form
     public void UpdateTheme(NativeThemePalette palette)
     {
         _palette = palette;
-        if (Visible) Invalidate();
+        if (Visible) RequestImmediateRepaint();
     }
 
     public void SetNetRateUnit(string unit)
     {
         _netRateUnit = string.Equals(unit, "bits", StringComparison.OrdinalIgnoreCase) ? "bits" : "bytes";
-        if (Visible) Invalidate();
+        if (Visible) RequestImmediateRepaint();
+    }
+
+    public void SetPaused(bool paused)
+    {
+        if (_isPaused == paused) return;
+        _isPaused = paused;
+        if (Visible) RequestImmediateRepaint();
     }
 
     public void SetPinned(bool pinned)
@@ -407,7 +423,7 @@ public sealed class FlyoutHudForm : Form
         _pinned = pinned;
         if (_pinned) UninstallDismissHooks();
         else if (Visible && !_offscreenVerifyMode) InstallDismissHooks();
-        if (Visible) Invalidate();
+        if (Visible) RequestImmediateRepaint();
     }
 
     public void SetSortBy(string? sortBy)
@@ -415,14 +431,63 @@ public sealed class FlyoutHudForm : Form
         string norm = (sortBy ?? "cpu").Trim().ToLowerInvariant();
         if (norm is not ("cpu" or "mem" or "commit" or "disk" or "net")) norm = "cpu";
         _sortBy = norm;
-        if (Visible) Invalidate();
+        if (Visible) RequestImmediateRepaint();
     }
 
     public void UpdateTelemetry(FullCapturedFrame frame, IReadOnlyList<ProcessEntry> top5)
     {
         _frame = frame;
         _top5 = top5;
-        if (Visible) Invalidate();
+        if (!Visible) return;
+
+        long now = Environment.TickCount64;
+        long elapsed = now - _lastPaintTickMs;
+        if (_lastPaintTickMs == 0 || elapsed >= RepaintThrottleMs)
+        {
+            RequestImmediateRepaint();
+        }
+        else
+        {
+            int delayMs = (int)Math.Clamp(RepaintThrottleMs - elapsed, 16, RepaintThrottleMs);
+            ScheduleTrailingRepaint(delayMs);
+        }
+    }
+
+    private void RequestImmediateRepaint()
+    {
+        if (IsDisposed) return;
+        StopTrailingRepaintTimer();
+        _lastPaintTickMs = Environment.TickCount64;
+        if (Visible)
+        {
+            RepaintRequestCountForTest++;
+            Invalidate();
+        }
+    }
+
+    private void ScheduleTrailingRepaint(int delayMs)
+    {
+        if (IsDisposed || !Visible || InvokeRequired) return;
+        if (_trailingRepaintTimer == null)
+        {
+            _trailingRepaintTimer = new System.Windows.Forms.Timer();
+            _trailingRepaintTimer.Tick += (_, _) =>
+            {
+                _trailingRepaintTimer?.Stop();
+                if (!IsDisposed && Visible)
+                {
+                    RequestImmediateRepaint();
+                }
+            };
+        }
+        _trailingRepaintTimer.Stop();
+        _trailingRepaintTimer.Interval = Math.Max(16, delayMs);
+        _trailingRepaintTimer.Start();
+    }
+
+    private void StopTrailingRepaintTimer()
+    {
+        _trailingRepaintTimer?.Stop();
     }
 
     public void ShowNearTray(Point? anchor = null)
@@ -448,7 +513,7 @@ public sealed class FlyoutHudForm : Form
         UpdateCachedBounds();
         if (!_pinned) InstallDismissHooks();
         VisibilityStateChanged?.Invoke(true);
-        Invalidate();
+        RequestImmediateRepaint();
     }
 
     public void ShowAtOffscreenForVerification(Point offscreenOrigin)
@@ -473,7 +538,7 @@ public sealed class FlyoutHudForm : Form
             _layout.Bounds.Height,
             NativeConstants.SWP_NOACTIVATE | NativeConstants.SWP_NOZORDER);
         User32Api.ShowWindow(Handle, NativeConstants.SW_SHOWNOACTIVATE);
-        Invalidate();
+        RequestImmediateRepaint();
         Update();
     }
 
@@ -491,6 +556,7 @@ public sealed class FlyoutHudForm : Form
 
     public void HideHud()
     {
+        StopTrailingRepaintTimer();
         UninstallDismissHooks();
         _lastHiddenTick = Environment.TickCount64;
         if (Visible)
@@ -522,7 +588,7 @@ public sealed class FlyoutHudForm : Form
             Bounds = _layout.Bounds;
         }
         UpdateCachedBounds();
-        Invalidate();
+        RequestImmediateRepaint();
     }
 
     private (Rectangle WorkArea, Rectangle MonitorBounds, int Dpi) QueryMonitorGeometry(Point pt)
@@ -651,7 +717,7 @@ public sealed class FlyoutHudForm : Form
         {
             _hoverKey = hit;
             Cursor = hit != null ? Cursors.Hand : Cursors.Default;
-            Invalidate();
+            RequestImmediateRepaint();
         }
     }
 
@@ -696,7 +762,7 @@ public sealed class FlyoutHudForm : Form
             {
                 _sortBy = kv.Key;
                 SortChanged?.Invoke(_sortBy);
-                Invalidate();
+                RequestImmediateRepaint();
                 return;
             }
         }
@@ -819,6 +885,14 @@ public sealed class FlyoutHudForm : Form
             _headerElevateRect = elevRect;
             FillRoundRect(g, elevRect, S(11f), _hoverKey == "elevate_header" ? pal.ControlHover : pal.Surface, pal.Accent, S(1f));
             DrawCenteredText(g, "提权", fSmall, pal.Accent, elevRect);
+        }
+
+        if (_isPaused)
+        {
+            var pauseLog = lay.HeaderPausedBadgeRect();
+            var pauseRect = new RectangleF(S(pauseLog.X), S(pauseLog.Y), S(pauseLog.Width), S(pauseLog.Height));
+            FillRoundRect(g, pauseRect, S(11f), pillFill, pal.Warning, S(1f));
+            DrawCenteredText(g, "❚❚ 已暂停", fSmall, pal.Warning, pauseRect);
         }
 
         // Pin & Close buttons
@@ -1399,6 +1473,12 @@ public sealed class FlyoutHudForm : Form
 
     protected override void Dispose(bool disposing)
     {
+        if (disposing)
+        {
+            StopTrailingRepaintTimer();
+            _trailingRepaintTimer?.Dispose();
+            _trailingRepaintTimer = null;
+        }
         UninstallDismissHooks();
         base.Dispose(disposing);
     }

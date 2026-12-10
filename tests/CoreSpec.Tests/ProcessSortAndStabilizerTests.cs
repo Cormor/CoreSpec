@@ -293,4 +293,40 @@ public class ProcessSortAndStabilizerTests
             Assert.Equal(1u, selected[0].Pid);
         }
     }
+
+    [Fact]
+    public void ExactPortSearch_Port80DoesNotMatchPort8080_InProcessesAndConnections()
+    {
+        var stabilizer = new ProcessProjectionStabilizer(() => 1000);
+        var p80 = MakeProc(10, "nginx.exe", conns: 1) with { PortsSummary = ":80, :443" };
+        var p8080 = MakeProc(20, "tomcat.exe", conns: 1) with { PortsSummary = ":8080, :8443" };
+        var pMixed = MakeProc(30, "proxy.exe", conns: 1) with { PortsSummary = ":8080, :80 +2" };
+
+        var filter80 = new TelemetryViewFilterSnapshot("all", ":80", "cpu", true, "", -1, 40, "overview", Array.Empty<string>(), false);
+        var (res80, _) = stabilizer.Project(new[] { p80, p8080, pMixed }, filter80);
+        Assert.Equal(new uint[] { 10, 30 }, res80.Select(x => x.Pid).OrderBy(x => x).ToArray());
+
+        var filter8080 = new TelemetryViewFilterSnapshot("all", ":8080", "cpu", true, "", -1, 40, "overview", Array.Empty<string>(), false);
+        var (res8080, _) = stabilizer.Project(new[] { p80, p8080, pMixed }, filter8080);
+        Assert.Equal(new uint[] { 20, 30 }, res8080.Select(x => x.Pid).OrderBy(x => x).ToArray());
+
+        // Also check Network connection exact :port search & IPv6 "::1" preservation
+        var conns = new[]
+        {
+            new NetworkConnectionEntry(1, "web.exe", "TCP", "ESTAB", "192.168.1.5", 50000, "93.184.216.34", 80, "WAN"),
+            new NetworkConnectionEntry(2, "dev.exe", "TCP", "ESTAB", "192.168.1.5", 50001, "192.168.1.9", 8080, "LAN"),
+            new NetworkConnectionEntry(3, "api.exe", "TCP", "LISTEN", "0.0.0.0", 18000, "*", 0, "LISTEN"),
+            new NetworkConnectionEntry(4, "loop.exe", "TCP6", "ESTAB", "::1", 9000, "::1", 9001, "LOOPBACK")
+        };
+
+        var connFilter80 = new TelemetryViewFilterSnapshot("all", "", "cpu", true, "", -1, 40, "network", Array.Empty<string>(), false, null, "ALL", ":80");
+        var (c80, _, c80Count) = SystemTelemetryEngine.FilterSortConnections(conns, connFilter80);
+        Assert.Equal(1, c80Count);
+        Assert.Equal(1u, c80[0].Pid);
+
+        var connFilterIpv6 = new TelemetryViewFilterSnapshot("all", "", "cpu", true, "", -1, 40, "network", Array.Empty<string>(), false, null, "ALL", "::1");
+        var (cIpv6, _, cIpv6Count) = SystemTelemetryEngine.FilterSortConnections(conns, connFilterIpv6);
+        Assert.Equal(1, cIpv6Count);
+        Assert.Equal(4u, cIpv6[0].Pid);
+    }
 }

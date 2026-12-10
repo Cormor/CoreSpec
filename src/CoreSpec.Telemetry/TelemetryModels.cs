@@ -56,7 +56,8 @@ public sealed record CpuTelemetry(
     double DpcPct,
     double IsrPct,
     double? PackageTempC,
-    IReadOnlyList<CoreSample> Cores);
+    IReadOnlyList<CoreSample> Cores,
+    string TempSource = "unavailable");
 
 public sealed record MemoryTelemetry(
     double PhysicalTotalGb,
@@ -93,7 +94,10 @@ public sealed record DiskDriveTelemetry(
     double ActivePct,
     double TotalGb,
     double FreeGb,
-    double? TempC);
+    double? TempC,
+    string TempStatus = "unsupported",
+    double? TempWarningC = null,
+    double? TempCriticalC = null);
 
 public sealed record DiskTelemetry(
     double TotalReadMbSec,
@@ -157,7 +161,8 @@ public sealed record GpuDeviceTelemetry(
     double? VramUsedGb,
     double? VramTotalGb,
     double? TempC,
-    double? PowerWatts);
+    double? PowerWatts,
+    string TempSource = "unavailable");
 
 public sealed record GpuTelemetry(
     bool Enabled,
@@ -309,7 +314,8 @@ public sealed record TelemetrySnapshot(
     IReadOnlyList<HistoryTickSummary> Timeline,
     IReadOnlyList<SpikeEvent> Spikes,
     int SuspendedLedgerCount = 0,
-    long FrameSeq = 0);
+    long FrameSeq = 0,
+    ProcessEntry? SelectedProcess = null);
 
 public sealed record FastTelemetrySnapshot(
     long FrameSeq,

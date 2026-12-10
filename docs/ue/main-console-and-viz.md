@@ -16,16 +16,18 @@
 ## 2. 固定视口骨架、零裁切、精密刻度（`MeterCell`）与 4 级墙钟热力
 - **固定视口零跳动零裁切骨架**：`.app-shell` 锁定两行 Grid（`48px minmax(0, 1fr)`），挂起恢复提醒改置顶栏胶囊（`SuspendedLedgerCount` 驱动，0px 位移）；总览页三行 Grid 使用 `--overview-top-h` + `--timeline-h`（常态 `44px`、`<=700px` 矮屏 `36px`）+ `minmax(0, 1fr)`；紧凑态顶舱 `146px`、`<=700px` 进程行高 `32px` 稳守首屏 `>= 8.34` 行；卡片宽按 `275px` 分双档展示盘/网实时读数，60s 回放轨划出顶部 8px 独立尖峰泳道；`.table-scroll` 强制 `scrollbar-gutter: stable`、`table-layout: fixed` 与独立固定 `28px` 底栏（`.table-footer-bar`）。
 - **`MeterCell` 与 4 级墙钟异常热力高亮**：`.lx-meter-cell` 保持同行水平数字 + 底缘 `3px` 累计 `scaleX` 轨道（0.5% 量化脏缓存），覆盖主表/硬件/网络/顶栏折叠条/抽屉共 11 处视图；`data-heat="0|1|2|3"` 采用墙钟滞回协议（升 L1/L2 `>=600ms`、直跃 L3 `>=300ms`、降级 `-5%` 且 `>=1500ms`）标定 12 类异常。
-- **事件驱动重绘、10Hz 极速通道与按需限帧 rAF**：`telemetry` 与 `telemetry.fast` 共带单调 `frameSeq` 防乱序覆盖，`sampleIntervalMs < 250ms` 时波形/刻度条跑满 10Hz、大字 KPI 与数字文本 4Hz (250ms) 稳读防抖，3D 画布在 `<=300ms` 切数据驱动重绘、拖拽按需唤醒 `<=30fps` rAF；`Viz.getPalette()` 仅初始化与切主题时计算。
+- **事件驱动重绘、10Hz 极速通道、统一单一按需 rAF 时钟与 `0.1s` 全站丝滑过渡**：`telemetry` 与 `telemetry.fast` 共带单调 `frameSeq` 防乱序覆盖。废除旧 `dataDriven` 硬跳与 `animSettleFrames > 6` 第 7 帧暴力截断：改用 `wake3D(opts)` 唯一按需 `requestAnimationFrame` 时钟（软件模式限帧 `33.3ms <= 30fps`，开启 `hardwareGpuAccel` 时 `16.6ms <= 60fps`；全部画布返回 `stillNeeds === false` 立即停帧休眠）；拖拽 1:1 跟手、滚轮/复位 $\tau_{\text{cam}} = 55\text{ms}$、核心柱体自适应 $\tau_{\text{core}} = \text{clamp}(T_{\text{sample}} \times 0.45, 55\text{ms}, 110\text{ms})$；磁盘/网络频谱采用 `250ms` 恒定墙钟桶（120 桶 = 30s）；监听 `prefers-reduced-motion` 系统实时变化同步停帧；`MeterCell` 在非减弱动效与非回放态下启用合成层 `transform` 过渡（`90ms / 140ms / 180ms` 自适应）；`shouldUpdateDigitalText` 在 `< 250ms` 档统一 4Hz (`250ms`) 稳读数字；`Viz.getPalette()` 预解析 RGB 与 `ResizeObserver` 缓存尺寸消除回流；硬件页 `hwMemLedgerGrid`、`hwGpuContainer`、`netAdaptersGrid` 升级 Keyed DOM Patch。
 
 ## 3. 六大视图、7+1 表 `.col-filler` 统一列宽模型与核心人因状态机
 - **左侧导航 Rail（6 视图）**：`进程总览`、`硬件性能`、`网络活动`、`启动与服务`、`设置与记录`、`关于与说明`。
-- **统一表格引擎 `ui/table-engine.js`（`DataTableController`）与 `.col-filler` 列宽模型**：
-  - 全站 7+1 张表统一改用绝对像素 `<col>` + 最右不可交互弹性留白尾列 `.col-filler`（$w_{\text{filler}} = \max(0, C - S)$，表宽 $W = S + w_{\text{filler}}$；独立维护 `fillerTd`、拖列换序严格过滤 `th[data-col-id]`、空态行 `colspan="${visCols.length + 1}"`），列宽上下限统一放宽至 **`[44, 800]`**，`WidthsCustomized` 独立标记；
+- **统一表格引擎 `ui/table-engine.js`（`DataTableController`）与 `.col-filler` + 横向滚动条无溢出自动隐藏**：
+  - 全站 7+1 张表统一改用绝对像素 `<col>` + 最右不可交互弹性留白尾列 `.col-filler`，列宽上下限 `[44, 800]`，`WidthsCustomized` 独立标记；
+  - `applyColWidths` 以 `Math.floor(rect.width - borderX - vScrollW)` 消除亚像素误差判定 `hasXOverflow = containerW > 0 && dataTotalW > containerW`：无溢出态置 `data-x-overflow="false"`、`--table-total-w: 100%`、`.col-filler { width: auto }`、`scrollLeft = 0`（默认 `overflow-x: hidden`，`960/1280/1440` 全部未溢出表横滚条严格为 `0px`）；真溢出态置 `data-x-overflow="true"` 才放开 `overflow-x: auto`；切换视图后同步重算当前表列宽；
+  - 启动项与服务表操作列采用「主按钮 + `24px` `⋯` 更多操作菜单（`Portal.openMenu`）」且调宽至 `minWidth: 104 / defaultWidth: 116`，保证 `960×640` 双列与 `4.5px` 焦点环零裁切；`O-03` 工具栏核筛选徽标窄屏限宽省略不撑爆工具栏；
   - `TablePrefsVersion = 2` 无损迁移：加载 v1 旧配置若列宽完全匹配 v1.1 默认值则自动升级为 v1.2 精算默认宽并置 `WidthsCustomized = false`，真实改动过则保留旧宽并置 `WidthsCustomized = true`；
-  - 主进程表锁定 **27 列（默认可见 8 列：`name(220) + pid(68) + cpu(112) + mem(88) + commit(94) + disk(96) + netTotal(104) + netConns(148) = 930px` + 可选 19 列）**，全部 27 列 100% 可排序；`hwCores` / `hwDisks` / `networkConn` / `spikes` 全数升级 Keyed Row Patch；`networkConn` 消费后端筛选排序前 200 条并展示完整 `TotalConnectionCount` / `FilteredConnectionCount` 底栏。
+  - 主进程表锁定 **27 列（默认可见 8 列：`name(220) + pid(68) + cpu(112) + mem(88) + commit(94) + disk(96) + netTotal(104) + netConns(148) = 930px` + 可选 19 列）**，全部 27 列 100% 可排序；硬件页顶部增「温度与热力摘要条」，`hwDisks` 新增 `tempC` 列（含 `elevation_required` 提权引导与 `unsupported` 提示），`hwCores` `tempC` 列在 `cpu.tempSource === "unavailable"` 时不写盘临时隐藏（`skipPersist: true`）；`networkConn` 消费后端筛选排序前 200 条并展示完整 `TotalConnectionCount` / `FilteredConnectionCount` 底栏。
 - **正交三状态机**：
-  1. `StreamState`（`LIVE / FROZEN / REPLAY`）：`Space` 一键冻结，点击/拖动 `44px` 60s 多维回放轨（支持 `[CPU | 网速 | 内存 | 磁盘]` 四维切换）进入 `REPLAY` 态，展示真实历史磁盘/网络/进程快照并通过 4 处琥珀视觉信号清晰区分，`Esc` 返回 `LIVE`；
+  1. `StreamState`（`LIVE / FROZEN / REPLAY`）：解耦 `state.backendPaused` 与 `state.streamState`；`telemetry.paused` 在任意流态均同步 `backendPaused`；`exitReplay({ resumeLive })` 点击「返回实时」回 `LIVE`，`Esc`/拖回 `0s` 按 `backendPaused` 还原 `FROZEN` 或 `LIVE`；`Space` 放行命令面板打开态与标准交互控件聚焦态；`[`/`]` 解除 `timelineMetric === 'cpu'` 限制；`Ctrl+F`/`/` 优先聚焦本页搜索框；`Ctrl+K` 完整上下键与 `Home/End/Enter` 导航；
   2. `OrderState`（`AUTO / HOVER_LOCKED`）：悬停锁序监听区域覆盖整个 `.table-scroll`，上报 `pinnedKeys` 至后端稳态器，行内数值经 Keyed DOM Patch 续刷、零删行防竞态；离开或主动操作后平滑解锁；
   3. `ActionState`（分级防误杀）：L0 直接处置或挂起试探；L1（仅 `explorer.exe`）主推安全重启，强杀需长按 1.2s；L2 系统服务主推挂起试探，强杀需长按 1.2s；L3（`System`/`csrss`/`dwm` 与 `IsProcessCritical`）永久锁死禁用结束/挂起按钮；主动结束进程立即跳过 Grace 留存。
 - **右侧 5-Tab 进程深度检查器抽屉**：`概览与处置`、`核亲和性`、`网络/服务`、`文件/路径`、`诊断与权限`，顶部对齐 `48px` 并响应 `REPLAY` 历史提示护栏。
@@ -39,3 +41,13 @@
   - **「手动打开时默认以管理员权限运行」**采用 `LixingSwitch`（C19）开关（初始默认`已关闭`，标准账户禁用）；
   - 全站面向终端用户的界面提示与错误文案彻底清除内部技术黑话（保留诊断细节于技术字段、日志及关于页可折叠运行诊断中）。
 - **一次性 `handoffContext` 全现场还原**：`ui.ready` 同时兼容返回 `autoStart` / `autoStartStatus`（脱敏 DTO，不含命令行）、`elevationCapability`、`autoElevateDeclined` 与一次性 `handoffContext`，无损恢复活动视图、排序、搜索/筛选/核心定位、选中检查器抽屉 Tab、`wasReplayReset` 轻提示及 2 秒柔和定位高亮 `highlightTarget`，**严禁自动重放写操作**。
+
+## 5. v1.3 交互与控制「状态—关联影响矩阵」
+
+| 受影响控件/入口 | 全状态与数据可得性 | 对关联模块/后台/相邻控件的影响 | 跨层传输与视觉动态边界 | 最小真实装配验收路径 |
+| --- | --- | --- | --- | --- |
+| 全局 `Space` / 回放退出 / `Ctrl+K` / 挂起胶囊 | `LIVE` / `FROZEN` / `REPLAY` / 弹窗打开态 / 挂起空账本与提权后跨进程账本 | `telemetry.paused` 解耦同步 `backendPaused`；开挂起弹窗拉齐 `process.suspendedLedger`；`Space` 不劫持交互控件 | `process.suspendedLedger` 64 位 `createTime` 字符串传输 | L2 启动后实测暂停、回放退出、命令面板导航与挂起弹窗 |
+| 晶格画布 / `0.1s` 采样 / `MeterCell` | `0.1s..5.0s`、减弱动效、GPU 加速开关、最小化暂停 | 切频/恢复/进出 Tier-1 清空 300ms 4 槽滑窗；`<250ms` 降 NIC 节流为 250ms；L1 限 4Hz 重绘 | 唯一 rAF + 合成层 `transform` + 4Hz 数字稳读，拖拽 1:1 | 切 0.1s 观察无锯齿、无平顶阶梯与拖拽不卡死 |
+| 7+1 表格横向滚动与操作列 | 零溢出态 / 真溢出态 / 窄屏 `960×640` / 筛选后空态 | 切页重算列宽；隐藏排序列自动回退；操作列主按钮 + `⋯` 菜单防裁切 | `data-x-overflow` 与 `--table-total-w: 100%` 亚像素零溢出 | `verifyHorizontalScrollbarAutoHide()` + `verifyZeroClipping()` |
+| 硬件页温度摘要 / 磁盘 `tempC` / CPU 每核温 | `nvml` / `pdh` / `hwinfo` / `acpi_zone` / `elevation_required` / `unsupported` / `unavailable` | `view.state`/`ui.ready` 在 `Task.Run` 同步预采；离开硬件页立刻停采清零；CPU 不可得时临时隐藏列（不写盘） | IOCTL `52->51`、HWiNFO `Pack=1 + VirtualQuery` 越界校验 | 硬件页首帧/暂停/5s 档立即可见，Tier-0 零额外句柄 |
+| 检查器抽屉 / 筛选外选中 / 启动项与服务 | 活进程 / 已退出（含 `exited` 拒因）/ 挂起与效率模式 / 关键服务 / 未提权 | 控制动作后调 `RefreshProcessControlState` 实测刷新；`SelectedProcess` 保底更新筛选外进程；服务 `inFlight` 锁与 8s 重启退避 | `SelectedProcess` 与 `CreateTime`/`AffinityMask` 精确字符串往返 | 隔离靶进程控态、服务重启、启动项 `⋯` 定位闭环 |

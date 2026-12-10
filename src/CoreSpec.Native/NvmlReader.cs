@@ -4,8 +4,9 @@ namespace CoreSpec.Native;
 
 /// <summary>
 /// Read-only NVIDIA Management Library (nvml.dll) loader.
-/// Loads strictly from System32 via LOAD_LIBRARY_SEARCH_SYSTEM32 on demand (Hardware page only)
-/// and never writes GPU state or allocates VRAM.
+/// Loads from System32 via LOAD_LIBRARY_SEARCH_SYSTEM32 first; falls back strictly to
+/// ProgramFiles\NVIDIA Corporation\NVSMI\nvml.dll after verifying no reparse points on any path segment.
+/// Never writes GPU state or allocates VRAM.
 /// </summary>
 public sealed class NvmlReader : IDisposable
 {
@@ -57,12 +58,69 @@ public sealed class NvmlReader : IDisposable
 
     public bool IsAvailable => _initialized && !_disposed;
 
+    public static string GetFallbackNvmlPath()
+    {
+        string programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        return string.IsNullOrWhiteSpace(programFiles)
+            ? ""
+            : Path.Combine(programFiles, "NVIDIA Corporation", "NVSMI", "nvml.dll");
+    }
+
+    public static bool IsSafeNonReparsePath(string? filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath) || !Path.IsPathRooted(filePath))
+            return false;
+
+        try
+        {
+            if (!File.Exists(filePath))
+                return false;
+
+            FileAttributes fileAttrs = File.GetAttributes(filePath);
+            if ((fileAttrs & FileAttributes.ReparsePoint) != 0)
+                return false;
+
+            string? dir = Path.GetDirectoryName(filePath);
+            while (!string.IsNullOrEmpty(dir))
+            {
+                if (!Directory.Exists(dir))
+                    return false;
+
+                FileAttributes dirAttrs = File.GetAttributes(dir);
+                if ((dirAttrs & FileAttributes.ReparsePoint) != 0)
+                    return false;
+
+                string? parent = Path.GetDirectoryName(dir);
+                if (string.IsNullOrEmpty(parent) || string.Equals(parent, dir, StringComparison.OrdinalIgnoreCase))
+                    break;
+                dir = parent;
+            }
+
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     public bool TryInitialize()
     {
         if (_disposed) return false;
         if (_initialized) return true;
 
         _module = Kernel32Api.LoadLibraryExW("nvml.dll", IntPtr.Zero, NativeConstants.LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (_module == IntPtr.Zero)
+        {
+            string fallbackPath = GetFallbackNvmlPath();
+            if (IsSafeNonReparsePath(fallbackPath))
+            {
+                _module = Kernel32Api.LoadLibraryExW(
+                    fallbackPath,
+                    IntPtr.Zero,
+                    NativeConstants.LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | NativeConstants.LOAD_LIBRARY_SEARCH_SYSTEM32);
+            }
+        }
         if (_module == IntPtr.Zero) return false;
 
         try
@@ -119,7 +177,7 @@ public sealed class NvmlReader : IDisposable
             }
 
             double? tempC = null;
-            if (_getTemp != null && _getTemp(dev, 0, out uint t) == 0) tempC = t;
+            if (_getTemp != null && _getTemp(dev, 0, out uint t) == 0 && t <= 150) tempC = t;
 
             double? gpuUtil = null;
             double? memCtrlUtil = null;

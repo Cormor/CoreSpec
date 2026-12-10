@@ -155,6 +155,10 @@ public sealed class TrayApplicationContext : ApplicationContext
         _settings = _settingsStore.Load();
         _engine.SetSampleIntervalMs(_settings.SampleIntervalMs);
         _engine.SetNetTraceMode(_settings.NetTraceMode);
+        if (handoffSnapshot?.WasPaused == true)
+        {
+            _engine.SetPaused(true);
+        }
 
         _effectiveTheme = SystemThemeHelper.ResolveEffectiveTheme(_settings);
         _palette = DesignTokenPaletteLoader.Load(_assets, _settings.Palette, _effectiveTheme, _settings.A11y);
@@ -164,6 +168,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _flyout.SetNetRateUnit(_settings.NetRateUnit);
         _flyout.SetSortBy(_settings.Workspace.FlyoutSortBy);
         _flyout.SetPinned(_settings.Workspace.FlyoutPinned);
+        _flyout.SetPaused(_engine.IsPaused);
 
         _flyout.OpenMainConsoleRequested += () => OpenMainConsole(null, 0);
         _flyout.LocateProcessRequested += (pid, ct) => OpenMainConsole(pid, ct);
@@ -296,9 +301,7 @@ public sealed class TrayApplicationContext : ApplicationContext
     {
         var item = new ToolStripMenuItem(title, null, (_, _) =>
         {
-            _settings = _settingsStore.Update(s => s.TrayStyle = styleKey);
-            SyncStyleMenuChecks();
-            RefreshTrayIcon(_engine.GetLatestRawFrame(), force: true);
+            ApplyExternalSettingsFromTray(s => s.TrayStyle = styleKey);
         });
         _miStyles[styleKey] = item;
         parent.DropDownItems.Add(item);
@@ -329,6 +332,7 @@ public sealed class TrayApplicationContext : ApplicationContext
 
         // Ensure fresh full-process Top-5 snapshot before displaying L1 flyout
         _engine.SetFlyoutVisible(true);
+        _flyout.SetPaused(_engine.IsPaused);
         var raw = _engine.GetLatestRawFrame();
         if (raw != null)
             _flyout.UpdateTelemetry(raw, _engine.GetTopProcessesForFlyout(_flyout.ActiveSort, 5));
@@ -341,7 +345,25 @@ public sealed class TrayApplicationContext : ApplicationContext
         bool next = !_engine.IsPaused;
         _engine.SetPaused(next);
         _miPause.Checked = next;
+        _flyout.SetPaused(next);
         _mainConsole?.PushPauseState(next);
+    }
+
+    internal void ApplyExternalSettingsFromTray(Action<AppSettings> mutator)
+    {
+        var updated = _settingsStore.Update(mutator);
+        ApplySettingsUpdate(updated);
+        _mainConsole?.NotifyExternalSettingsChanged(_settings, _engine.IsPaused);
+    }
+
+    private void SyncPauseStateFromConsole(bool paused)
+    {
+        _uiSync.Post(_ =>
+        {
+            if (_exiting) return;
+            _miPause.Checked = paused;
+            _flyout.SetPaused(paused);
+        }, null);
     }
 
     private void SyncAutoStartMenuChecks()
@@ -358,11 +380,13 @@ public sealed class TrayApplicationContext : ApplicationContext
         _ = Task.Run(() =>
         {
             var res = _autoStartMgr.SetMode(mode, repairPath: true);
+            var dto = (res.Data as AutoStartStatus)?.ToClientDto() ?? _autoStartMgr.GetStatus().ToClientDto();
             _logger.Info("AutoStart", $"Tray mode={mode} ok={res.Ok} code={res.ErrorCode} msg={res.Message}");
             _uiSync.Post(_ =>
             {
                 if (_exiting) return;
                 SyncAutoStartMenuChecks();
+                _mainConsole?.NotifyAutoStartChanged(dto);
                 if (!res.Ok && res.ErrorCode != "UAC_CANCELLED")
                 {
                     MessageBox.Show(res.Message, "核鉴 · 开机自动启动", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -376,20 +400,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         if (_mainConsole?.State == L2LifecycleState.Active &&
             _mainConsole.WindowForm is { IsDisposed: false, Visible: true })
         {
-            _mainConsole.FlushPendingWorkspaceState();
-            var form = _mainConsole.WindowForm;
-            bool isMax = form.WindowState == FormWindowState.Maximized;
-            var rect = isMax ? form.RestoreBounds : form.Bounds;
-            var snap = new ElevatedHandoffSnapshot(
-                Surface: "console",
-                WindowState: isMax ? "maximized" : "normal",
-                WindowX: rect.X,
-                WindowY: rect.Y,
-                WindowW: rect.Width,
-                WindowH: rect.Height,
-                ActiveView: _mainConsole.ActiveView,
-                SortBy: _mainConsole.SortBy,
-                SortDesc: _mainConsole.SortDesc);
+            var snap = _mainConsole.BuildCurrentHandoffSnapshot();
             TriggerElevationAsync(snap);
             return;
         }
@@ -400,7 +411,7 @@ public sealed class TrayApplicationContext : ApplicationContext
             return;
         }
 
-        TriggerElevationAsync(new ElevatedHandoffSnapshot(Surface: "tray"));
+        TriggerElevationAsync(new ElevatedHandoffSnapshot(Surface: "tray", WasPaused: _engine.IsPaused));
     }
 
     private void TriggerElevationFromSurface(string surface, Point anchorPt, bool pinned, string sortBy)
@@ -413,7 +424,8 @@ public sealed class TrayApplicationContext : ApplicationContext
             FlyoutPinned: pinned,
             ActiveView: _mainConsole?.ActiveView ?? "overview",
             SortBy: _mainConsole?.SortBy ?? "cpu",
-            SortDesc: _mainConsole?.SortDesc ?? true);
+            SortDesc: _mainConsole?.SortDesc ?? true,
+            WasPaused: _engine.IsPaused);
         TriggerElevationAsync(snap);
     }
 
@@ -573,8 +585,14 @@ public sealed class TrayApplicationContext : ApplicationContext
     {
         var prev = _settings;
         _settings = updated;
-        _engine.SetSampleIntervalMs(_settings.SampleIntervalMs);
-        _engine.SetNetTraceMode(_settings.NetTraceMode);
+        if (prev.SampleIntervalMs != _settings.SampleIntervalMs || _engine.SampleIntervalMs != _settings.SampleIntervalMs)
+        {
+            _engine.SetSampleIntervalMs(_settings.SampleIntervalMs);
+        }
+        if (!string.Equals(prev.NetTraceMode, _settings.NetTraceMode, StringComparison.OrdinalIgnoreCase))
+        {
+            _engine.SetNetTraceMode(_settings.NetTraceMode);
+        }
 
         bool visualChanged =
             !string.Equals(prev.Palette, _settings.Palette, StringComparison.OrdinalIgnoreCase) ||
@@ -618,7 +636,8 @@ public sealed class TrayApplicationContext : ApplicationContext
                 handoffSnapshot: handoffSnap,
                 takeoverSnapshot: takeoverSnap,
                 autoElevateDeclined: declined,
-                elevationCoordinator: _elevationCoord);
+                elevationCoordinator: _elevationCoord,
+                onPauseChanged: SyncPauseStateFromConsole);
         }
 
         _ = _mainConsole.ShowOrActivateAsync(focusPid, focusCreateTime);

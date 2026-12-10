@@ -30,6 +30,23 @@ public sealed class SystemTelemetryEngine : IDisposable
     private readonly SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION[] _prevCpuPerf;
     private readonly SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION[] _currCpuPerf;
     private bool _hasPrevCpu;
+    private readonly CpuPerfSlidingWindow _cpuWindow;
+    private readonly object _cpuWindowLock = new();
+
+    private readonly StorageTemperatureReader _storageTemp = new();
+    private readonly CpuThermalBridgeReader _cpuThermal = new();
+    private readonly object _hwSyncLock = new();
+    private volatile IReadOnlyDictionary<string, StorageDriveTempReading> _cachedDiskTemps =
+        new Dictionary<string, StorageDriveTempReading>(0, StringComparer.OrdinalIgnoreCase);
+    private volatile CpuThermalSnapshot _cachedCpuThermal = CpuThermalSnapshot.Unavailable;
+    private long _lastDiskTempTickMs;
+    private long _lastCpuTempTickMs;
+    private int _diskTempRefreshRunning;
+    private int _cpuTempRefreshRunning;
+
+    private readonly object _selectedProcLock = new();
+    private uint? _selectedPid;
+    private long? _selectedCreateTime;
 
     private readonly List<RawProcessRecord> _rawProcBuf = new(1024);
     private readonly Dictionary<(uint Pid, long CreateTime), PrevProcSample> _prevProcs = new(1024);
@@ -59,7 +76,7 @@ public sealed class SystemTelemetryEngine : IDisposable
     private PdhSampleResult? _cachedFastPdh;
     private long _lastDiskPdhTickMs;
     private long _lastGpuSampleTickMs;
-    private GpuTelemetry _cachedGpuTelemetry = new(false, Array.Empty<GpuDeviceTelemetry>());
+    private volatile GpuTelemetry _cachedGpuTelemetry = new(false, Array.Empty<GpuDeviceTelemetry>());
     private long _lastProcScanTickMs;
     private double _ewmaProcScanMs = 8.0;
     private int _procScanRunning;
@@ -143,7 +160,7 @@ public sealed class SystemTelemetryEngine : IDisposable
     private readonly SemaphoreSlim _wakeSignal = new(0, 1);
     private readonly CancellationTokenSource _cts = new();
     private Task? _loopTask;
-    private bool _disposed;
+    private volatile bool _disposed;
 
     public event Action<FullCapturedFrame>? FrameCaptured;
     public event Action<FastTelemetrySnapshot>? FastFrameCaptured;
@@ -168,6 +185,7 @@ public sealed class SystemTelemetryEngine : IDisposable
         int n = Math.Max(1, _topology.LogicalCoreCount);
         _prevCpuPerf = new SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION[n];
         _currCpuPerf = new SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION[n];
+        _cpuWindow = new CpuPerfSlidingWindow(n);
     }
 
     public void Start()
@@ -184,6 +202,7 @@ public sealed class SystemTelemetryEngine : IDisposable
         _tier1Active = active;
         if (active)
         {
+            ClearCpuSlidingWindow();
             _forceConnRefresh = true;
             Volatile.Write(ref _tier0IdleSinceTick, 0);
             if (!wasActive) SignalWake();
@@ -200,6 +219,7 @@ public sealed class SystemTelemetryEngine : IDisposable
         _flyoutVisible = visible;
         if (visible)
         {
+            if (!wasActive) ClearCpuSlidingWindow();
             Volatile.Write(ref _tier0IdleSinceTick, 0);
             if (!wasActive) SignalWake();
         }
@@ -211,9 +231,206 @@ public sealed class SystemTelemetryEngine : IDisposable
 
     public void SetHardwareViewActive(bool active)
     {
-        _hardwareViewActive = active;
-        _pdh.SetGpuSamplingEnabled(active);
-        if (active && (_tier1Active || _flyoutVisible)) SignalWake();
+        if (active)
+        {
+            _hardwareViewActive = true;
+            SignalWake();
+            return;
+        }
+
+        _hardwareViewActive = false;
+        ClearHardwareCachesAndFrameState();
+        CleanupHardwareResourcesNonBlocking();
+    }
+
+    /// <summary>
+    /// On-demand synchronous sampling of GPU, physical disk IOCTL temperatures, and CPU thermal bridge.
+    /// Strictly gated by _hardwareViewActive == true; safe to call from background Task.Run (never UI thread)
+    /// so Hardware first frame, paused mode, and 5s cadence show sensors immediately.
+    /// </summary>
+    public void EnsureHardwareSensorsSampledNow()
+    {
+        if (_disposed || !_hardwareViewActive) return;
+
+        lock (_hwSyncLock)
+        {
+            if (_disposed || !_hardwareViewActive)
+            {
+                _pdh.SetGpuSamplingEnabled(false);
+                _storageTemp.ClearCache();
+                _cpuThermal.Reset();
+                return;
+            }
+
+            _pdh.SetGpuSamplingEnabled(true);
+            var gpu = _pdh.CollectGpuIfEnabled();
+
+            var driveNames = GetFixedDriveNamesSnapshot();
+            var diskTemps = _storageTemp.ReadDrives(driveNames, forceRefresh: true);
+            var cpuTherm = _cpuThermal.Sample(forceRefresh: true);
+
+            if (!_hardwareViewActive || _disposed)
+            {
+                _pdh.SetGpuSamplingEnabled(false);
+                _storageTemp.ClearCache();
+                _cpuThermal.Reset();
+                return;
+            }
+
+            long nowMs = Environment.TickCount64;
+            lock (_stateLock)
+            {
+                if (_hardwareViewActive && !_disposed)
+                {
+                    _cachedGpuTelemetry = gpu;
+                    Volatile.Write(ref _lastGpuSampleTickMs, nowMs);
+
+                    _cachedDiskTemps = diskTemps;
+                    Volatile.Write(ref _lastDiskTempTickMs, nowMs);
+
+                    _cachedCpuThermal = cpuTherm;
+                    Volatile.Write(ref _lastCpuTempTickMs, nowMs);
+
+                    if (_latestFrame != null)
+                    {
+                        _latestFrame = _latestFrame with
+                        {
+                            Cpu = InjectCpuThermal(_latestFrame.Cpu, cpuTherm),
+                            Disk = InjectDiskTemps(_latestFrame.Disk, diskTemps),
+                            Gpu = gpu
+                        };
+                    }
+                }
+            }
+
+            if (!_hardwareViewActive || _disposed)
+            {
+                _pdh.SetGpuSamplingEnabled(false);
+                _storageTemp.ClearCache();
+                _cpuThermal.Reset();
+            }
+        }
+    }
+
+    public void SetSelectedProcess(uint? pid, long? createTime = null)
+    {
+        lock (_selectedProcLock)
+        {
+            if (pid.HasValue && pid.Value > 0)
+            {
+                _selectedPid = pid.Value;
+                _selectedCreateTime = createTime;
+            }
+            else
+            {
+                _selectedPid = null;
+                _selectedCreateTime = null;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Immediately probes kernel thread WaitReason (suspended) and ProcessPowerThrottling (EcoMode)
+    /// for the specified process and updates _latestFrame.AllProcesses so drawer/controls never go stale
+    /// even when sampling is paused.
+    /// </summary>
+    public void RefreshProcessControlState(uint pid, long createTime)
+    {
+        if (_disposed || pid <= 4) return;
+
+        bool ntOk = NtSystemSnapshotReader.TryReadSingleProcessState(
+            pid, createTime, out bool ntSuspended, out int ntBasePriority, out _, out bool foundInOs);
+
+        if (ntOk && !foundInOs && createTime > 0)
+        {
+            lock (_stateLock)
+            {
+                if (_latestFrame != null && _latestFrame.AllProcesses.Count > 0)
+                {
+                    var filtered = _latestFrame.AllProcesses
+                        .Where(p => !(p.Pid == pid && p.CreateTime == createTime))
+                        .ToList();
+                    if (filtered.Count != _latestFrame.AllProcesses.Count)
+                    {
+                        _latestFrame = _latestFrame with { AllProcesses = filtered };
+                        _latestAllProcesses = filtered;
+                    }
+                }
+            }
+            return;
+        }
+
+        bool hasHandle = false;
+        bool actualEcoMode = ntBasePriority <= 4;
+        int actualBasePri = ntBasePriority;
+        ulong? actualAffMask = null;
+
+        IntPtr hProc = Kernel32Api.OpenProcess(NativeConstants.PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (hProc != IntPtr.Zero)
+        {
+            try
+            {
+                if (Kernel32Api.GetProcessTimes(hProc, out var ctFt, out _, out _, out _) &&
+                    (createTime <= 0 || ctFt.ToInt64() == createTime))
+                {
+                    hasHandle = true;
+                    uint pri = Kernel32Api.GetPriorityClass(hProc);
+                    if (pri != 0)
+                    {
+                        actualEcoMode = ProcessMetadataCache.QueryIsEcoMode(hProc, pri);
+                        if (!foundInOs)
+                            actualBasePri = PriorityClassToBasePriority(pri);
+                    }
+                    if (Kernel32Api.GetProcessAffinityMask(hProc, out nuint pmMask, out _))
+                    {
+                        actualAffMask = pmMask;
+                        _meta.UpdateCachedAffinityMask(pid, createTime > 0 ? createTime : ctFt.ToInt64(), pmMask);
+                    }
+                }
+            }
+            finally
+            {
+                Kernel32Api.CloseHandle(hProc);
+            }
+        }
+
+        if (!foundInOs && !hasHandle) return;
+
+        lock (_stateLock)
+        {
+            if (_latestFrame == null || _latestFrame.AllProcesses.Count == 0)
+                return;
+
+            var list = _latestFrame.AllProcesses;
+            var updated = new List<ProcessEntry>(list.Count);
+            bool changed = false;
+
+            for (int i = 0; i < list.Count; i++)
+            {
+                var p = list[i];
+                if (p.Pid == pid && (createTime <= 0 || p.CreateTime == createTime))
+                {
+                    updated.Add(p with
+                    {
+                        IsSuspended = foundInOs ? ntSuspended : p.IsSuspended,
+                        IsEcoMode = hasHandle ? actualEcoMode : (foundInOs ? ntBasePriority <= 4 : p.IsEcoMode),
+                        BasePriority = foundInOs ? actualBasePri : (hasHandle ? actualBasePri : p.BasePriority),
+                        AffinityMask = actualAffMask ?? p.AffinityMask
+                    });
+                    changed = true;
+                }
+                else
+                {
+                    updated.Add(p);
+                }
+            }
+
+            if (changed)
+            {
+                _latestFrame = _latestFrame with { AllProcesses = updated };
+                _latestAllProcesses = updated;
+            }
+        }
     }
 
     public void SetActiveView(string activeView)
@@ -233,6 +450,7 @@ public sealed class SystemTelemetryEngine : IDisposable
     {
         int clamped = Math.Clamp(intervalMs <= 0 ? 1000 : intervalMs, 100, 5000);
         _sampleIntervalMs = clamped;
+        ClearCpuSlidingWindow();
         Volatile.Write(ref _lastUiPushTickMs, 0);
         Volatile.Write(ref _lastProcScanTickMs, 0);
         if (_tier1Active || _flyoutVisible)
@@ -273,8 +491,90 @@ public sealed class SystemTelemetryEngine : IDisposable
         _ownedWebViewBrowserPid = unchecked((int)pid);
     }
 
-    public void SetPaused(bool paused) => _paused = paused;
+    public void SetPaused(bool paused)
+    {
+        _paused = paused;
+        if (!paused)
+        {
+            ClearCpuSlidingWindow();
+        }
+    }
     public bool IsPaused => _paused;
+
+    private void ClearCpuSlidingWindow()
+    {
+        lock (_cpuWindowLock)
+        {
+            _cpuWindow.Clear();
+        }
+    }
+
+    private void ClearHardwareCachesAndFrameState()
+    {
+        lock (_stateLock)
+        {
+            _cachedGpuTelemetry = new GpuTelemetry(false, Array.Empty<GpuDeviceTelemetry>());
+            Volatile.Write(ref _lastGpuSampleTickMs, 0);
+
+            _cachedDiskTemps = new Dictionary<string, StorageDriveTempReading>(0, StringComparer.OrdinalIgnoreCase);
+            Volatile.Write(ref _lastDiskTempTickMs, 0);
+
+            _cachedCpuThermal = CpuThermalSnapshot.Unavailable;
+            Volatile.Write(ref _lastCpuTempTickMs, 0);
+
+            if (_latestFrame != null)
+            {
+                _latestFrame = _latestFrame with
+                {
+                    Cpu = StripCpuTemperatures(_latestFrame.Cpu),
+                    Disk = StripDiskTemperatures(_latestFrame.Disk),
+                    Gpu = new GpuTelemetry(false, Array.Empty<GpuDeviceTelemetry>())
+                };
+            }
+        }
+    }
+
+    private void CleanupHardwareResourcesNonBlocking()
+    {
+        bool lockTaken = false;
+        try
+        {
+            Monitor.TryEnter(_hwSyncLock, ref lockTaken);
+            if (lockTaken)
+            {
+                if (!_hardwareViewActive || _disposed)
+                {
+                    _pdh.SetGpuSamplingEnabled(false);
+                    _storageTemp.ClearCache();
+                    _cpuThermal.Reset();
+                }
+                return;
+            }
+        }
+        finally
+        {
+            if (lockTaken) Monitor.Exit(_hwSyncLock);
+        }
+
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                lock (_hwSyncLock)
+                {
+                    if (!_hardwareViewActive || _disposed)
+                    {
+                        _pdh.SetGpuSamplingEnabled(false);
+                        _storageTemp.ClearCache();
+                        _cpuThermal.Reset();
+                    }
+                }
+            }
+            catch
+            {
+            }
+        });
+    }
 
     private void SignalWake()
     {
@@ -474,11 +774,19 @@ public sealed class SystemTelemetryEngine : IDisposable
             pdhRes = cachedPdh;
         }
 
-        // 3. Compute exact CPU per-core and aggregate metrics
-        var cpuTelemetry = ComputeCpuTelemetry(cpuRead, pdhRes);
+        // 3. Compute exact CPU per-core and aggregate metrics (with 300ms 4-slot sliding window when Tier-1 < 300ms)
+        var cpuTelemetry = ComputeCpuTelemetry(cpuRead, pdhRes, isTier1, swStart);
+        if (_hardwareViewActive && isTier1)
+        {
+            cpuTelemetry = InjectCpuThermal(cpuTelemetry, _cachedCpuThermal);
+        }
 
         // 4. Compute disk telemetry from cached Layer 3 drive space + disk PDH (refreshes scheduled post-measurement)
         var diskTelemetry = ComputeDiskTelemetry(pdhRes);
+        if (_hardwareViewActive && isTier1)
+        {
+            diskTelemetry = InjectDiskTemps(diskTelemetry, _cachedDiskTemps);
+        }
 
         // 5. Network & GPU telemetry (Layer 3 background refreshes scheduled post-measurement)
 
@@ -500,11 +808,46 @@ public sealed class SystemTelemetryEngine : IDisposable
         {
             gpuTelemetry = new GpuTelemetry(false, Array.Empty<GpuDeviceTelemetry>());
         }
-        else if (synchronousPdh || !_cachedGpuTelemetry.Enabled || (nowTickMs - _lastGpuSampleTickMs) >= 1000)
+        else if (synchronousPdh || !_cachedGpuTelemetry.Enabled || (nowTickMs - Volatile.Read(ref _lastGpuSampleTickMs)) >= 1000)
         {
-            gpuTelemetry = _pdh.CollectGpuIfEnabled();
-            _cachedGpuTelemetry = gpuTelemetry;
-            _lastGpuSampleTickMs = nowTickMs;
+            bool lockTaken = false;
+            try
+            {
+                if (synchronousPdh)
+                    Monitor.Enter(_hwSyncLock, ref lockTaken);
+                else
+                    Monitor.TryEnter(_hwSyncLock, ref lockTaken);
+
+                if (lockTaken && _hardwareViewActive && !_disposed)
+                {
+                    _pdh.SetGpuSamplingEnabled(true);
+                    gpuTelemetry = _pdh.CollectGpuIfEnabled();
+                    lock (_stateLock)
+                    {
+                        if (_hardwareViewActive && !_disposed)
+                        {
+                            _cachedGpuTelemetry = gpuTelemetry;
+                            Volatile.Write(ref _lastGpuSampleTickMs, nowTickMs);
+                        }
+                        else
+                        {
+                            gpuTelemetry = new GpuTelemetry(false, Array.Empty<GpuDeviceTelemetry>());
+                        }
+                    }
+                    if (!_hardwareViewActive || _disposed)
+                    {
+                        _pdh.SetGpuSamplingEnabled(false);
+                    }
+                }
+                else
+                {
+                    gpuTelemetry = _hardwareViewActive ? _cachedGpuTelemetry : new GpuTelemetry(false, Array.Empty<GpuDeviceTelemetry>());
+                }
+            }
+            finally
+            {
+                if (lockTaken) Monitor.Exit(_hwSyncLock);
+            }
         }
         else
         {
@@ -597,7 +940,14 @@ public sealed class SystemTelemetryEngine : IDisposable
 
         lock (_stateLock)
         {
-            _latestFrame = captured;
+            _latestFrame = _hardwareViewActive
+                ? captured
+                : captured with
+                {
+                    Cpu = StripCpuTemperatures(captured.Cpu),
+                    Disk = StripDiskTemperatures(captured.Disk),
+                    Gpu = new GpuTelemetry(false, Array.Empty<GpuDeviceTelemetry>())
+                };
         }
         return captured;
     }
@@ -731,14 +1081,15 @@ public sealed class SystemTelemetryEngine : IDisposable
                         inputs.Disk, inputs.Net, inputs.Gpu,
                         forceCommitHistory: false,
                         triggerTier1Extras: false,
-                        out var scanSpike);
+                        out var scanSpike,
+                        respectPaused: true);
                     MergePendingSpike(scanSpike);
                 }
 
                 double scanMs = (Stopwatch.GetTimestamp() - procStart) * 1000.0 / Stopwatch.Frequency;
                 _ewmaProcScanMs = (_ewmaProcScanMs * 0.75) + (scanMs * 0.25);
 
-                if (!_disposed)
+                if (!_disposed && !_paused)
                 {
                     try { ProcessScanCompleted?.Invoke(frame.AllProcesses); } catch { }
                     if (inputs.FireFrameCaptured && !_paused)
@@ -829,7 +1180,14 @@ public sealed class SystemTelemetryEngine : IDisposable
 
         lock (_stateLock)
         {
-            _latestFrame = captured;
+            _latestFrame = _hardwareViewActive
+                ? captured
+                : captured with
+                {
+                    Cpu = StripCpuTemperatures(captured.Cpu),
+                    Disk = StripDiskTemperatures(captured.Disk),
+                    Gpu = new GpuTelemetry(false, Array.Empty<GpuDeviceTelemetry>())
+                };
         }
         return captured;
     }
@@ -849,7 +1207,8 @@ public sealed class SystemTelemetryEngine : IDisposable
         GpuTelemetry gpuTelemetry,
         bool forceCommitHistory,
         bool triggerTier1Extras,
-        out SpikeEvent? detectedSpike)
+        out SpikeEvent? detectedSpike,
+        bool respectPaused = false)
     {
         long procScanTicks = Stopwatch.GetTimestamp();
         double procDtSec = _prevProcScanTicks > 0
@@ -1060,12 +1419,9 @@ public sealed class SystemTelemetryEngine : IDisposable
         double avgRecentNetMbps = GetRecentNetAverageMbps();
         detectedSpike = DetectSpike(nowUtcMs, timeLabel, cpuTelemetry, memTelemetry, diskTelemetry, netTelemetry, avgRecentNetMbps, allEntries);
 
-        var historySlice = BuildHistoryProcessSlice(allEntries);
-        lock (_histLock)
-        {
-            _lastHistoryTopProcesses = historySlice;
-        }
-        _latestAllProcesses = allEntries;
+        List<HistoryTopProcess>? historySlice = (!respectPaused || !_paused)
+            ? BuildHistoryProcessSlice(allEntries)
+            : null;
 
         var selfOverhead = MeasureSelfOverhead(swStart, selfCpuSum, hostWsMb, webViewWsMb, webViewCount, measureSelfProcessFallback: false);
         long frameSeq = preAllocatedFrameSeq;
@@ -1089,7 +1445,25 @@ public sealed class SystemTelemetryEngine : IDisposable
 
         lock (_stateLock)
         {
-            _latestFrame = captured;
+            if (!respectPaused || !_paused)
+            {
+                _latestFrame = _hardwareViewActive
+                    ? captured
+                    : captured with
+                    {
+                        Cpu = StripCpuTemperatures(captured.Cpu),
+                        Disk = StripDiskTemperatures(captured.Disk),
+                        Gpu = new GpuTelemetry(false, Array.Empty<GpuDeviceTelemetry>())
+                    };
+                _latestAllProcesses = allEntries;
+                if (historySlice != null)
+                {
+                    lock (_histLock)
+                    {
+                        _lastHistoryTopProcesses = historySlice;
+                    }
+                }
+            }
         }
 
         return captured;
@@ -1447,7 +1821,8 @@ public sealed class SystemTelemetryEngine : IDisposable
                 Timeline: timeline,
                 Spikes: spikesCopy,
                 SuspendedLedgerCount: suspendedLedgerCount,
-                FrameSeq: frame.FrameSeq);
+                FrameSeq: frame.FrameSeq,
+                SelectedProcess: null);
         }
 
         var (projected, tail) = _stabilizer.Project(frame.AllProcesses, filter, isReplay: false);
@@ -1477,6 +1852,25 @@ public sealed class SystemTelemetryEngine : IDisposable
             };
         }
 
+        CpuTelemetry cpuOut;
+        DiskTelemetry diskOut;
+        GpuTelemetry gpuOut;
+        if (_hardwareViewActive)
+        {
+            cpuOut = InjectCpuThermal(frame.Cpu, _cachedCpuThermal);
+            diskOut = InjectDiskTemps(frame.Disk, _cachedDiskTemps);
+            var gpuCache = _cachedGpuTelemetry;
+            gpuOut = gpuCache.Enabled ? gpuCache : frame.Gpu;
+        }
+        else
+        {
+            cpuOut = StripCpuTemperatures(frame.Cpu);
+            diskOut = StripDiskTemperatures(frame.Disk);
+            gpuOut = new GpuTelemetry(false, Array.Empty<GpuDeviceTelemetry>());
+        }
+
+        ProcessEntry? selectedProc = ResolveSelectedProcess(frame.AllProcesses, filter.SelectedKey);
+
         return new TelemetrySnapshot(
             TimestampMs: frame.TimestampMs,
             TimeLabel: frame.TimeLabel,
@@ -1487,18 +1881,19 @@ public sealed class SystemTelemetryEngine : IDisposable
             TotalHandleCount: frame.TotalHandleCount,
             HealthLevel: frame.HealthLevel,
             HealthReason: frame.HealthReason,
-            Cpu: frame.Cpu,
+            Cpu: cpuOut,
             Memory: frame.Memory,
-            Disk: frame.Disk,
+            Disk: diskOut,
             Network: netOut,
-            Gpu: frame.Gpu,
+            Gpu: gpuOut,
             Self: frame.Self,
             Processes: projectedOut,
             Tail: tail,
             Timeline: timeline,
             Spikes: spikesCopy,
             SuspendedLedgerCount: suspendedLedgerCount,
-            FrameSeq: frame.FrameSeq);
+            FrameSeq: frame.FrameSeq,
+            SelectedProcess: selectedProc);
     }
 
     private IReadOnlyList<ProcessEntry> HydrateCpuHist(
@@ -1550,18 +1945,29 @@ public sealed class SystemTelemetryEngine : IDisposable
 
         if (filterBySearch)
         {
-            query = query.Where(c =>
-                c.ProcessName.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                c.Pid.ToString(CultureInfo.InvariantCulture).Contains(q, StringComparison.Ordinal) ||
-                c.Protocol.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                c.State.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                c.Domain.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                c.LocalAddress.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                c.LocalPort.ToString(CultureInfo.InvariantCulture).Contains(q, StringComparison.Ordinal) ||
-                c.RemoteAddress.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                c.RemotePort.ToString(CultureInfo.InvariantCulture).Contains(q, StringComparison.Ordinal) ||
-                $"{c.LocalAddress}:{c.LocalPort}".Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                $"{c.RemoteAddress}:{c.RemotePort}".Contains(q, StringComparison.OrdinalIgnoreCase));
+            int exactPort = 0;
+            bool isExactPort = q.StartsWith(':') && q.Length > 1 &&
+                               int.TryParse(q.AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture, out exactPort) &&
+                               exactPort > 0;
+            if (isExactPort)
+            {
+                query = query.Where(c => c.LocalPort == exactPort || c.RemotePort == exactPort);
+            }
+            else
+            {
+                query = query.Where(c =>
+                    c.ProcessName.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                    c.Pid.ToString(CultureInfo.InvariantCulture).Contains(q, StringComparison.Ordinal) ||
+                    c.Protocol.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                    c.State.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                    c.Domain.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                    c.LocalAddress.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                    c.LocalPort.ToString(CultureInfo.InvariantCulture).Contains(q, StringComparison.Ordinal) ||
+                    c.RemoteAddress.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                    c.RemotePort.ToString(CultureInfo.InvariantCulture).Contains(q, StringComparison.Ordinal) ||
+                    $"{c.LocalAddress}:{c.LocalPort}".Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                    $"{c.RemoteAddress}:{c.RemotePort}".Contains(q, StringComparison.OrdinalIgnoreCase));
+            }
         }
 
         var filtered = query.ToList();
@@ -1689,6 +2095,10 @@ public sealed class SystemTelemetryEngine : IDisposable
             TriggerFastPdhRefreshIfDue(isTier1, nowTickMs);
         TriggerDriveSpaceRefreshIfDue();
         TriggerAdapterRefreshIfDue(isTier1, nowTickMs);
+        if (isTier1 && _hardwareViewActive)
+        {
+            TriggerHardwareSensorsRefreshIfDue(nowTickMs);
+        }
         if (triggerConnRefresh && isTier1)
         {
             _meta.TriggerServiceMapRefreshIfDue();
@@ -1696,10 +2106,94 @@ public sealed class SystemTelemetryEngine : IDisposable
         }
     }
 
+    private void TriggerHardwareSensorsRefreshIfDue(long nowTickMs)
+    {
+        if (_disposed || !_hardwareViewActive) return;
+
+        if ((_lastDiskTempTickMs == 0 || (nowTickMs - Volatile.Read(ref _lastDiskTempTickMs)) >= StorageTemperatureReader.DefaultThrottleMs) &&
+            Interlocked.CompareExchange(ref _diskTempRefreshRunning, 1, 0) == 0)
+        {
+            Volatile.Write(ref _lastDiskTempTickMs, nowTickMs);
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    lock (_hwSyncLock)
+                    {
+                        if (_disposed || !_hardwareViewActive)
+                        {
+                            _storageTemp.ClearCache();
+                            return;
+                        }
+                        var driveNames = GetFixedDriveNamesSnapshot();
+                        var temps = _storageTemp.ReadDrives(driveNames, forceRefresh: false);
+                        lock (_stateLock)
+                        {
+                            if (!_disposed && _hardwareViewActive)
+                            {
+                                _cachedDiskTemps = temps;
+                            }
+                        }
+                        if (_disposed || !_hardwareViewActive)
+                        {
+                            _storageTemp.ClearCache();
+                        }
+                    }
+                }
+                catch
+                {
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _diskTempRefreshRunning, 0);
+                }
+            });
+        }
+
+        if ((_lastCpuTempTickMs == 0 || (nowTickMs - Volatile.Read(ref _lastCpuTempTickMs)) >= CpuThermalBridgeReader.DefaultThrottleMs) &&
+            Interlocked.CompareExchange(ref _cpuTempRefreshRunning, 1, 0) == 0)
+        {
+            Volatile.Write(ref _lastCpuTempTickMs, nowTickMs);
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    lock (_hwSyncLock)
+                    {
+                        if (_disposed || !_hardwareViewActive)
+                        {
+                            _cpuThermal.Reset();
+                            return;
+                        }
+                        var cpuSnap = _cpuThermal.Sample(forceRefresh: false);
+                        lock (_stateLock)
+                        {
+                            if (!_disposed && _hardwareViewActive)
+                            {
+                                _cachedCpuThermal = cpuSnap;
+                            }
+                        }
+                        if (_disposed || !_hardwareViewActive)
+                        {
+                            _cpuThermal.Reset();
+                        }
+                    }
+                }
+                catch
+                {
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _cpuTempRefreshRunning, 0);
+                }
+            });
+        }
+    }
+
     private void TriggerAdapterRefreshIfDue(bool isTier1, long nowTickMs)
     {
         if (_disposed) return;
-        long cadenceMs = isTier1 ? 500 : 2000;
+        long cadenceMs = isTier1 ? (_sampleIntervalMs <= 250 ? 250 : 500) : 2000;
         if (_lastAdapterRefreshTick != 0 && (nowTickMs - Volatile.Read(ref _lastAdapterRefreshTick) < cadenceMs))
             return;
 
@@ -1897,10 +2391,32 @@ public sealed class SystemTelemetryEngine : IDisposable
         if (_recentNetCount < _recentNetMbps.Length) _recentNetCount++;
     }
 
-    private CpuTelemetry ComputeCpuTelemetry(int readCount, PdhSampleResult pdh)
+    private CpuTelemetry ComputeCpuTelemetry(int readCount, PdhSampleResult pdh, bool isTier1, long swNowTicks)
     {
         int n = Math.Min(readCount, _topology.Cores.Count);
         var coreSamples = new List<CoreSample>(_topology.Cores.Count);
+
+        bool useSlidingWindow = isTier1 && _sampleIntervalMs < 300;
+        SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION[]? baselineArr = null;
+        int baselineCount = 0;
+
+        lock (_cpuWindowLock)
+        {
+            if (useSlidingWindow &&
+                _cpuWindow.TryGetBaseline(swNowTicks, Stopwatch.Frequency, out int winCount, out var winArr))
+            {
+                baselineArr = winArr;
+                baselineCount = winCount;
+            }
+        }
+
+        bool hasBaseline = baselineArr != null && baselineCount > 0;
+        if (!hasBaseline && _hasPrevCpu)
+        {
+            baselineArr = _prevCpuPerf;
+            baselineCount = _prevCpuPerf.Length;
+            hasBaseline = true;
+        }
 
         double sumTotal = 0;
         double sumActive = 0;
@@ -1922,44 +2438,13 @@ public sealed class SystemTelemetryEngine : IDisposable
 
             double totalPct = 0, userPct = 0, kernelPurePct = 0, dpcPct = 0, isrPct = 0;
 
-            if (_hasPrevCpu && i < n)
+            if (hasBaseline && i < n && i < baselineCount)
             {
-                long dIdle = Math.Max(0, _currCpuPerf[i].IdleTime - _prevCpuPerf[i].IdleTime);
-                long dKernel = Math.Max(0, _currCpuPerf[i].KernelTime - _prevCpuPerf[i].KernelTime);
-                long dUser = Math.Max(0, _currCpuPerf[i].UserTime - _prevCpuPerf[i].UserTime);
-                long dDpc = Math.Max(0, _currCpuPerf[i].DpcTime - _prevCpuPerf[i].DpcTime);
-                long dIsr = Math.Max(0, _currCpuPerf[i].InterruptTime - _prevCpuPerf[i].InterruptTime);
-
-                long dTotal = Math.Max(1, dKernel + dUser);
-                long dActive = Math.Max(0, (dKernel - dIdle) + dUser);
-                long dKernelPure = Math.Max(0, dKernel - dIdle - dDpc - dIsr);
-
-                long sumParts = dUser + dKernelPure + dDpc + dIsr;
-                if (sumParts > dTotal)
-                {
-                    double scale = dTotal / (double)sumParts;
-                    dUser = (long)(dUser * scale);
-                    dKernelPure = (long)(dKernelPure * scale);
-                    dDpc = (long)(dDpc * scale);
-                    dIsr = (long)(dIsr * scale);
-                    dActive = Math.Min(dTotal, dUser + dKernelPure + dDpc + dIsr);
-                }
-
-                totalPct = Math.Clamp((dActive * 100.0) / dTotal, 0.0, 100.0);
-                userPct = Math.Clamp((dUser * 100.0) / dTotal, 0.0, 100.0);
-                kernelPurePct = Math.Clamp((dKernelPure * 100.0) / dTotal, 0.0, 100.0);
-                dpcPct = Math.Clamp((dDpc * 100.0) / dTotal, 0.0, 100.0);
-                isrPct = Math.Clamp((dIsr * 100.0) / dTotal, 0.0, 100.0);
-
-                double partsSum = userPct + kernelPurePct + dpcPct + isrPct;
-                if (partsSum > 100.0)
-                {
-                    double s = 100.0 / partsSum;
-                    userPct *= s;
-                    kernelPurePct *= s;
-                    dpcPct *= s;
-                    isrPct *= s;
-                }
+                CpuPerfSlidingWindow.ComputeDeltaBreakdown(
+                    in _currCpuPerf[i],
+                    in baselineArr![i],
+                    out totalPct, out userPct, out kernelPurePct, out dpcPct, out isrPct,
+                    out long dTotal, out long dActive, out long dUser, out long dKernelPure, out long dDpc, out long dIsr);
 
                 sumTotal += dTotal;
                 sumActive += dActive;
@@ -1991,6 +2476,13 @@ public sealed class SystemTelemetryEngine : IDisposable
         {
             Array.Copy(_currCpuPerf, _prevCpuPerf, readCount);
             _hasPrevCpu = true;
+            if (useSlidingWindow)
+            {
+                lock (_cpuWindowLock)
+                {
+                    _cpuWindow.Record(swNowTicks, _currCpuPerf.AsSpan(0, readCount), Stopwatch.Frequency);
+                }
+            }
         }
 
         double sysTimePct = sumTotal > 0 ? Math.Clamp((sumActive * 100.0) / sumTotal, 0.0, 100.0) : 0.0;
@@ -2020,7 +2512,8 @@ public sealed class SystemTelemetryEngine : IDisposable
             DpcPct: Math.Round(sysDpcPct, 1),
             IsrPct: Math.Round(sysIsrPct, 1),
             PackageTempC: null,
-            Cores: coreSamples);
+            Cores: coreSamples,
+            TempSource: "unavailable");
     }
 
     private CachedSlowPerfSnapshot? RefreshSlowPerfSnapshot()
@@ -2406,6 +2899,7 @@ public sealed class SystemTelemetryEngine : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _hardwareViewActive = false;
         _cts.Cancel();
         SignalWake();
         try { _loopTask?.Wait(1200); } catch { }
@@ -2414,9 +2908,269 @@ public sealed class SystemTelemetryEngine : IDisposable
         _etw.Dispose();
         _meta.Dispose();
         _net.Dispose();
-        _pdh.Dispose();
+        lock (_hwSyncLock)
+        {
+            _cpuThermal.Dispose();
+            _storageTemp.ClearCache();
+            _pdh.Dispose();
+        }
         _ntReader.Dispose();
     }
+
+    private IReadOnlyList<string> GetFixedDriveNamesSnapshot()
+    {
+        var cache = _driveSpaceCache;
+        if (cache.Count > 0)
+            return cache.Keys.ToList();
+
+        var list = new List<string>();
+        try
+        {
+            foreach (var di in DriveInfo.GetDrives())
+            {
+                if (di.DriveType != DriveType.Fixed) continue;
+                try
+                {
+                    if (!di.IsReady) continue;
+                    list.Add(di.Name.TrimEnd('\\').ToUpperInvariant());
+                }
+                catch
+                {
+                }
+            }
+        }
+        catch
+        {
+        }
+        return list;
+    }
+
+    internal int CpuSlidingWindowCountForTest
+    {
+        get { lock (_cpuWindowLock) return _cpuWindow.Count; }
+    }
+
+    internal void InjectCpuThermalForTest(CpuThermalSnapshot snapshot)
+    {
+        _cachedCpuThermal = snapshot;
+    }
+
+    private CpuTelemetry InjectCpuThermal(CpuTelemetry cpu, CpuThermalSnapshot thermal)
+    {
+        if (!_hardwareViewActive || thermal.TempSource == "unavailable")
+            return StripCpuTemperatures(cpu);
+
+        if (thermal.TempSource == "acpi_zone")
+        {
+            // NEVER spoof CoreSample.TempC from ACPI ThermalZone!
+            var cleanCores = cpu.Cores.Any(c => c.TempC.HasValue)
+                ? cpu.Cores.Select(c => c.TempC.HasValue ? c with { TempC = null } : c).ToList()
+                : cpu.Cores;
+            return cpu with
+            {
+                PackageTempC = thermal.PackageTempC,
+                Cores = cleanCores,
+                TempSource = "acpi_zone"
+            };
+        }
+
+        // HWiNFO source: map per-core readings accurately if present
+        bool exactLogicalCount = thermal.CoreTempsC.Count == _topology.LogicalCoreCount;
+        var updatedCores = new List<CoreSample>(cpu.Cores.Count);
+        for (int i = 0; i < cpu.Cores.Count; i++)
+        {
+            var c = cpu.Cores[i];
+            var topo = i < _topology.Cores.Count ? _topology.Cores[i] : null;
+            double? coreTemp = null;
+
+            if (thermal.ClusterCoreTempsC != null &&
+                thermal.ClusterCoreTempsC.TryGetValue(c.Label, out double tCluster))
+            {
+                coreTemp = tCluster;
+            }
+            else if (exactLogicalCount && thermal.CoreTempsC.TryGetValue(c.Index, out double tLogical))
+            {
+                coreTemp = tLogical;
+            }
+            else if (topo != null && thermal.CoreTempsC.TryGetValue(topo.CoreIndex, out double tPhys))
+            {
+                coreTemp = tPhys;
+            }
+            else if (thermal.CoreTempsC.TryGetValue(c.Index, out double tIdx))
+            {
+                coreTemp = tIdx;
+            }
+
+            updatedCores.Add(c.TempC == coreTemp ? c : c with { TempC = coreTemp });
+        }
+
+        return cpu with
+        {
+            PackageTempC = thermal.PackageTempC,
+            Cores = updatedCores,
+            TempSource = thermal.TempSource
+        };
+    }
+
+    private static CpuTelemetry StripCpuTemperatures(CpuTelemetry cpu)
+    {
+        bool anyCoreHasTemp = cpu.Cores.Any(c => c.TempC.HasValue);
+        if (!cpu.PackageTempC.HasValue && cpu.TempSource == "unavailable" && !anyCoreHasTemp)
+            return cpu;
+
+        var strippedCores = anyCoreHasTemp
+            ? cpu.Cores.Select(c => c.TempC.HasValue ? c with { TempC = null } : c).ToList()
+            : cpu.Cores;
+
+        return cpu with
+        {
+            PackageTempC = null,
+            Cores = strippedCores,
+            TempSource = "unavailable"
+        };
+    }
+
+    private DiskTelemetry InjectDiskTemps(
+        DiskTelemetry disk,
+        IReadOnlyDictionary<string, StorageDriveTempReading> temps)
+    {
+        if (!_hardwareViewActive)
+            return StripDiskTemperatures(disk);
+
+        if (disk.Drives.Count == 0 || temps.Count == 0)
+            return disk;
+
+        var updated = new List<DiskDriveTelemetry>(disk.Drives.Count);
+        for (int i = 0; i < disk.Drives.Count; i++)
+        {
+            var d = disk.Drives[i];
+            if (temps.TryGetValue(d.Name, out var r))
+            {
+                updated.Add(d with
+                {
+                    TempC = r.TempC,
+                    TempStatus = r.TempStatus,
+                    TempWarningC = r.WarningTempC,
+                    TempCriticalC = r.CriticalTempC
+                });
+            }
+            else
+            {
+                updated.Add(d with
+                {
+                    TempC = null,
+                    TempStatus = "unsupported",
+                    TempWarningC = null,
+                    TempCriticalC = null
+                });
+            }
+        }
+        return disk with { Drives = updated };
+    }
+
+    private static DiskTelemetry StripDiskTemperatures(DiskTelemetry disk)
+    {
+        bool anyTemp = false;
+        for (int i = 0; i < disk.Drives.Count; i++)
+        {
+            var d = disk.Drives[i];
+            if (d.TempC.HasValue || d.TempStatus != "unsupported" || d.TempWarningC.HasValue || d.TempCriticalC.HasValue)
+            {
+                anyTemp = true;
+                break;
+            }
+        }
+        if (!anyTemp) return disk;
+
+        var cleared = disk.Drives.Select(d => d with
+        {
+            TempC = null,
+            TempStatus = "unsupported",
+            TempWarningC = null,
+            TempCriticalC = null
+        }).ToList();
+        return disk with { Drives = cleared };
+    }
+
+    private ProcessEntry? ResolveSelectedProcess(IReadOnlyList<ProcessEntry> allProcesses, string? selectedKey)
+    {
+        if (allProcesses.Count == 0) return null;
+
+        ProcessEntry? match = null;
+        if (!string.IsNullOrWhiteSpace(selectedKey))
+        {
+            string trimmed = selectedKey.Trim();
+            int colon = trimmed.IndexOf(':');
+            if (colon > 0)
+            {
+                string pidPart = trimmed[..colon].Trim();
+                string ctPart = trimmed[(colon + 1)..].Trim();
+                if (uint.TryParse(pidPart, NumberStyles.Integer, CultureInfo.InvariantCulture, out uint pid) && pid > 0)
+                {
+                    if (long.TryParse(ctPart, NumberStyles.Integer, CultureInfo.InvariantCulture, out long ct) && ct > 0)
+                    {
+                        match = allProcesses.FirstOrDefault(p => p.Pid == pid && p.CreateTime == ct);
+                    }
+                    else
+                    {
+                        match = allProcesses.FirstOrDefault(p => p.Pid == pid);
+                    }
+                }
+            }
+            else if (uint.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out uint pidOnly) && pidOnly > 0)
+            {
+                match = allProcesses.FirstOrDefault(p => p.Pid == pidOnly);
+            }
+        }
+        else
+        {
+            uint? selPid;
+            long? selCt;
+            lock (_selectedProcLock)
+            {
+                selPid = _selectedPid;
+                selCt = _selectedCreateTime;
+            }
+
+            if (selPid is > 0)
+            {
+                if (selCt is > 0)
+                {
+                    match = allProcesses.FirstOrDefault(p => p.Pid == selPid.Value && p.CreateTime == selCt.Value);
+                }
+                else
+                {
+                    match = allProcesses.FirstOrDefault(p => p.Pid == selPid.Value);
+                }
+            }
+        }
+
+        if (match == null) return null;
+        return HydrateSingleCpuHist(match);
+    }
+
+    private ProcessEntry HydrateSingleCpuHist(ProcessEntry entry)
+    {
+        lock (_procScanLock)
+        {
+            if (_procHistory.TryGetValue((entry.Pid, entry.CreateTime), out var ring))
+            {
+                return entry with { CpuHist = ring.CopyCpu() };
+            }
+        }
+        return entry;
+    }
+
+    private static int PriorityClassToBasePriority(uint priorityClass) => priorityClass switch
+    {
+        NativeConstants.IDLE_PRIORITY_CLASS => 4,
+        NativeConstants.BELOW_NORMAL_PRIORITY_CLASS => 6,
+        NativeConstants.NORMAL_PRIORITY_CLASS => 8,
+        NativeConstants.ABOVE_NORMAL_PRIORITY_CLASS => 10,
+        NativeConstants.HIGH_PRIORITY_CLASS => 13,
+        NativeConstants.REALTIME_PRIORITY_CLASS => 24,
+        _ => 8
+    };
 
     private readonly record struct PrevProcSample(
         long UserTime,
@@ -2576,6 +3330,159 @@ public sealed class SystemTelemetryEngine : IDisposable
                 rates[kv.Key] = new PidNetRate(pd, pu, lp);
             }
             return rates;
+        }
+    }
+
+    /// <summary>
+    /// 4-slot physical SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION sliding window (<4 KB)
+    /// used strictly when isTier1 && _sampleIntervalMs < 300 to eliminate Windows 15.625ms
+    /// clock quantization sawtooth by selecting the baseline slot in [260ms, 600ms] closest to 300ms.
+    /// </summary>
+    internal sealed class CpuPerfSlidingWindow
+    {
+        public const int SlotCount = 4;
+        public const double MinBaselineAgeMs = 260.0;
+        public const double MaxBaselineAgeMs = 600.0;
+        public const double TargetBaselineAgeMs = 300.0;
+        public const double MinRecordIntervalMs = 70.0;
+
+        private readonly long[] _timestamps = new long[SlotCount];
+        private readonly int[] _readCounts = new int[SlotCount];
+        private readonly SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION[][] _slots;
+        private int _head;
+        private int _count;
+
+        public CpuPerfSlidingWindow(int coreCapacity)
+        {
+            int cap = Math.Max(1, coreCapacity);
+            _slots = new SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION[SlotCount][];
+            for (int i = 0; i < SlotCount; i++)
+                _slots[i] = new SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION[cap];
+        }
+
+        public int Count => _count;
+
+        public void Clear()
+        {
+            _head = 0;
+            _count = 0;
+            Array.Clear(_timestamps, 0, _timestamps.Length);
+            Array.Clear(_readCounts, 0, _readCounts.Length);
+        }
+
+        public void Record(
+            long timestampTicks,
+            ReadOnlySpan<SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION> currPerf,
+            double stopwatchFrequency = 0)
+        {
+            if (currPerf.IsEmpty) return;
+
+            if (stopwatchFrequency > 0 && _count > 0)
+            {
+                int lastIdx = (_head - 1 + SlotCount) % SlotCount;
+                double elapsedMs = (timestampTicks - _timestamps[lastIdx]) * 1000.0 / stopwatchFrequency;
+                if (elapsedMs >= 0 && elapsedMs < MinRecordIntervalMs)
+                    return;
+            }
+
+            int copyLen = Math.Min(currPerf.Length, _slots[_head].Length);
+            currPerf.Slice(0, copyLen).CopyTo(_slots[_head]);
+            _timestamps[_head] = timestampTicks;
+            _readCounts[_head] = copyLen;
+
+            _head = (_head + 1) % SlotCount;
+            if (_count < SlotCount) _count++;
+        }
+
+        public bool TryGetBaseline(
+            long nowTicks,
+            double stopwatchFrequency,
+            out int readCount,
+            out SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION[] perf)
+        {
+            readCount = 0;
+            perf = Array.Empty<SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION>();
+            if (_count == 0 || stopwatchFrequency <= 0) return false;
+
+            int bestIdx = -1;
+            double bestDist = double.MaxValue;
+
+            for (int i = 0; i < _count; i++)
+            {
+                int slotIdx = (_head - 1 - i + SlotCount * 2) % SlotCount;
+                if (_readCounts[slotIdx] <= 0)
+                    continue;
+
+                double ageMs = (nowTicks - _timestamps[slotIdx]) * 1000.0 / stopwatchFrequency;
+                if (ageMs >= MinBaselineAgeMs && ageMs <= MaxBaselineAgeMs)
+                {
+                    double dist = Math.Abs(ageMs - TargetBaselineAgeMs);
+                    if (dist < bestDist)
+                    {
+                        bestDist = dist;
+                        bestIdx = slotIdx;
+                    }
+                }
+            }
+
+            if (bestIdx < 0) return false;
+
+            readCount = _readCounts[bestIdx];
+            perf = _slots[bestIdx];
+            return true;
+        }
+
+        public static void ComputeDeltaBreakdown(
+            in SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION curr,
+            in SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION prev,
+            out double totalPct,
+            out double userPct,
+            out double kernelPurePct,
+            out double dpcPct,
+            out double isrPct,
+            out long dTotal,
+            out long dActive,
+            out long dUser,
+            out long dKernelPure,
+            out long dDpc,
+            out long dIsr)
+        {
+            long dIdle = Math.Max(0, curr.IdleTime - prev.IdleTime);
+            long dKernel = Math.Max(0, curr.KernelTime - prev.KernelTime);
+            dUser = Math.Max(0, curr.UserTime - prev.UserTime);
+            dDpc = Math.Max(0, curr.DpcTime - prev.DpcTime);
+            dIsr = Math.Max(0, curr.InterruptTime - prev.InterruptTime);
+
+            dTotal = Math.Max(1, dKernel + dUser);
+            dActive = Math.Max(0, (dKernel - dIdle) + dUser);
+            dKernelPure = Math.Max(0, dKernel - dIdle - dDpc - dIsr);
+
+            long sumParts = dUser + dKernelPure + dDpc + dIsr;
+            if (sumParts > dTotal)
+            {
+                double scale = dTotal / (double)sumParts;
+                dUser = (long)(dUser * scale);
+                dKernelPure = (long)(dKernelPure * scale);
+                dDpc = (long)(dDpc * scale);
+                dIsr = (long)(dIsr * scale);
+                dActive = Math.Min(dTotal, dUser + dKernelPure + dDpc + dIsr);
+            }
+
+            totalPct = Math.Clamp((dActive * 100.0) / dTotal, 0.0, 100.0);
+            userPct = Math.Clamp((dUser * 100.0) / dTotal, 0.0, 100.0);
+            kernelPurePct = Math.Clamp((dKernelPure * 100.0) / dTotal, 0.0, 100.0);
+            dpcPct = Math.Clamp((dDpc * 100.0) / dTotal, 0.0, 100.0);
+            isrPct = Math.Clamp((dIsr * 100.0) / dTotal, 0.0, 100.0);
+
+            double partsSum = userPct + kernelPurePct + dpcPct + isrPct;
+            if (partsSum > 100.0)
+            {
+                double s = 100.0 / partsSum;
+                userPct *= s;
+                kernelPurePct *= s;
+                dpcPct *= s;
+                isrPct *= s;
+            }
         }
     }
 }

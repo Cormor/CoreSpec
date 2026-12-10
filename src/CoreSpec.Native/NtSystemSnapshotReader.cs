@@ -175,51 +175,8 @@ public sealed unsafe class NtSystemSnapshotReader : IDisposable
                 imageName = pid == 4 ? "System" : $"PID {pid}";
             }
 
-            // Suspended check:
-            // - Never true for 0-thread pseudo-processes (Idle, Registry, Memory Compression) or PID 0/4.
-            // - Every thread must be in Waiting state (ThreadState == 5).
-            // - Normal NtSuspendProcess moves all user/alertable threads to WaitReason 5 (Suspended) or 12 (WrSuspended);
-            //   threads blocked in uninterruptible synchronous kernel I/O (e.g., ReadFile on pipe) remain in WaitReason 0 (Executive)
-            //   while their process freeze count is incremented. Accept either 100% Suspended/WrSuspended, or >=50% Suspended/WrSuspended
-            //   with remaining threads strictly blocked in WaitReason 0 (Executive).
-            bool isSuspended = false;
-            if (numberOfThreads > 0 && pid != 0 && pid != 4)
-            {
-                uint suspendedThreads = 0;
-                uint executiveIoWaitThreads = 0;
-                bool allEligible = true;
-                byte* threadPtr = entry + ProcessHeaderSize;
-                for (uint t = 0; t < numberOfThreads; t++)
-                {
-                    uint threadState = *(uint*)(threadPtr + 0x44);
-                    uint waitReason = *(uint*)(threadPtr + 0x48);
-                    if (threadState != 5)
-                    {
-                        allEligible = false;
-                        break;
-                    }
-                    if (waitReason == 5 || waitReason == 12)
-                    {
-                        suspendedThreads++;
-                    }
-                    else if (waitReason == 0)
-                    {
-                        executiveIoWaitThreads++;
-                    }
-                    else
-                    {
-                        allEligible = false;
-                        break;
-                    }
-                    threadPtr += ThreadStructSize;
-                }
-
-                isSuspended = allEligible &&
-                    suspendedThreads > 0 &&
-                    (executiveIoWaitThreads == 0 || suspendedThreads * 2 >= numberOfThreads);
-            }
-
             // Clamp negative counters defensively
+            bool isSuspended = EvaluateThreadsSuspended(entry, pid, numberOfThreads);
             if (workingSetPrivate < 0) workingSetPrivate = 0;
             if (readTransfer < 0) readTransfer = 0;
             if (writeTransfer < 0) writeTransfer = 0;
@@ -253,6 +210,151 @@ public sealed unsafe class NtSystemSnapshotReader : IDisposable
         }
 
         return output.Count;
+    }
+
+    internal static unsafe bool EvaluateThreadsSuspended(byte* entry, uint pid, uint numberOfThreads)
+    {
+        // - Never true for 0-thread pseudo-processes (Idle, Registry, Memory Compression) or PID 0/4.
+        // - Every thread must be in Waiting state (ThreadState == 5).
+        // - Normal NtSuspendProcess moves all user/alertable threads to WaitReason 5 (Suspended) or 12 (WrSuspended);
+        //   threads blocked in uninterruptible synchronous kernel I/O (e.g., ReadFile on pipe) remain in WaitReason 0 (Executive)
+        //   while their process freeze count is incremented. Accept either 100% Suspended/WrSuspended, or >=50% Suspended/WrSuspended
+        //   with remaining threads strictly blocked in WaitReason 0 (Executive).
+        if (numberOfThreads == 0 || pid == 0 || pid == 4)
+            return false;
+
+        uint suspendedThreads = 0;
+        uint executiveIoWaitThreads = 0;
+        byte* threadPtr = entry + ProcessHeaderSize;
+        for (uint t = 0; t < numberOfThreads; t++)
+        {
+            uint threadState = *(uint*)(threadPtr + 0x44);
+            uint waitReason = *(uint*)(threadPtr + 0x48);
+            if (threadState != 5)
+                return false;
+
+            if (waitReason == 5 || waitReason == 12)
+                suspendedThreads++;
+            else if (waitReason == 0)
+                executiveIoWaitThreads++;
+            else
+                return false;
+
+            threadPtr += ThreadStructSize;
+        }
+
+        return suspendedThreads > 0 &&
+               (executiveIoWaitThreads == 0 || suspendedThreads * 2 >= numberOfThreads);
+    }
+
+    /// <summary>
+    /// Thread-safe, on-demand single-process kernel state probe using SystemProcessInformation.
+    /// Returns true if OS process snapshot was successfully read; processFound indicates whether
+    /// the target (pid, expectedCreateTime) is currently alive.
+    /// </summary>
+    public static bool TryReadSingleProcessState(
+        uint pid,
+        long expectedCreateTime,
+        out bool isSuspended,
+        out int basePriority,
+        out long actualCreateTime,
+        out bool processFound)
+    {
+        isSuspended = false;
+        basePriority = 8;
+        actualCreateTime = 0;
+        processFound = false;
+
+        if (pid == 0)
+            return true;
+
+        uint bufSize = InitialProcBufSize;
+        IntPtr buf = Marshal.AllocHGlobal((int)bufSize);
+        try
+        {
+            uint returnedLength = 0;
+            int status = NativeConstants.STATUS_INFO_LENGTH_MISMATCH;
+
+            for (int attempt = 0; attempt < 8; attempt++)
+            {
+                status = NtApi.NtQuerySystemInformation(
+                    NativeConstants.SystemProcessInformation,
+                    buf,
+                    bufSize,
+                    out returnedLength);
+
+                if (status == NativeConstants.STATUS_SUCCESS)
+                    break;
+
+                if (status == NativeConstants.STATUS_INFO_LENGTH_MISMATCH)
+                {
+                    ulong grown = Math.Max((ulong)returnedLength + 256 * 1024, (ulong)(bufSize * 1.5));
+                    if (grown > MaxProcBufSize)
+                        return false;
+
+                    uint nextSize = (uint)grown;
+                    buf = Marshal.ReAllocHGlobal(buf, (IntPtr)nextSize);
+                    bufSize = nextSize;
+                    continue;
+                }
+
+                return false;
+            }
+
+            if (status != NativeConstants.STATUS_SUCCESS || returnedLength < ProcessHeaderSize)
+                return false;
+
+            byte* basePtr = (byte*)buf;
+            long totalLen = returnedLength;
+            long offset = 0;
+            int safetyEntries = 0;
+
+            while (offset >= 0 && offset + ProcessHeaderSize <= totalLen && safetyEntries < 65536)
+            {
+                safetyEntries++;
+                byte* entry = basePtr + offset;
+
+                uint nextEntryOffset = *(uint*)(entry + 0x00);
+                uint numberOfThreads = *(uint*)(entry + 0x04);
+                long threadsEnd = offset + ProcessHeaderSize + (long)numberOfThreads * ThreadStructSize;
+                if (threadsEnd > totalLen)
+                    break;
+
+                uint entryPid = unchecked((uint)(*(nuint*)(entry + 0x50)));
+                if (entryPid == pid)
+                {
+                    long createTime = *(long*)(entry + 0x20);
+                    if (expectedCreateTime <= 0 || createTime == expectedCreateTime)
+                    {
+                        actualCreateTime = createTime;
+                        basePriority = *(int*)(entry + 0x48);
+                        isSuspended = EvaluateThreadsSuspended(entry, entryPid, numberOfThreads);
+                        processFound = true;
+                        return true;
+                    }
+                }
+
+                if (nextEntryOffset == 0)
+                    break;
+
+                long nextOffset = offset + nextEntryOffset;
+                if (nextOffset <= offset || nextOffset + ProcessHeaderSize > totalLen)
+                    break;
+
+                offset = nextOffset;
+            }
+
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            if (buf != IntPtr.Zero)
+                Marshal.FreeHGlobal(buf);
+        }
     }
 
     public bool TryReadSystemPerformance(out SystemPerformanceFastSample sample)

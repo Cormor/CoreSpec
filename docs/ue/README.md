@@ -4,7 +4,7 @@
 
 ## 当前版本与架构基线
 
-- **版本**：`v1.2.0`
+- **版本**：`v1.3.0`（PE `1.3.0.0`）
 - **交付形态**：Windows x64 自包含免安装单文件 `CoreSpec.exe`（`.NET 6.0` `net6.0-windows` x64 `WinExe`，无黑框，通过 `-p:CoreSpecSingleFile=true` 启用 `<SelfContained>true</SelfContained>` + `<PublishSingleFile>true</PublishSingleFile>` + `<IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>`，常规 `dotnet test` 可直接引用宿主项目零冲突），内嵌前端资源与 `LixingComponents` 锁定导出包（Web `0.3.1` / `24429b9`）及 `ui/corespec-theme-overrides.css` 纯 Hex 高对比主题覆写层，复用 Windows 11 自带 WebView2 Runtime。
 - **技术栈选型依据（对齐 `delivery.md` 第 5 节）**：
   - 不选 Compose Desktop/JVM：作为系统级资源监视器，常驻托盘态必须满足 `< 0.10% CPU`、`0% GPU`、`< 40 MB` 内存，而 JVM + Skiko 启动即驻留 150+ MB 与常驻 GPU 合成上下文，关窗难以释放且易与后台 GPU 图形大户冲突；
@@ -18,10 +18,10 @@
 
 | 模块文档 | 职责范围 | 核心源码对应 |
 | --- | --- | --- |
-| [遥测采集、指标口径与 60s 回放](telemetry-and-metrics.md) | 异构核识别、CPU 双口径与等效核数、`SYSTEM_PROCESS_INFORMATION` 单次批采、内存六分区、PDH 盘符与 GPU、网卡与 IPv4/IPv6 端口三域切片、60s 环形缓冲、诚实边界 | `src/CoreSpec.Native/`、`src/CoreSpec.Telemetry/` |
-| [L0 托盘、L1 原生 HUD 与 L2 生命周期](tray-and-lifecycle.md) | 单实例 Mutex+NamedPipe、跨 IL 全现场交接（`handoff-<32hex>.json` / `QUIT_HANDOFF` / `QUIT_HANDOFF_AUTOSTART`）、手动默认提权、L0 4 样式动态托盘（`DestroyIcon` 零泄漏）、`TaskbarCreated` UIPI 放行与重建、L1 原生 HUD 权限微标与动作胶囊、L2 WebView2 状态机与 `corespec.localhost` 安全桥 | `src/CoreSpec.Host/` |
-| [L2 3D 光学主控台与人因交互](main-console-and-viz.md) | 3D 20 核热力晶格、3D 压力地形/2.5D 总线流、内存双舱/树图、磁盘热环、网络拓扑、悬停锁序、`Space` 冻结、27 列表格引擎、顶栏权限胶囊与独立断点、四类就地恢复与设置控件 | `ui/` |
-| [进程控制护栏、启动项、服务与开机自启](process-control-and-governance.md) | 单句柄 `(pid, createTime)` 绑定、L3+`IsProcessCritical`+`dwm.exe` 保护锁、`TokenPrivilegeHelper`、管理员下 `explorer.exe` 脱权重启、挂起账本、亲和性/效率模式/优先级、`OpenFileLocation` 逗号免疫、启动项/SCM 服务、Task Scheduler 2.0 COM 三态自启、`--task-op` 与 `--uninstall` | `src/CoreSpec.Control/` |
+| [遥测采集、指标口径与 60s 回放](telemetry-and-metrics.md) | 异构核识别、300ms 4 槽去量子化滑窗、CPU 双口径与等效核数、`SYSTEM_PROCESS_INFORMATION` 单次批采、内存六分区、PDH 盘符与独立 `_gpuArrayBuf`、三层硬件温度（NVML/IOCTL/HWiNFO+ACPI 反假温）、网卡与精确 `:port` 筛选、60s 环形缓冲、`SelectedProcess` 与控制态实测 | `src/CoreSpec.Native/`、`src/CoreSpec.Telemetry/` |
+| [L0 托盘、L1 原生 HUD 与 L2 生命周期](tray-and-lifecycle.md) | 单实例 Mutex+NamedPipe、跨 IL 全现场交接（`handoff-<32hex>.json` / `QUIT_HANDOFF` / `QUIT_HANDOFF_AUTOSTART`）、手动默认提权、L0 4 样式动态托盘（`DestroyIcon` 零泄漏）、`TaskbarCreated` UIPI 放行与重建、L1 原生 HUD 权限微标与 4Hz 重绘节流、L2 WebView2 状态机、托盘设置同步事件与 `corespec.localhost` 安全桥 | `src/CoreSpec.Host/` |
+| [L2 3D 光学主控台与人因交互](main-console-and-viz.md) | 3D/2D 晶格统一按需 rAF 时钟、`0.1s` 全站丝滑过渡与 4Hz 数字稳读、全站 7+1 表横向滚动条亚像素无溢出自动隐藏、启动/服务 `⋯` 零裁切菜单、硬件页三层温度摘要、27 列表格引擎、18 项 P1+P2 全站控件闭环与「状态—关联影响矩阵」 | `ui/` |
+| [进程控制护栏、启动项、服务与开机自启](process-control-and-governance.md) | 单句柄 `(pid, createTime)` 绑定、L3+`IsProcessCritical`+`dwm.exe` 保护锁、`TokenPrivilegeHelper`、管理员下 `explorer.exe` 脱权重启、挂起账本与 `process.suspendedLedger`、控制后内核态实时回测（`RefreshProcessControlState`）、亲和性/效率模式/优先级、`OpenFileLocation` 逗号免疫与 `startup.openLocation`、启动项/SCM 服务与 `service.restart`、Task Scheduler 2.0 COM 三态自启、`--task-op` 与 `--uninstall` | `src/CoreSpec.Control/` |
 
 ## 变更门禁
 

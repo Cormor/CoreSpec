@@ -27,6 +27,7 @@ public sealed record PdhLogicalDiskSample(
 /// </summary>
 public sealed unsafe class PdhTelemetryCollector : IDisposable
 {
+    private readonly object _fastLock = new();
     private IntPtr _query;
     private IntPtr _hCpuUtility;
     private IntPtr _hCpuPerfArray;
@@ -54,16 +55,19 @@ public sealed unsafe class PdhTelemetryCollector : IDisposable
     private uint _diskArrayBufSize;
     private volatile IReadOnlyList<PdhLogicalDiskSample> _cachedDisks = Array.Empty<PdhLogicalDiskSample>();
 
-    // On-demand GPU query + NVML
+    // On-demand GPU query + NVML (strictly isolated _gpuArrayBuf to prevent P0 data race with _arrayBuf)
     private readonly object _gpuLock = new();
     private bool _gpuEnabled;
     private IntPtr _gpuQuery;
     private IntPtr _hGpuUtilArray;
     private IntPtr _hGpuMemArray;
+    private IntPtr _gpuArrayBuf;
+    private uint _gpuArrayBufSize;
+    private bool _gpuPdhInitAttempted;
     private NvmlReader? _nvml;
 
     private bool _warmedUp;
-    private bool _disposed;
+    private volatile bool _disposed;
 
     public PdhTelemetryCollector()
     {
@@ -122,44 +126,47 @@ public sealed unsafe class PdhTelemetryCollector : IDisposable
     {
         var corePerf = new Dictionary<int, double>();
 
-        if (_disposed || _query == IntPtr.Zero)
+        lock (_fastLock)
         {
-            return new PdhSampleResult(null, corePerf, null, null, null, _cachedDisks);
-        }
-
-        if (!_warmedUp)
-        {
-            PdhApi.PdhCollectQueryData(_query);
-            _warmedUp = true;
-        }
-
-        if (PdhApi.PdhCollectQueryData(_query) != 0)
-        {
-            return new PdhSampleResult(null, corePerf, null, null, null, _cachedDisks);
-        }
-
-        double? cpuUtil = ReadScalar(_hCpuUtility, NativeConstants.PDH_FMT_DOUBLE | NativeConstants.PDH_FMT_NOCAP100);
-        if (cpuUtil.HasValue) cpuUtil = Math.Clamp(cpuUtil.Value, 0.0, 200.0);
-
-        ReadArray(_hCpuPerfArray, NativeConstants.PDH_FMT_DOUBLE | NativeConstants.PDH_FMT_NOCAP100,
-            ref _arrayBuf, ref _arrayBufSize, (name, val) =>
+            if (_disposed || _query == IntPtr.Zero || _arrayBuf == IntPtr.Zero)
             {
-                if (TryParseProcessorInstance(name, out int idx))
+                return new PdhSampleResult(null, corePerf, null, null, null, _cachedDisks);
+            }
+
+            if (!_warmedUp)
+            {
+                PdhApi.PdhCollectQueryData(_query);
+                _warmedUp = true;
+            }
+
+            if (PdhApi.PdhCollectQueryData(_query) != 0)
+            {
+                return new PdhSampleResult(null, corePerf, null, null, null, _cachedDisks);
+            }
+
+            double? cpuUtil = ReadScalar(_hCpuUtility, NativeConstants.PDH_FMT_DOUBLE | NativeConstants.PDH_FMT_NOCAP100);
+            if (cpuUtil.HasValue) cpuUtil = Math.Clamp(cpuUtil.Value, 0.0, 200.0);
+
+            ReadArray(_hCpuPerfArray, NativeConstants.PDH_FMT_DOUBLE | NativeConstants.PDH_FMT_NOCAP100,
+                ref _arrayBuf, ref _arrayBufSize, (name, val) =>
                 {
-                    corePerf[idx] = Math.Clamp(val, 5.0, 250.0);
-                }
-            });
+                    if (TryParseProcessorInstance(name, out int idx))
+                    {
+                        corePerf[idx] = Math.Clamp(val, 5.0, 250.0);
+                    }
+                });
 
-        double? sCore = ReadScalar(_hStandbyCore, NativeConstants.PDH_FMT_DOUBLE);
-        double? sNorm = ReadScalar(_hStandbyNormal, NativeConstants.PDH_FMT_DOUBLE);
-        double? sResv = ReadScalar(_hStandbyReserve, NativeConstants.PDH_FMT_DOUBLE);
-        double? standby = (sCore.HasValue && sNorm.HasValue && sResv.HasValue)
-            ? Math.Max(0.0, sCore.Value + sNorm.Value + sResv.Value)
-            : null;
-        double? freeBytes = ReadScalar(_hFreeZero, NativeConstants.PDH_FMT_DOUBLE);
-        double? modBytes = ReadScalar(_hModified, NativeConstants.PDH_FMT_DOUBLE);
+            double? sCore = ReadScalar(_hStandbyCore, NativeConstants.PDH_FMT_DOUBLE);
+            double? sNorm = ReadScalar(_hStandbyNormal, NativeConstants.PDH_FMT_DOUBLE);
+            double? sResv = ReadScalar(_hStandbyReserve, NativeConstants.PDH_FMT_DOUBLE);
+            double? standby = (sCore.HasValue && sNorm.HasValue && sResv.HasValue)
+                ? Math.Max(0.0, sCore.Value + sNorm.Value + sResv.Value)
+                : null;
+            double? freeBytes = ReadScalar(_hFreeZero, NativeConstants.PDH_FMT_DOUBLE);
+            double? modBytes = ReadScalar(_hModified, NativeConstants.PDH_FMT_DOUBLE);
 
-        return new PdhSampleResult(cpuUtil, corePerf, standby, freeBytes, modBytes, _cachedDisks);
+            return new PdhSampleResult(cpuUtil, corePerf, standby, freeBytes, modBytes, _cachedDisks);
+        }
     }
 
     public IReadOnlyList<PdhLogicalDiskSample> RefreshDiskSamples()
@@ -203,15 +210,19 @@ public sealed unsafe class PdhTelemetryCollector : IDisposable
 
             if (enabled)
             {
+                if (_gpuArrayBuf == IntPtr.Zero)
+                {
+                    _gpuArrayBufSize = 64 * 1024;
+                    _gpuArrayBuf = Marshal.AllocHGlobal((int)_gpuArrayBufSize);
+                }
+
                 _nvml = new NvmlReader();
                 bool nvmlReady = _nvml.TryInitialize();
 
                 // Short-circuit PDH \GPU Engine(*) when NVML is available to eliminate P95 641ms spikes
-                if (!nvmlReady && PdhApi.PdhOpenQueryW(null, IntPtr.Zero, out _gpuQuery) == 0)
+                if (!nvmlReady)
                 {
-                    TryAddCounter(_gpuQuery, @"\GPU Engine(*)\Utilization Percentage", out _hGpuUtilArray);
-                    TryAddCounter(_gpuQuery, @"\GPU Adapter Memory(*)\Dedicated Usage", out _hGpuMemArray);
-                    PdhApi.PdhCollectQueryData(_gpuQuery);
+                    EnsureGpuPdhQueryInitializedLocked();
                 }
             }
             else
@@ -232,7 +243,7 @@ public sealed unsafe class PdhTelemetryCollector : IDisposable
 
             var devices = new List<GpuDeviceTelemetry>();
 
-            // Prefer read-only NVML (from System32) for NVIDIA GPUs
+            // Prefer read-only NVML (from System32 / verified NVSMI) for NVIDIA GPUs
             if (_nvml != null && _nvml.IsAvailable)
             {
                 var nvmlList = _nvml.ReadAll();
@@ -247,21 +258,30 @@ public sealed unsafe class PdhTelemetryCollector : IDisposable
                         VramUsedGb: g.VramUsedBytes.HasValue ? Math.Round(g.VramUsedBytes.Value / (1024.0 * 1024 * 1024), 2) : null,
                         VramTotalGb: g.VramTotalBytes.HasValue ? Math.Round(g.VramTotalBytes.Value / (1024.0 * 1024 * 1024), 2) : null,
                         TempC: g.TemperatureC,
-                        PowerWatts: g.PowerWatts));
+                        PowerWatts: g.PowerWatts,
+                        TempSource: g.TemperatureC.HasValue ? "nvml" : "unavailable"));
                 }
             }
 
-            // Fallback to PDH GPU Engine / Adapter Memory if NVML not present
-            if (devices.Count == 0 && _gpuQuery != IntPtr.Zero && PdhApi.PdhCollectQueryData(_gpuQuery) == 0)
+            // Lazy-init PDH GPU fallback if NVML is absent OR returned 0 devices
+            if (devices.Count == 0 && _gpuQuery == IntPtr.Zero && !_gpuPdhInitAttempted)
+            {
+                if (EnsureGpuPdhQueryInitializedLocked())
+                {
+                    Thread.Sleep(25);
+                }
+            }
+
+            if (devices.Count == 0 && _gpuQuery != IntPtr.Zero && _gpuArrayBuf != IntPtr.Zero && PdhApi.PdhCollectQueryData(_gpuQuery) == 0)
             {
                 double maxEngine = 0;
-                ReadArray(_hGpuUtilArray, NativeConstants.PDH_FMT_DOUBLE, ref _arrayBuf, ref _arrayBufSize, (_, v) =>
+                ReadArray(_hGpuUtilArray, NativeConstants.PDH_FMT_DOUBLE, ref _gpuArrayBuf, ref _gpuArrayBufSize, (_, v) =>
                 {
                     if (v > maxEngine && v <= 100.0) maxEngine = v;
                 });
 
                 double dedicatedBytes = 0;
-                ReadArray(_hGpuMemArray, NativeConstants.PDH_FMT_DOUBLE, ref _arrayBuf, ref _arrayBufSize, (_, v) =>
+                ReadArray(_hGpuMemArray, NativeConstants.PDH_FMT_DOUBLE, ref _gpuArrayBuf, ref _gpuArrayBufSize, (_, v) =>
                 {
                     if (v > dedicatedBytes) dedicatedBytes = v;
                 });
@@ -275,11 +295,36 @@ public sealed unsafe class PdhTelemetryCollector : IDisposable
                     VramUsedGb: dedicatedBytes > 0 ? Math.Round(dedicatedBytes / (1024.0 * 1024 * 1024), 2) : null,
                     VramTotalGb: null,
                     TempC: null,
-                    PowerWatts: null));
+                    PowerWatts: null,
+                    TempSource: "unavailable"));
             }
 
             return new GpuTelemetry(true, devices);
         }
+    }
+
+    private bool EnsureGpuPdhQueryInitializedLocked()
+    {
+        if (_gpuQuery != IntPtr.Zero) return true;
+        if (_gpuPdhInitAttempted) return false;
+        _gpuPdhInitAttempted = true;
+
+        if (_gpuArrayBuf == IntPtr.Zero)
+        {
+            _gpuArrayBufSize = 64 * 1024;
+            _gpuArrayBuf = Marshal.AllocHGlobal((int)_gpuArrayBufSize);
+        }
+
+        if (PdhApi.PdhOpenQueryW(null, IntPtr.Zero, out _gpuQuery) == 0)
+        {
+            TryAddCounter(_gpuQuery, @"\GPU Engine(*)\Utilization Percentage", out _hGpuUtilArray);
+            TryAddCounter(_gpuQuery, @"\GPU Adapter Memory(*)\Dedicated Usage", out _hGpuMemArray);
+            PdhApi.PdhCollectQueryData(_gpuQuery);
+            return true;
+        }
+
+        _gpuQuery = IntPtr.Zero;
+        return false;
     }
 
     private void CloseGpuResourcesLocked()
@@ -291,6 +336,13 @@ public sealed unsafe class PdhTelemetryCollector : IDisposable
             _hGpuUtilArray = IntPtr.Zero;
             _hGpuMemArray = IntPtr.Zero;
         }
+        if (_gpuArrayBuf != IntPtr.Zero)
+        {
+            Marshal.FreeHGlobal(_gpuArrayBuf);
+            _gpuArrayBuf = IntPtr.Zero;
+            _gpuArrayBufSize = 0;
+        }
+        _gpuPdhInitAttempted = false;
         _nvml?.Dispose();
         _nvml = null;
     }
@@ -400,34 +452,56 @@ public sealed unsafe class PdhTelemetryCollector : IDisposable
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
-        lock (_gpuLock)
+        lock (_fastLock)
         {
-            _gpuEnabled = false;
-            CloseGpuResourcesLocked();
-        }
-        if (_query != IntPtr.Zero)
-        {
-            PdhApi.PdhCloseQuery(_query);
-            _query = IntPtr.Zero;
-        }
-        if (_arrayBuf != IntPtr.Zero)
-        {
-            Marshal.FreeHGlobal(_arrayBuf);
-            _arrayBuf = IntPtr.Zero;
-        }
-        lock (_diskLock)
-        {
-            if (_diskQuery != IntPtr.Zero)
+            lock (_gpuLock)
             {
-                PdhApi.PdhCloseQuery(_diskQuery);
-                _diskQuery = IntPtr.Zero;
-            }
-            if (_diskArrayBuf != IntPtr.Zero)
-            {
-                Marshal.FreeHGlobal(_diskArrayBuf);
-                _diskArrayBuf = IntPtr.Zero;
+                lock (_diskLock)
+                {
+                    if (_disposed) return;
+                    _disposed = true;
+
+                    _gpuEnabled = false;
+                    CloseGpuResourcesLocked();
+
+                    if (_query != IntPtr.Zero)
+                    {
+                        PdhApi.PdhCloseQuery(_query);
+                        _query = IntPtr.Zero;
+                        _hCpuUtility = IntPtr.Zero;
+                        _hCpuPerfArray = IntPtr.Zero;
+                        _hStandbyCore = IntPtr.Zero;
+                        _hStandbyNormal = IntPtr.Zero;
+                        _hStandbyReserve = IntPtr.Zero;
+                        _hFreeZero = IntPtr.Zero;
+                        _hModified = IntPtr.Zero;
+                    }
+                    if (_arrayBuf != IntPtr.Zero)
+                    {
+                        Marshal.FreeHGlobal(_arrayBuf);
+                        _arrayBuf = IntPtr.Zero;
+                        _arrayBufSize = 0;
+                    }
+
+                    if (_diskQuery != IntPtr.Zero)
+                    {
+                        PdhApi.PdhCloseQuery(_diskQuery);
+                        _diskQuery = IntPtr.Zero;
+                        _hDiskReadBytes = IntPtr.Zero;
+                        _hDiskWriteBytes = IntPtr.Zero;
+                        _hDiskReads = IntPtr.Zero;
+                        _hDiskWrites = IntPtr.Zero;
+                        _hDiskLatency = IntPtr.Zero;
+                        _hDiskQueue = IntPtr.Zero;
+                        _hDiskTime = IntPtr.Zero;
+                    }
+                    if (_diskArrayBuf != IntPtr.Zero)
+                    {
+                        Marshal.FreeHGlobal(_diskArrayBuf);
+                        _diskArrayBuf = IntPtr.Zero;
+                        _diskArrayBufSize = 0;
+                    }
+                }
             }
         }
     }

@@ -237,6 +237,7 @@ public sealed class ProcessMetadataCache : IDisposable
         string priorityName = "未知";
         bool isCritical = false;
         bool isEcoMode = false;
+        bool effectiveSuspended = isSuspended;
 
         var cached = GetOrSchedule(pid, createTime);
         if (cached != null)
@@ -280,7 +281,12 @@ public sealed class ProcessMetadataCache : IDisposable
 
                         uint pri = Kernel32Api.GetPriorityClass(hProc);
                         priorityName = PriorityToLabel(pri);
-                        isEcoMode = pri == NativeConstants.IDLE_PRIORITY_CLASS;
+                        isEcoMode = QueryIsEcoMode(hProc, pri);
+
+                        if (NtSystemSnapshotReader.TryReadSingleProcessState(pid, createTime, out bool actualSuspended, out _, out _, out bool foundInOs) && foundInOs)
+                        {
+                            effectiveSuspended = actualSuspended;
+                        }
 
                         // On-demand command line via NtQueryInformationProcess(ProcessCommandLineInformation = 60)
                         (cmdLine, cmdDenied, cmdDenyReason) = QueryCommandLine(hProc);
@@ -333,7 +339,7 @@ public sealed class ProcessMetadataCache : IDisposable
             SystemAffinityMask: sysMask,
             PriorityName: priorityName,
             IsCritical: isCritical,
-            IsSuspended: isSuspended,
+            IsSuspended: effectiveSuspended,
             IsEcoMode: isEcoMode,
             RiskLevel: isCritical ? "L3" : riskLevel,
             Services: GetServicesForPid(pid),
@@ -488,6 +494,34 @@ public sealed class ProcessMetadataCache : IDisposable
         {
             Marshal.FreeHGlobal(buf);
         }
+    }
+
+    internal void UpdateCachedAffinityMask(uint pid, long createTime, ulong affinityMask)
+    {
+        if (pid <= 4 || createTime <= 0) return;
+        var key = new ProcKey(pid, createTime);
+        if (_procCache.TryGetValue(key, out var existing))
+        {
+            _procCache[key] = existing with { AffinityMask = affinityMask };
+        }
+    }
+
+    internal static bool QueryIsEcoMode(IntPtr hProc, uint priorityClass)
+    {
+        var state = new PROCESS_POWER_THROTTLING_STATE
+        {
+            Version = NativeConstants.PROCESS_POWER_THROTTLING_CURRENT_VERSION
+        };
+        if (Kernel32Api.GetProcessInformation(
+                hProc,
+                NativeConstants.ProcessPowerThrottling,
+                ref state,
+                (uint)Marshal.SizeOf<PROCESS_POWER_THROTTLING_STATE>()) &&
+            (state.StateMask & NativeConstants.PROCESS_POWER_THROTTLING_EXECUTION_SPEED) != 0)
+        {
+            return true;
+        }
+        return priorityClass == NativeConstants.IDLE_PRIORITY_CLASS;
     }
 
     public static string PriorityToLabel(uint priorityClass) => priorityClass switch

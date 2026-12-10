@@ -1,6 +1,9 @@
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Net;
 using System.Runtime.InteropServices;
+using System.Text;
+using CoreSpec.Control;
 using CoreSpec.Native;
 using CoreSpec.Telemetry;
 using Xunit;
@@ -21,6 +24,31 @@ public class TelemetryEngineTests
         Assert.Equal(56, sizeof(MIB_TCP6ROW_OWNER_PID));
         Assert.Equal(12, sizeof(MIB_UDPROW_OWNER_PID));
         Assert.Equal(28, sizeof(MIB_UDP6ROW_OWNER_PID));
+        Assert.Equal(12, sizeof(STORAGE_PROPERTY_QUERY));
+        Assert.Equal(24, sizeof(DISK_EXTENT));
+        Assert.Equal(32, sizeof(VOLUME_DISK_EXTENTS));
+        Assert.Equal(16, sizeof(STORAGE_TEMPERATURE_INFO));
+        Assert.Equal(40, sizeof(STORAGE_TEMPERATURE_DATA_DESCRIPTOR));
+        Assert.Equal(48, sizeof(MEMORY_BASIC_INFORMATION));
+        Assert.Equal(44, sizeof(HWiNFO_SENSORS_SHARED_MEM2));
+        Assert.Equal(264, sizeof(HWiNFO_SENSORS_SENSOR_ELEMENT));
+        Assert.Equal(316, sizeof(HWiNFO_SENSORS_READING_ELEMENT));
+
+        Assert.Equal(8, (int)Marshal.OffsetOf<DISK_EXTENT>(nameof(DISK_EXTENT.StartingOffset)));
+        Assert.Equal(8, (int)Marshal.OffsetOf<VOLUME_DISK_EXTENTS>(nameof(VOLUME_DISK_EXTENTS.Extents)));
+        Assert.Equal(8, (int)Marshal.OffsetOf<STORAGE_TEMPERATURE_DATA_DESCRIPTOR>(nameof(STORAGE_TEMPERATURE_DATA_DESCRIPTOR.CriticalTemperature)));
+        Assert.Equal(10, (int)Marshal.OffsetOf<STORAGE_TEMPERATURE_DATA_DESCRIPTOR>(nameof(STORAGE_TEMPERATURE_DATA_DESCRIPTOR.WarningTemperature)));
+        Assert.Equal(12, (int)Marshal.OffsetOf<STORAGE_TEMPERATURE_DATA_DESCRIPTOR>(nameof(STORAGE_TEMPERATURE_DATA_DESCRIPTOR.InfoCount)));
+        Assert.Equal(24, (int)Marshal.OffsetOf<STORAGE_TEMPERATURE_DATA_DESCRIPTOR>(nameof(STORAGE_TEMPERATURE_DATA_DESCRIPTOR.TemperatureInfo)));
+
+        // HWiNFO Pack=1 critical offsets (prevents 4B misalignment bugs)
+        Assert.Equal(0x0C, (int)Marshal.OffsetOf<HWiNFO_SENSORS_SHARED_MEM2>(nameof(HWiNFO_SENSORS_SHARED_MEM2.poll_time)));
+        Assert.Equal(0x14, (int)Marshal.OffsetOf<HWiNFO_SENSORS_SHARED_MEM2>(nameof(HWiNFO_SENSORS_SHARED_MEM2.dwOffsetOfSensorSection)));
+        Assert.Equal(0x20, (int)Marshal.OffsetOf<HWiNFO_SENSORS_SHARED_MEM2>(nameof(HWiNFO_SENSORS_SHARED_MEM2.dwOffsetOfReadingSection)));
+        Assert.Equal(0x24, (int)Marshal.OffsetOf<HWiNFO_SENSORS_SHARED_MEM2>(nameof(HWiNFO_SENSORS_SHARED_MEM2.dwSizeOfReadingElement)));
+        Assert.Equal(0x0C, (int)Marshal.OffsetOf<HWiNFO_SENSORS_READING_ELEMENT>(nameof(HWiNFO_SENSORS_READING_ELEMENT.szLabelOrig)));
+        Assert.Equal(0x10C, (int)Marshal.OffsetOf<HWiNFO_SENSORS_READING_ELEMENT>(nameof(HWiNFO_SENSORS_READING_ELEMENT.szUnit)));
+        Assert.Equal(0x11C, (int)Marshal.OffsetOf<HWiNFO_SENSORS_READING_ELEMENT>(nameof(HWiNFO_SENSORS_READING_ELEMENT.Value)));
     }
 
     [Fact]
@@ -285,5 +313,556 @@ public class TelemetryEngineTests
             Assert.True(allSeqs[i] > allSeqs[i - 1],
                 $"FrameSeq not monotonic at {i}: {allSeqs[i - 1]} -> {allSeqs[i]}");
         }
+    }
+
+    [Fact]
+    public void StorageTemperatureReader_ConstantsExtentsAndDescriptorBounds_AreSafe()
+    {
+        Assert.Equal(52u, StorageTemperatureReader.StorageDeviceTemperatureProperty);
+        Assert.Equal(51u, StorageTemperatureReader.StorageAdapterTemperatureProperty);
+        Assert.NotEqual(53u, StorageTemperatureReader.StorageDeviceTemperatureProperty);
+        Assert.NotEqual(53u, StorageTemperatureReader.StorageAdapterTemperatureProperty);
+
+        // x64 VOLUME_DISK_EXTENTS parsing (offset 0 = count, 4B pad, offset 8 = DiskNumber)
+        byte[] extBuf = new byte[64];
+        BinaryPrimitives.WriteUInt32LittleEndian(extBuf.AsSpan(0, 4), 2u);
+        BinaryPrimitives.WriteUInt32LittleEndian(extBuf.AsSpan(8, 4), 3u);
+        Assert.True(StorageTemperatureReader.TryParseVolumeDiskExtents(extBuf, 56, out uint diskNum, out uint extCount));
+        Assert.Equal(3u, diskNum);
+        Assert.Equal(2u, extCount);
+
+        // Reject truncated, zero-extent, or oversized bytesReturned
+        Assert.False(StorageTemperatureReader.TryParseVolumeDiskExtents(extBuf, 20, out _, out _));
+        Assert.False(StorageTemperatureReader.TryParseVolumeDiskExtents(extBuf, 128, out _, out _));
+        BinaryPrimitives.WriteUInt32LittleEndian(extBuf.AsSpan(0, 4), 0u);
+        Assert.False(StorageTemperatureReader.TryParseVolumeDiskExtents(extBuf, 32, out _, out _));
+
+        // STORAGE_TEMPERATURE_DATA_DESCRIPTOR valid parse (42°C, warn=70, crit=80)
+        byte[] tempBuf = new byte[64];
+        BinaryPrimitives.WriteUInt32LittleEndian(tempBuf.AsSpan(0, 4), 1u);
+        BinaryPrimitives.WriteUInt32LittleEndian(tempBuf.AsSpan(4, 4), 40u);
+        BinaryPrimitives.WriteInt16LittleEndian(tempBuf.AsSpan(8, 2), 80);   // CriticalTemperature
+        BinaryPrimitives.WriteInt16LittleEndian(tempBuf.AsSpan(10, 2), 70);  // WarningTemperature
+        BinaryPrimitives.WriteUInt16LittleEndian(tempBuf.AsSpan(12, 2), 1);  // InfoCount
+        BinaryPrimitives.WriteInt16LittleEndian(tempBuf.AsSpan(24 + 2, 2), 42); // Temperature
+        Assert.True(StorageTemperatureReader.TryParseTemperatureDescriptor(tempBuf, 40, out double tC, out double? wC, out double? cC));
+        Assert.Equal(42.0, tC);
+        Assert.Equal(70.0, wC);
+        Assert.Equal(80.0, cC);
+
+        // Reject truncated header, insufficient bytesReturned for InfoCount, out-of-range temperature, or huge InfoCount
+        Assert.False(StorageTemperatureReader.TryParseTemperatureDescriptor(tempBuf, 20, out _, out _, out _));
+        Assert.False(StorageTemperatureReader.TryParseTemperatureDescriptor(tempBuf, 128, out _, out _, out _));
+        BinaryPrimitives.WriteUInt16LittleEndian(tempBuf.AsSpan(12, 2), 2); // needs 24 + 32 = 56 bytes
+        Assert.False(StorageTemperatureReader.TryParseTemperatureDescriptor(tempBuf, 40, out _, out _, out _));
+        BinaryPrimitives.WriteUInt16LittleEndian(tempBuf.AsSpan(12, 2), ushort.MaxValue);
+        Assert.False(StorageTemperatureReader.TryParseTemperatureDescriptor(tempBuf, 40, out _, out _, out _));
+
+        BinaryPrimitives.WriteUInt16LittleEndian(tempBuf.AsSpan(12, 2), 1);
+        BinaryPrimitives.WriteInt16LittleEndian(tempBuf.AsSpan(24 + 2, 2), 190); // > 120°C invalid
+        Assert.False(StorageTemperatureReader.TryParseTemperatureDescriptor(tempBuf, 40, out _, out _, out _));
+        BinaryPrimitives.WriteInt16LittleEndian(tempBuf.AsSpan(24 + 2, 2), -35); // < -20°C invalid
+        Assert.False(StorageTemperatureReader.TryParseTemperatureDescriptor(tempBuf, 40, out _, out _, out _));
+
+        // Live OS smoke call (must never throw even without admin rights)
+        var reader = new StorageTemperatureReader();
+        var liveRes = reader.ReadDrives(new[] { "C:" }, forceRefresh: true);
+        Assert.True(liveRes.ContainsKey("C:"));
+        Assert.Contains(liveRes["C:"].TempStatus, new[] { "ok", "elevation_required", "unsupported" });
+        reader.ClearCache();
+    }
+
+    [Fact]
+    public void CpuThermalBridgeReader_HWiNfoBoundsDynamicStride_And_AcpiStaticFilter_Work()
+    {
+        // Build synthetic HWiNFO v2 buffer with EXTENDED reading stride (348 bytes > 316 bytes)
+        const int headerSize = 44;
+        const int sensorStride = 264;
+        const int sensorCount = 2;
+        const int readingStride = 348; // Simulates v7+ extended reading struct
+        const int readingCount = 5;
+        int sensorOffset = headerSize;
+        int readingOffset = sensorOffset + sensorStride * sensorCount;
+        byte[] buf = new byte[readingOffset + readingStride * readingCount];
+
+        // Header
+        BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(0x00, 4), CpuThermalBridgeReader.HWiNfoSignature);
+        BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(0x04, 4), 2);
+        BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(0x08, 4), 1);
+        BinaryPrimitives.WriteInt64LittleEndian(buf.AsSpan(0x0C, 8), 1_700_000_000);
+        BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(0x14, 4), (uint)sensorOffset);
+        BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(0x18, 4), (uint)sensorStride);
+        BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(0x1C, 4), (uint)sensorCount);
+        BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(0x20, 4), (uint)readingOffset);
+        BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(0x24, 4), (uint)readingStride);
+        BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(0x28, 4), (uint)readingCount);
+
+        // Sensor 0: CPU, Sensor 1: NVIDIA GPU
+        Encoding.UTF8.GetBytes("Intel Core CPU: Enhanced").CopyTo(buf, sensorOffset + 8);
+        Encoding.UTF8.GetBytes("NVIDIA GeForce GPU").CopyTo(buf, sensorOffset + sensorStride + 8);
+
+        void WriteReading(int idx, uint type, uint sensorIdx, string label, string unit, double val)
+        {
+            int off = readingOffset + idx * readingStride;
+            BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(off + 0x00, 4), type);
+            BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(off + 0x04, 4), sensorIdx);
+            Encoding.UTF8.GetBytes(label).CopyTo(buf, off + 0x0C);
+            Encoding.UTF8.GetBytes(unit).CopyTo(buf, off + 0x10C);
+            BitConverter.TryWriteBytes(buf.AsSpan(off + 0x11C, 8), val);
+        }
+
+        WriteReading(0, 1, 0, "CPU Package", "°C", 64.5);
+        WriteReading(1, 1, 0, "P-core 0", "°C", 61.2);
+        WriteReading(2, 1, 0, "E-core 0", "°C", 55.4);
+        WriteReading(3, 1, 0, "Distance to TjMAX", "°C", 35.0); // Must be excluded
+        WriteReading(4, 1, 1, "GPU Temperature", "°C", 77.0);   // Must be excluded (GPU sensor)
+
+        Assert.True(CpuThermalBridgeReader.TryParseHWiNfoSharedMemory(
+            buf, out double? pkgTemp, out var coreTemps, out var clusterTemps));
+        Assert.Equal(64.5, pkgTemp);
+        Assert.Equal(61.2, clusterTemps["P0"]);
+        Assert.Equal(55.4, clusterTemps["E0"]);
+        Assert.DoesNotContain(35.0, coreTemps.Values);
+        Assert.DoesNotContain(77.0, coreTemps.Values);
+
+        // Security / bounds checks:
+        // 1. Bad signature rejected
+        byte[] badSig = (byte[])buf.Clone();
+        BinaryPrimitives.WriteUInt32LittleEndian(badSig.AsSpan(0, 4), 0x12345678u);
+        Assert.False(CpuThermalBridgeReader.TryParseHWiNfoSharedMemory(badSig, out _, out _));
+
+        // 2. Malicious huge dwSizeOfReadingElement (0xFFFFFFFF) rejected without overflow
+        byte[] hugeStride = (byte[])buf.Clone();
+        BinaryPrimitives.WriteUInt32LittleEndian(hugeStride.AsSpan(0x24, 4), uint.MaxValue);
+        Assert.False(CpuThermalBridgeReader.TryParseHWiNfoSharedMemory(hugeStride, out _, out _));
+
+        // 3. Malicious huge dwNumReadingElements rejected
+        byte[] hugeCount = (byte[])buf.Clone();
+        BinaryPrimitives.WriteUInt32LittleEndian(hugeCount.AsSpan(0x28, 4), 0x10000000u);
+        Assert.False(CpuThermalBridgeReader.TryParseHWiNfoSharedMemory(hugeCount, out _, out _));
+
+        // 4. Truncated regionSize rejected
+        Assert.False(CpuThermalBridgeReader.TryParseHWiNfoSharedMemory(buf.AsSpan(0, buf.Length - 10), out _, out _));
+
+        // 5. ACPI static placeholder filter (301.0K = 27.85°C, 300.0K, 273.2K):
+        // 5 consecutive frozen samples MUST be rejected to prevent fake 27.8°C
+        var acpiFilter = new AcpiStaticThermalFilter();
+        Assert.True(AcpiStaticThermalFilter.IsSuspectStaticKelvin(301.0));
+        Assert.True(AcpiStaticThermalFilter.IsSuspectStaticKelvin(300.0));
+        Assert.True(AcpiStaticThermalFilter.IsSuspectStaticKelvin(273.2));
+        Assert.False(AcpiStaticThermalFilter.IsSuspectStaticKelvin(318.0));
+
+        for (int s = 0; s < 4; s++)
+            Assert.True(acpiFilter.AcceptSample("TZ00", 301.0));
+        Assert.False(acpiFilter.AcceptSample("TZ00", 301.0)); // 5th frozen sample discarded!
+        Assert.False(acpiFilter.AcceptSample("TZ00", 301.0)); // Stays blacklisted
+
+        // Dynamic real temperature (e.g. 318.0K = 44.85°C) stays accepted
+        for (int s = 0; s < 8; s++)
+            Assert.True(acpiFilter.AcceptSample("TZ01", 318.0));
+    }
+
+    [Fact]
+    public void CpuPerfSlidingWindow_260To600msSelection_Conservation_And_ClearOnStateTransitions()
+    {
+        double freq = 10_000_000.0; // 10MHz synthetic stopwatch (10,000 ticks = 1ms)
+        var win = new SystemTelemetryEngine.CpuPerfSlidingWindow(2);
+
+        static SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION[] MakeSnap(long idle, long kernel, long user, long dpc, long isr) =>
+            new[]
+            {
+                new SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION
+                {
+                    IdleTime = idle,
+                    KernelTime = kernel,
+                    UserTime = user,
+                    DpcTime = dpc,
+                    InterruptTime = isr
+                }
+            };
+
+        win.Record(0, MakeSnap(0, 0, 0, 0, 0));
+        win.Record(100 * 10_000, MakeSnap(500_000, 700_000, 300_000, 50_000, 50_000));
+        win.Record(200 * 10_000, MakeSnap(1_000_000, 1_400_000, 600_000, 100_000, 100_000));
+
+        // At t=250ms (<260ms): no baseline meets [260ms, 600ms]
+        Assert.False(win.TryGetBaseline(250 * 10_000, freq, out _, out _));
+
+        // At t=305ms: t=0ms (age 305ms) is inside [260, 600] closest to 300ms
+        Assert.True(win.TryGetBaseline(305 * 10_000, freq, out int rc1, out var base1));
+        Assert.Equal(1, rc1);
+        Assert.Equal(0, base1[0].KernelTime);
+
+        // Add t=305ms (overwriting oldest) -> slots have 100ms, 200ms, 305ms; at t=580ms:
+        // 100ms has age 480ms, 200ms has age 380ms, 305ms has age 275ms -> closest to 300ms is 275ms (t=305ms)
+        win.Record(305 * 10_000, MakeSnap(1_500_000, 2_100_000, 900_000, 150_000, 150_000));
+        Assert.True(win.TryGetBaseline(580 * 10_000, freq, out _, out var base2));
+        Assert.Equal(2_100_000, base2[0].KernelTime);
+
+        // At t=1500ms (>600ms for all slots): returns false (fallback to prev frame)
+        Assert.False(win.TryGetBaseline(1500 * 10_000, freq, out _, out _));
+
+        // Conservation invariant: (User + KernelPure + Dpc + Isr) <= 100.0% even with aggressive DPC/ISR
+        var prev = MakeSnap(100, 1000, 500, 100, 100)[0];
+        var curr = MakeSnap(200, 2000, 1500, 600, 600)[0];
+        SystemTelemetryEngine.CpuPerfSlidingWindow.ComputeDeltaBreakdown(
+            in curr, in prev,
+            out double totalPct, out double userPct, out double kernPct, out double dpcPct, out double isrPct,
+            out _, out _, out _, out _, out _, out _);
+        Assert.InRange(totalPct, 0.0, 100.0);
+        Assert.True(userPct + kernPct + dpcPct + isrPct <= 100.0001);
+
+        // Verify Clear() resets count & engine state transitions clear the window cleanly
+        win.Clear();
+        Assert.Equal(0, win.Count);
+
+        // Verify >= 70ms write-slot gate prevents SignalWake() bursts from evicting [260, 600]ms slots
+        win.Record(0, MakeSnap(0, 0, 0, 0, 0), freq);
+        win.Record(20 * 10_000, MakeSnap(100, 100, 0, 0, 0), freq); // <70ms: skipped
+        win.Record(50 * 10_000, MakeSnap(200, 200, 0, 0, 0), freq); // <70ms: skipped
+        Assert.Equal(1, win.Count);
+        win.Record(100 * 10_000, MakeSnap(500_000, 700_000, 300_000, 50_000, 50_000), freq);
+        win.Record(200 * 10_000, MakeSnap(1_000_000, 1_400_000, 600_000, 100_000, 100_000), freq);
+        Assert.Equal(3, win.Count);
+        Assert.True(win.TryGetBaseline(300 * 10_000, freq, out _, out var gatedBase));
+        Assert.Equal(0, gatedBase[0].KernelTime);
+
+        win.Clear();
+        using var engine = new SystemTelemetryEngine();
+        engine.SetSampleIntervalMs(100);
+        // Tier-0 must bypass sliding window completely
+        engine.SampleOnce();
+        Assert.Equal(0, engine.CpuSlidingWindowCountForTest);
+
+        engine.SetTier1Active(true);
+        Assert.Equal(0, engine.CpuSlidingWindowCountForTest);
+        engine.SampleOnce();
+        Assert.True(engine.CpuSlidingWindowCountForTest >= 1);
+
+        // Returning to Tier-0 and re-entering Tier-1 via SetFlyoutVisible(true) must clear sliding window
+        engine.SetTier1Active(false);
+        Assert.True(engine.CpuSlidingWindowCountForTest >= 1);
+        engine.SetFlyoutVisible(true);
+        Assert.Equal(0, engine.CpuSlidingWindowCountForTest);
+        engine.SetFlyoutVisible(false);
+
+        engine.SetTier1Active(true);
+        engine.SampleOnce();
+        Assert.True(engine.CpuSlidingWindowCountForTest >= 1);
+
+        // SetPaused(false) clears window
+        engine.SetPaused(true);
+        engine.SetPaused(false);
+        Assert.Equal(0, engine.CpuSlidingWindowCountForTest);
+
+        engine.SampleOnce();
+        Assert.True(engine.CpuSlidingWindowCountForTest >= 1);
+
+        // SetSampleIntervalMs clears window
+        engine.SetSampleIntervalMs(500);
+        Assert.Equal(0, engine.CpuSlidingWindowCountForTest);
+
+        // SetTier1Active(true) clears window even after samples collected
+        engine.SetSampleIntervalMs(100);
+        engine.SampleOnce();
+        Assert.True(engine.CpuSlidingWindowCountForTest >= 1);
+        engine.SetTier1Active(true);
+        Assert.Equal(0, engine.CpuSlidingWindowCountForTest);
+    }
+
+    [Fact]
+    public void AcpiThermalZone_NeverSpoofsPerCoreTemps()
+    {
+        using var engine = new SystemTelemetryEngine();
+        engine.SetTier1Active(true);
+        engine.SetHardwareViewActive(true);
+        engine.SampleOnce(forceProcessScan: true);
+
+        engine.InjectCpuThermalForTest(new CpuThermalSnapshot(46.2, new Dictionary<int, double>(), "acpi_zone"));
+        var snap = engine.BuildSnapshot(new TelemetryViewFilter { ActiveView = "hardware", MaxRows = 20 });
+        Assert.Equal(46.2, snap.Cpu.PackageTempC);
+        Assert.Equal("acpi_zone", snap.Cpu.TempSource);
+        Assert.All(snap.Cpu.Cores, c => Assert.Null(c.TempC));
+    }
+
+    [Fact]
+    public void HardwareViewActiveFalse_ClearsAllTemperatureCachesAndResetsSnapshot()
+    {
+        using var engine = new SystemTelemetryEngine();
+        engine.SampleOnce(forceProcessScan: true);
+
+        engine.SetPaused(true);
+        engine.SetHardwareViewActive(true);
+        engine.EnsureHardwareSensorsSampledNow();
+
+        var hwSnap = engine.BuildSnapshot(new TelemetryViewFilter { ActiveView = "hardware", MaxRows = 20 });
+        Assert.True(hwSnap.Gpu.Enabled);
+
+        // Leaving hardware view must immediately wipe GPU, Disk, and CPU temperature caches (even while paused)
+        engine.SetHardwareViewActive(false);
+        var afterLeave = engine.BuildSnapshot(new TelemetryViewFilter { ActiveView = "overview", MaxRows = 20 });
+
+        Assert.False(afterLeave.Gpu.Enabled);
+        Assert.Empty(afterLeave.Gpu.Devices);
+        Assert.Null(afterLeave.Cpu.PackageTempC);
+        Assert.Equal("unavailable", afterLeave.Cpu.TempSource);
+        Assert.All(afterLeave.Cpu.Cores, c => Assert.Null(c.TempC));
+        Assert.All(afterLeave.Disk.Drives, d =>
+        {
+            Assert.Null(d.TempC);
+            Assert.Equal("unsupported", d.TempStatus);
+            Assert.Null(d.TempWarningC);
+            Assert.Null(d.TempCriticalC);
+        });
+    }
+
+    [Fact]
+    public void SelectedProcess_TracksFilteredOutAliveProcess_FallsBackByPid_And_ClearsOnReplayOrExit()
+    {
+        using var engine = new SystemTelemetryEngine();
+        engine.SetTier1Active(true);
+        var frame = engine.SampleOnce(forceProcessScan: true);
+        var self = frame.AllProcesses.First(p => p.Pid == (uint)Environment.ProcessId);
+
+        // 1. Selected via SetSelectedProcess when search excludes it from snap.Processes
+        engine.SetSelectedProcess(self.Pid, self.CreateTime);
+        var filteredOut = new TelemetryViewFilterSnapshot(
+            Category: "all", Search: "___never_match_any_process_xyz___", SortBy: "cpu", SortDesc: true,
+            ClusterFilter: "", CoreFilterIndex: -1, MaxRows: 40, ActiveView: "overview",
+            PinnedKeys: Array.Empty<string>(), ResetStabilizer: false, SelectedKey: null);
+        var snap1 = engine.BuildSnapshot(filteredOut);
+        Assert.Empty(snap1.Processes);
+        Assert.NotNull(snap1.SelectedProcess);
+        Assert.Equal(self.Pid, snap1.SelectedProcess!.Pid);
+        Assert.Equal(self.CreateTime, snap1.SelectedProcess.CreateTime);
+
+        // 2. Fallback by Pid when createTime <= 0 or null (and SelectedKey without colon / ":0")
+        engine.SetSelectedProcess(self.Pid, null);
+        var snap2 = engine.BuildSnapshot(filteredOut);
+        Assert.NotNull(snap2.SelectedProcess);
+        Assert.Equal(self.Pid, snap2.SelectedProcess!.Pid);
+
+        var keyNoCt = filteredOut with { SelectedKey = $"{self.Pid}:0" };
+        var snap3 = engine.BuildSnapshot(keyNoCt);
+        Assert.NotNull(snap3.SelectedProcess);
+        Assert.Equal(self.Pid, snap3.SelectedProcess!.Pid);
+
+        // 3. Wrong positive CreateTime (PID reuse / exited) MUST return null
+        var wrongCt = filteredOut with { SelectedKey = $"{self.Pid}:{self.CreateTime + 999999}" };
+        var snapWrong = engine.BuildSnapshot(wrongCt);
+        Assert.Null(snapWrong.SelectedProcess);
+
+        // 4. REPLAY mode MUST return SelectedProcess == null
+        engine.InjectHistoryFrameForTest(new HistoryFrame(
+            new HistoryTickSummary(1_700_000_000_000, "12:00:00", 10, 12, 1.0, 50, 50, 0, 0, false, null),
+            new[] { 10.0 },
+            Array.Empty<HistoryTopProcess>()));
+        var snapReplay = engine.BuildSnapshot(filteredOut with { SelectedKey = self.Key }, replayOffsetSec: 1);
+        Assert.True(snapReplay.IsReplay);
+        Assert.Null(snapReplay.SelectedProcess);
+    }
+
+    [Fact]
+    public void RefreshProcessControlState_UpdatesPausedSnapshotAndInspectDetailInRealTime()
+    {
+        string targetExe = Path.Combine(AppContext.BaseDirectory, "CoreSpec.TestTarget.exe");
+        Assert.True(File.Exists(targetExe), $"TestTarget missing at {targetExe}");
+
+        IntPtr jobHandle = Kernel32Api.CreateJobObjectW(IntPtr.Zero, null);
+        Assert.NotEqual(IntPtr.Zero, jobHandle);
+        var limits = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
+        limits.BasicLimitInformation.LimitFlags = 0x2000;
+        Assert.True(Kernel32Api.SetInformationJobObject(jobHandle, 9, ref limits, (uint)Marshal.SizeOf<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>()));
+
+        string tmpDir = Path.Combine(Path.GetTempPath(), "CoreSpecRefreshState_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmpDir);
+
+        Process? targetProc = null;
+        try
+        {
+            var psi = new ProcessStartInfo(targetExe)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true
+            };
+            psi.ArgumentList.Add("--children");
+            psi.ArgumentList.Add("0");
+            psi.ArgumentList.Add("--seconds");
+            psi.ArgumentList.Add("30");
+
+            targetProc = Process.Start(psi)!;
+            Kernel32Api.AssignProcessToJobObject(jobHandle, targetProc.Handle);
+            string? ready = targetProc.StandardOutput.ReadLine();
+            Assert.NotNull(ready);
+
+            uint pid = (uint)targetProc.Id;
+            using var engine = new SystemTelemetryEngine();
+            engine.SetTier1Active(true);
+            var frame = engine.SampleOnce(forceProcessScan: true);
+            var procEntry = frame.AllProcesses.First(p => p.Pid == pid);
+            long ct = procEntry.CreateTime;
+
+            // Freeze telemetry sampling so background scans do not run
+            engine.SetPaused(true);
+            engine.SetSelectedProcess(pid, ct);
+
+            var ledger = new SuspendedLedgerStore(Path.Combine(tmpDir, "ledger.json"));
+            var logger = new BoundedLogger(Path.Combine(tmpDir, "logs"));
+            var ctrl = new ProcessController(ledger, logger);
+
+            // 1. Suspend while paused -> RefreshProcessControlState immediately updates SelectedProcess & InspectProcess
+            Assert.True(ctrl.SuspendProcess(pid, ct, "CoreSpec.TestTarget.exe").Ok);
+            engine.RefreshProcessControlState(pid, ct);
+            var snapSusp = engine.BuildSnapshot(new TelemetryViewFilterSnapshot("all", "___miss___", "cpu", true, "", -1, 40, "overview", Array.Empty<string>(), false));
+            Assert.NotNull(snapSusp.SelectedProcess);
+            Assert.True(snapSusp.SelectedProcess!.IsSuspended);
+            Assert.True(engine.InspectProcess(pid, ct)!.IsSuspended);
+
+            // 2. Resume while paused
+            Assert.True(ctrl.ResumeProcess(pid, ct, "CoreSpec.TestTarget.exe").Ok);
+            engine.RefreshProcessControlState(pid, ct);
+            var snapRes = engine.BuildSnapshot(new TelemetryViewFilterSnapshot("all", "___miss___", "cpu", true, "", -1, 40, "overview", Array.Empty<string>(), false));
+            Assert.False(snapRes.SelectedProcess!.IsSuspended);
+
+            // 3. EcoMode enable & disable while paused
+            Assert.True(ctrl.SetEcoMode(pid, ct, true, "CoreSpec.TestTarget.exe").Ok);
+            engine.RefreshProcessControlState(pid, ct);
+            var snapEcoOn = engine.BuildSnapshot(new TelemetryViewFilterSnapshot("all", "___miss___", "cpu", true, "", -1, 40, "overview", Array.Empty<string>(), false));
+            Assert.True(snapEcoOn.SelectedProcess!.IsEcoMode);
+            Assert.True(engine.InspectProcess(pid, ct)!.IsEcoMode);
+
+            Assert.True(ctrl.SetEcoMode(pid, ct, false, "CoreSpec.TestTarget.exe").Ok);
+            engine.RefreshProcessControlState(pid, ct);
+            var snapEcoOff = engine.BuildSnapshot(new TelemetryViewFilterSnapshot("all", "___miss___", "cpu", true, "", -1, 40, "overview", Array.Empty<string>(), false));
+            Assert.False(snapEcoOff.SelectedProcess!.IsEcoMode);
+
+            Assert.True(ctrl.TerminateProcess(pid, ct, "CoreSpec.TestTarget.exe").Ok);
+        }
+        finally
+        {
+            if (targetProc != null)
+            {
+                try { if (!targetProc.HasExited) targetProc.Kill(true); } catch { }
+                targetProc.Dispose();
+            }
+            Kernel32Api.CloseHandle(jobHandle);
+            try { Directory.Delete(tmpDir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void NvmlReader_SafetyChecks_And_LoopbackNetTotalSeparation_Hold()
+    {
+        Assert.False(NvmlReader.IsSafeNonReparsePath(""));
+        Assert.False(NvmlReader.IsSafeNonReparsePath("nvml.dll")); // Must be rooted absolute path
+        Assert.False(NvmlReader.IsSafeNonReparsePath(@"C:\NonExistent_12345\nvml.dll"));
+
+        string fallback = NvmlReader.GetFallbackNvmlPath();
+        Assert.EndsWith(Path.Combine("NVIDIA Corporation", "NVSMI", "nvml.dll"), fallback, StringComparison.OrdinalIgnoreCase);
+
+        // Loopback traffic must NEVER leak into PhysTotalBytesSec
+        using var etw = new EtwNetworkTraceCollector("CoreSpec_LoopbackIsolation_v1");
+        etw.AccumulateParsedPacket(new ParsedNetPacket(
+            Pid: 5555, SizeBytes: 5_000_000, IsSend: false, IsUdp: false, IsIpv6: false, IsLoopback: true, LocalPort: 1234, RemotePort: 5678));
+        etw.AccumulateParsedPacket(new ParsedNetPacket(
+            Pid: 5555, SizeBytes: 1_000_000, IsSend: false, IsUdp: false, IsIpv6: false, IsLoopback: false, LocalPort: 50000, RemotePort: 443));
+
+        var batch = etw.HarvestPidDeltaBytes();
+        var win = new SystemTelemetryEngine.EtwRollingByteWindow();
+        win.Push(batch, 1000, 1000);
+        var smoothed = win.GetSmoothedRates(1000, out _);
+        Assert.True(smoothed.TryGetValue(5555u, out var rate));
+        Assert.Equal(1_000_000.0, rate.PhysDownBytesSec);
+        Assert.Equal(0.0, rate.PhysUpBytesSec);
+        Assert.Equal(1_000_000.0, rate.PhysTotalBytesSec);
+        Assert.Equal(5_000_000.0, rate.LoopbackBytesSec);
+    }
+
+    [Fact]
+    public async Task SetHardwareViewActive_ConcurrentInterleaveWithAsyncRefresh_AlwaysResetsAndNeverLeaks()
+    {
+        using var engine = new SystemTelemetryEngine();
+        engine.SetSampleIntervalMs(100);
+        engine.SetTier1Active(true);
+        engine.SampleOnce(forceProcessScan: true);
+        engine.Start();
+
+        var tasks = new List<Task>();
+        for (int iter = 0; iter < 8; iter++)
+        {
+            engine.SetHardwareViewActive(true);
+            tasks.Add(Task.Run(() => engine.EnsureHardwareSensorsSampledNow()));
+            engine.InjectCpuThermalForTest(new CpuThermalSnapshot(55.0, new Dictionary<int, double>(), "acpi_zone"));
+            await Task.Delay(15);
+            engine.SetHardwareViewActive(false);
+
+            // Synchronous BuildSnapshot immediately after SetHardwareViewActive(false) must already be zeroed
+            var immediate = engine.BuildSnapshot(new TelemetryViewFilter { ActiveView = "overview", MaxRows = 10 });
+            Assert.False(immediate.Gpu.Enabled);
+            Assert.Empty(immediate.Gpu.Devices);
+            Assert.Null(immediate.Cpu.PackageTempC);
+            Assert.Equal("unavailable", immediate.Cpu.TempSource);
+            Assert.All(immediate.Cpu.Cores, c => Assert.Null(c.TempC));
+            Assert.All(immediate.Disk.Drives, d =>
+            {
+                Assert.Null(d.TempC);
+                Assert.Equal("unsupported", d.TempStatus);
+            });
+        }
+
+        await Task.WhenAll(tasks);
+        engine.SetTier1Active(false);
+        await Task.Delay(150);
+
+        // After all async refreshes settle in Tier-0, temperatures & GPU must remain completely cleared (no late writeback leak)
+        var settled = engine.BuildSnapshot(new TelemetryViewFilter { ActiveView = "overview", MaxRows = 10 });
+        Assert.False(settled.Gpu.Enabled);
+        Assert.Empty(settled.Gpu.Devices);
+        Assert.Null(settled.Cpu.PackageTempC);
+        Assert.Equal("unavailable", settled.Cpu.TempSource);
+        Assert.All(settled.Cpu.Cores, c => Assert.Null(c.TempC));
+        Assert.All(settled.Disk.Drives, d =>
+        {
+            Assert.Null(d.TempC);
+            Assert.Equal("unsupported", d.TempStatus);
+            Assert.Null(d.TempWarningC);
+            Assert.Null(d.TempCriticalC);
+        });
+    }
+
+    [Fact]
+    public async Task PdhTelemetryCollector_And_CpuThermalBridge_ConcurrentDisposeAndRepeatSample_AreSafe()
+    {
+        var pdh = new PdhTelemetryCollector();
+        using var cts = new CancellationTokenSource();
+        var workers = Enumerable.Range(0, 3).Select(_ => Task.Run(() =>
+        {
+            while (!cts.IsCancellationRequested)
+            {
+                var sample = pdh.CollectFast();
+                Assert.NotNull(sample);
+            }
+        })).ToArray();
+
+        await Task.Delay(80);
+        pdh.Dispose();
+        await Task.Delay(40);
+        cts.Cancel();
+        await Task.WhenAll(workers);
+
+        var afterDispose = pdh.CollectFast();
+        Assert.Null(afterDispose.CpuUtilityPct);
+        Assert.Empty(afterDispose.CorePerfPct);
+
+        using var cpuThermal = new CpuThermalBridgeReader();
+        var first = cpuThermal.Sample(forceRefresh: true);
+        var second = cpuThermal.Sample(forceRefresh: true);
+        Assert.NotNull(first);
+        Assert.NotNull(second);
+        cpuThermal.Reset();
+        var afterReset = cpuThermal.Sample(forceRefresh: true);
+        Assert.NotNull(afterReset);
     }
 }

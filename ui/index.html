@@ -328,6 +328,7 @@
               <button type="button" class="tool-btn more-filters-btn" id="btnMoreFilters" aria-haspopup="menu" aria-expanded="false">更多筛选 ▾</button>
             </div>
             <div class="deck-toolbar-right">
+              <button type="button" class="pill-chip core-filter-chip" id="btnCoreFilterBadge" aria-label="清除核心筛选" hidden></button>
               <div class="order-lock-slot" id="orderLockSlot">
                 <button type="button" class="order-lock-chip" id="btnOrderLockChip">顺序已锁定</button>
               </div>
@@ -379,6 +380,32 @@
 
       <!-- VIEW 2: HARDWARE & PERFORMANCE -->
       <section class="view-section" id="view-hardware">
+        <div class="card hw-thermal-bar" id="hwThermalSummaryBar" aria-label="整机温度与热力摘要">
+          <div class="hw-thermal-main">
+            <span class="hw-thermal-title">整机热力摘要</span>
+            <div class="hw-thermal-items">
+              <span class="hw-thermal-item">
+                <span class="hw-thermal-label">显卡</span>
+                <span class="hw-thermal-val mono" id="hwThermalGpuVal">--</span>
+              </span>
+              <span class="hw-thermal-sep" aria-hidden="true">·</span>
+              <span class="hw-thermal-item">
+                <span class="hw-thermal-label">物理盘最高</span>
+                <span class="hw-thermal-val mono" id="hwThermalDiskVal">--</span>
+              </span>
+              <span class="hw-thermal-sep" aria-hidden="true">·</span>
+              <span class="hw-thermal-item">
+                <span class="hw-thermal-label">处理器</span>
+                <span class="hw-thermal-val mono" id="hwThermalCpuVal">--</span>
+              </span>
+            </div>
+          </div>
+          <div class="hw-thermal-meta">
+            <span class="tag mono" id="hwThermalSourceTag">按需探测中</span>
+            <button type="button" class="tool-btn hw-thermal-help-btn" id="btnHwThermalHelp" hidden>温度说明</button>
+          </div>
+        </div>
+
         <div class="two-col-grid">
           <div class="card">
             <div class="card-head">
@@ -456,6 +483,7 @@
                 <col data-col-id="iops" style="width:72px">
                 <col data-col-id="latencyMs" style="width:84px">
                 <col data-col-id="queueDepth" style="width:68px">
+                <col data-col-id="tempC" style="width:82px">
                 <col data-col-id="capacity" style="width:146px">
                 <col class="col-filler" style="width:0px">
               </colgroup>
@@ -467,6 +495,7 @@
                   <th class="sortable num-col" data-col-id="iops" data-sort="iops">IOPS</th>
                   <th class="sortable num-col" data-col-id="latencyMs" data-sort="latencyMs">延迟</th>
                   <th class="sortable num-col" data-col-id="queueDepth" data-sort="queueDepth">队列</th>
+                  <th class="sortable num-col" data-col-id="tempC" data-sort="tempC">温度</th>
                   <th class="sortable num-col" data-col-id="capacity" data-sort="capacity">可用 / 总容量</th>
                   <th class="col-filler" aria-hidden="true"></th>
                 </tr>
@@ -573,7 +602,7 @@
                   <col data-col-id="name" style="width:240px">
                   <col data-col-id="scope" style="width:96px">
                   <col data-col-id="status" style="width:76px">
-                  <col data-col-id="actions" style="width:88px">
+                  <col data-col-id="actions" style="width:116px">
                   <col class="col-filler" style="width:0px">
                 </colgroup>
                 <thead>
@@ -610,7 +639,7 @@
                     <col data-col-id="name" style="width:240px">
                     <col data-col-id="pid" style="width:72px">
                     <col data-col-id="status" style="width:84px">
-                    <col data-col-id="actions" style="width:96px">
+                    <col data-col-id="actions" style="width:116px">
                     <col class="col-filler" style="width:0px">
                   </colgroup>
                   <thead>
@@ -699,6 +728,18 @@
               </span>
             </button>
 
+            <!-- C19 LixingSwitch: 关闭窗口时最小化到托盘 -->
+            <button type="button" role="switch" class="lx-button lx-switch setting-switch-row" id="btnToggleMinToTray" aria-checked="true" data-lx-component="C19">
+              <span class="setting-switch-copy">
+                <span class="setting-title">关闭窗口时最小化到托盘</span>
+                <span class="setting-desc">开启后点击窗口关闭按钮将退回系统托盘继续守护；关闭则直接退出核鉴</span>
+              </span>
+              <span class="setting-switch-ctrl">
+                <span class="setting-switch-state" id="minToTrayStateLabel">已开启</span>
+                <span class="lx-switch__track" aria-hidden="true"></span>
+              </span>
+            </button>
+
             <!-- C12 LixingSelect: 空闲界面自动释放 -->
             <div class="setting-row">
               <div>
@@ -781,6 +822,14 @@
 
             <div class="setting-row">
               <div>
+                <div class="setting-title">运行日志目录</div>
+                <div class="setting-desc">在文件资源管理器中打开核鉴日志所在目录，便于排查运行状况</div>
+              </div>
+              <button type="button" class="tool-btn" id="btnOpenLogDir">打开日志目录</button>
+            </div>
+
+            <div class="setting-row">
+              <div>
                 <div class="setting-title">清理界面缓存</div>
                 <div class="setting-desc">将暂时关闭主窗口以释放缓存，您的设置与列配置不受影响</div>
               </div>
@@ -825,12 +874,15 @@
       <section class="view-section" id="view-about">
         <div class="two-col-grid">
           <div class="card">
-            <div class="card-head"><div class="card-title">核鉴 · CoreSpec 指标说明</div></div>
+            <div class="card-head">
+              <div class="card-title">核鉴 · CoreSpec 指标说明</div>
+              <span class="tag info mono" id="aboutVersionTag">v1.3.0</span>
+            </div>
             <div style="display:flex;flex-direction:column;gap:8px;color:var(--text-muted);font-size:12.5px;line-height:1.6;">
               <div><strong style="color:var(--text);">1. 处理器负载与效用：</strong>主百分比反映处理器真实时间片占用，副指标同步展示系统睿频效用以及用户、内核与驱动中断占比，悬停可查看白话说明。</div>
               <div><strong style="color:var(--text);">2. 物理内存与虚拟提交：</strong>严格区分进程当前占用的物理内存与向系统申请的虚拟提交量，自动标记虚拟提交远高于物理内存的进程，方便排查内存膨胀。</div>
-              <div><strong style="color:var(--text);">3. 诚实数据边界：</strong>不安装未签名内核驱动，因此处理器核温与磁盘温度无法直接读取时会如实标为 <span class="mono">-</span>（无传感器）；普通权限下不伪造单进程网速，以管理员身份运行后自动开启精准单进程与单连接测速。</div>
-              <div><strong style="color:var(--text);">4. 低干扰设计：</strong>不监听本地网络端口，界面默认关闭显卡硬件加速，不干扰后台游戏、渲染或大模型推理任务；关窗退回托盘后按需释放界面内存。</div>
+              <div><strong style="color:var(--text);">3. 诚实数据边界：</strong>严禁安装未签名或有风险的内核驱动；仅在硬件页按需只读探测 Windows 原生存储温度、NVML 显卡温度及可选 HWiNFO 只读共享内存桥接，无法读取或需更高权限时如实标为 <span class="mono">-</span> 或引导提权；普通权限下不伪造单进程网速。</div>
+              <div><strong style="color:var(--text);">4. 低干扰设计：</strong>不监听本地网络端口，界面默认关闭显卡硬件加速，后台托盘驻留零磁盘与温度 IOCTL，不干扰后台游戏、渲染或大模型推理任务。</div>
             </div>
           </div>
 
@@ -870,7 +922,7 @@
                 <div class="kv-val mono" id="diagRuntimeStats">--</div>
               </div>
             </div>
-            <div><strong style="color:var(--text);">底层采样接口：</strong>CPU 时间片经 <span class="mono">NtQuerySystemInformation(8)</span> 采集，睿频效用经英文不变量 <span class="mono">PdhAddEnglishCounterW</span> 采集；进程快照经 <span class="mono">SYSTEM_PROCESS_INFORMATION</span> 获取；单进程网速由独立实时 ETW 会话（<span class="mono">Microsoft-Windows-Kernel-Network</span>）按连接精确归属；显卡指标在硬件页按需只读调用 <span class="mono">nvml.dll</span>。</div>
+            <div><strong style="color:var(--text);">底层采样接口：</strong>CPU 时间片经 <span class="mono">NtQuerySystemInformation(8)</span> 采集，睿频效用经英文不变量 <span class="mono">PdhAddEnglishCounterW</span> 采集；进程快照经 <span class="mono">SYSTEM_PROCESS_INFORMATION</span> 获取；单进程网速由独立实时 ETW 会话（<span class="mono">Microsoft-Windows-Kernel-Network</span>）按连接精确归属；硬件页按需只读查询 <span class="mono">nvml.dll</span>、存储 <span class="mono">IOCTL_STORAGE_QUERY_PROPERTY</span> 与 <span class="mono">Global\HWiNFO_SENS_SM2</span>。</div>
             <div><strong style="color:var(--text);">安全校验机制：</strong>单句柄强绑定 <span class="mono">(PID, CreateTime)</span> 复核，阻止 PID 复用引发的误操作；所有界面资源经虚拟主机从程序集内嵌加载，无本地监听端口。</div>
           </div>
         </details>
@@ -890,15 +942,18 @@
         </div>
         <div class="mono" style="font-size:11.5px;color:var(--text-muted);margin-top:3px;" id="drawerProcSub">PID --</div>
       </div>
-      <button type="button" class="tool-btn" id="btnCloseDrawer" aria-label="关闭检查器">关闭 Esc</button>
+      <div class="drawer-head-actions">
+        <button type="button" class="tool-btn" id="btnRefreshDrawer" aria-label="刷新进程详情">刷新</button>
+        <button type="button" class="tool-btn" id="btnCloseDrawer" aria-label="关闭检查器">关闭 Esc</button>
+      </div>
     </div>
 
-    <div class="drawer-tabs" role="tablist">
-      <button type="button" class="drawer-tab" role="tab" data-dtab="overview" aria-selected="true">概览与处置</button>
-      <button type="button" class="drawer-tab" role="tab" data-dtab="affinity" aria-selected="false">核亲和性</button>
-      <button type="button" class="drawer-tab" role="tab" data-dtab="net" aria-selected="false">网络/服务</button>
-      <button type="button" class="drawer-tab" role="tab" data-dtab="files" aria-selected="false">文件/路径</button>
-      <button type="button" class="drawer-tab" role="tab" data-dtab="diag" aria-selected="false">诊断与权限</button>
+    <div class="drawer-tabs" id="drawerTabs" role="tablist">
+      <button type="button" class="drawer-tab" id="dtabOverview" role="tab" data-dtab="overview" aria-selected="true">概览与处置</button>
+      <button type="button" class="drawer-tab" id="dtabAffinity" role="tab" data-dtab="affinity" aria-selected="false">核亲和性</button>
+      <button type="button" class="drawer-tab" id="dtabNet" role="tab" data-dtab="net" aria-selected="false">网络/服务</button>
+      <button type="button" class="drawer-tab" id="dtabFiles" role="tab" data-dtab="files" aria-selected="false">文件/路径</button>
+      <button type="button" class="drawer-tab" id="dtabDiag" role="tab" data-dtab="diag" aria-selected="false">诊断与权限</button>
     </div>
 
     <div class="drawer-body" id="drawerBody"></div>

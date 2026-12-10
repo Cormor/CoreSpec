@@ -9,6 +9,9 @@
     <LangVersion>10.0</LangVersion>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="CoreSpec.Tests" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\CoreSpec.Native\CoreSpec.Native.csproj" />
     <ProjectReference Include="..\CoreSpec.Telemetry\CoreSpec.Telemetry.csproj" />
   </ItemGroup>

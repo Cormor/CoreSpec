@@ -144,9 +144,34 @@
       if (tip) tip.style.display = 'none';
     }
 
+    function isElementTruncated(el) {
+      if (!el || !el.isConnected) return false;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return false;
+      return el.scrollWidth > el.clientWidth + 1;
+    }
+
+    function isTargetInVisibleScrollport(target) {
+      const scrollParent = target.closest?.('.table-scroll');
+      if (!scrollParent) return true;
+      const sr = scrollParent.getBoundingClientRect();
+      const tr = target.getBoundingClientRect();
+      if (sr.width <= 0 || sr.height <= 0 || tr.width <= 0 || tr.height <= 0) return false;
+      return tr.right > sr.left + 1 && tr.left < sr.right - 1 && tr.bottom > sr.top + 1 && tr.top < sr.bottom - 1;
+    }
+
+    function detachTooltip(el) {
+      if (!el) return;
+      tooltipRegistry.delete(el);
+      if (activeTooltipTarget === el) {
+        hideTooltip();
+      }
+    }
+
     function showTooltipNow(target, spec, clientX, clientY) {
       const tip = document.getElementById('portalTooltip');
-      if (!tip || !target || !document.contains(target)) return;
+      if (!tip || !target || !target.isConnected || target.hidden || target.closest?.('[hidden]')) return;
+      if (!isTargetInVisibleScrollport(target)) return;
       if (spec.shouldShow && !spec.shouldShow(target)) return;
 
       const content = typeof spec.getContent === 'function' ? spec.getContent(target) : spec.text;
@@ -184,6 +209,10 @@
 
     function attachTooltip(el, getContent, opts = {}) {
       if (!el) return;
+      if (getContent === null || opts === false) {
+        detachTooltip(el);
+        return;
+      }
       bindGlobalTooltipEvents();
 
       const delayMs = typeof opts.delayMs === 'number' ? opts.delayMs : 500;
@@ -193,7 +222,7 @@
         preferY: opts.preferY || 'bottom',
         preferX: opts.preferX || 'left',
         offset: opts.offset,
-        shouldShow: opts.shouldShow
+        shouldShow: typeof opts.shouldShow === 'function' ? opts.shouldShow : null
       };
 
       if (tooltipRegistry.has(el)) {
@@ -208,13 +237,18 @@
       el.addEventListener('pointerenter', (e) => {
         const curSpec = tooltipRegistry.get(el);
         if (!curSpec) return;
+        if (curSpec.shouldShow && !curSpec.shouldShow(el)) {
+          if (activeTooltipTarget === el) hideTooltip();
+          return;
+        }
         lastX = e.clientX;
         lastY = e.clientY;
         clearTimeout(tooltipTimer);
         activeTooltipTarget = el;
         tooltipTimer = setTimeout(() => {
           if (activeTooltipTarget === el) {
-            showTooltipNow(el, curSpec, lastX, lastY);
+            const latestSpec = tooltipRegistry.get(el);
+            if (latestSpec) showTooltipNow(el, latestSpec, lastX, lastY);
           }
         }, delayMs);
       });
@@ -222,6 +256,12 @@
       el.addEventListener('pointermove', (e) => {
         lastX = e.clientX;
         lastY = e.clientY;
+        if (activeTooltipTarget === el) {
+          const curSpec = tooltipRegistry.get(el);
+          if (curSpec && curSpec.shouldShow && !curSpec.shouldShow(el)) {
+            hideTooltip();
+          }
+        }
       });
 
       el.addEventListener('pointerleave', () => {
@@ -233,12 +273,14 @@
       el.addEventListener('focusin', () => {
         const curSpec = tooltipRegistry.get(el);
         if (!curSpec || !el.matches(':focus-visible')) return;
+        if (curSpec.shouldShow && !curSpec.shouldShow(el)) return;
         clearTimeout(tooltipTimer);
         activeTooltipTarget = el;
         const r = el.getBoundingClientRect();
         tooltipTimer = setTimeout(() => {
           if (activeTooltipTarget === el) {
-            showTooltipNow(el, curSpec, r.left + r.width / 2, r.bottom);
+            const latestSpec = tooltipRegistry.get(el);
+            if (latestSpec) showTooltipNow(el, latestSpec, r.left + r.width / 2, r.bottom);
           }
         }, delayMs);
       });
@@ -475,6 +517,8 @@
       getPortalRoot,
       placeFloatingRect,
       attachTooltip,
+      detachTooltip,
+      isElementTruncated,
       hideTooltip,
       hasOpenPopup,
       openPopover,
@@ -498,6 +542,7 @@
       this.defaultSortBy = opts.defaultSortBy || (this.columnsDef[0]?.id || 'name');
       this.defaultSortDesc = opts.defaultSortDesc !== undefined ? Boolean(opts.defaultSortDesc) : true;
       this.onSortChange = opts.onSortChange || (() => {});
+      this.onHiddenSortedFallback = opts.onHiddenSortedFallback || null;
       this.onBeforeSort = opts.onBeforeSort || null;
       this.onLayoutChange = opts.onLayoutChange || (() => {});
       this.onPersist = opts.onPersist || (() => {});
@@ -545,6 +590,37 @@
 
     getPrimaryId() {
       return this.columnsDef[0]?.id || this.orderedIds[0];
+    }
+
+    getColumn(colId) {
+      return this.columnsById.get(colId) || null;
+    }
+
+    isColumnVisible(colId) {
+      const col = this.columnsById.get(colId);
+      return Boolean(col && (col.visible || col.locked));
+    }
+
+    _getContainerWidth() {
+      if (!this.scrollEl) return 0;
+      const rect = this.scrollEl.getBoundingClientRect();
+      if (!rect || rect.width <= 0) return 0;
+      const cs = getComputedStyle(this.scrollEl);
+      const borderX = (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.borderRightWidth) || 0);
+      const vScrollW = Math.max(0, Math.round(this.scrollEl.offsetWidth - this.scrollEl.clientWidth - borderX));
+      return Math.max(0, Math.floor(rect.width - borderX - vScrollW));
+    }
+
+    _findFallbackSortColumn(excludeId = null) {
+      const defCol = this.columnsById.get(this.defaultSortBy);
+      if (defCol && defCol.id !== excludeId && (defCol.visible || defCol.locked) && defCol.sortable !== false) {
+        return defCol;
+      }
+      const vis = this.getVisibleColumns();
+      for (const c of vis) {
+        if (c.id !== excludeId && c.sortable !== false) return c;
+      }
+      return this.columnsById.get(this.getPrimaryId()) || null;
     }
 
     getAllColumnsOrdered() {
@@ -623,9 +699,24 @@
         this._userCustomizedWidths = pref.widthsCustomized;
       }
 
+      let sortFellBack = false;
+      const activeSortCol = this.columnsById.get(this.sortBy);
+      if (!activeSortCol || (!activeSortCol.visible && !activeSortCol.locked) || activeSortCol.sortable === false) {
+        const fb = this._findFallbackSortColumn(null);
+        if (fb && fb.id !== this.sortBy) {
+          this.sortBy = fb.id;
+          this.sortDesc = fb.defaultSortDesc !== undefined ? Boolean(fb.defaultSortDesc) : this.defaultSortDesc;
+          sortFellBack = true;
+        }
+      }
+
       this.renderHeader();
       if (!opts.silent) {
         this.onLayoutChange(this);
+        if (sortFellBack) {
+          const fbCol = this.columnsById.get(this.sortBy);
+          this.onSortChange(this.sortBy, this.sortDesc, fbCol, { reason: 'hidden_sorted_column' });
+        }
       }
     }
 
@@ -707,10 +798,36 @@
       const next = Boolean(visible);
       if (col.visible === next) return false;
       col.visible = next;
+
+      let sortChanged = false;
+      const prevSortBy = this.sortBy;
+      if (!next && this.sortBy === colId) {
+        const fb = this._findFallbackSortColumn(colId);
+        if (fb && fb.id !== this.sortBy) {
+          this.sortBy = fb.id;
+          this.sortDesc = fb.defaultSortDesc !== undefined ? Boolean(fb.defaultSortDesc) : this.defaultSortDesc;
+          sortChanged = true;
+        }
+      }
+
       this.renderHeader();
       this.onLayoutChange(this);
+      if (sortChanged) {
+        const fbCol = this.columnsById.get(this.sortBy);
+        this.onSortChange(this.sortBy, this.sortDesc, fbCol, {
+          reason: 'hidden_sorted_column',
+          previousSortBy: prevSortBy
+        });
+        if (typeof this.onHiddenSortedFallback === 'function') {
+          this.onHiddenSortedFallback(this.sortBy, this.sortDesc, fbCol, prevSortBy);
+        }
+      }
       if (!opts.skipPersist) this.schedulePersist();
       return true;
+    }
+
+    setColumnHidden(colId, hidden = true, opts = {}) {
+      return this.setColumnVisible(colId, !Boolean(hidden), opts);
     }
 
     moveColumn(colId, targetIndex, opts = {}) {
@@ -768,14 +885,28 @@
         this._userCustomizedWidths = false;
       }
 
+      let sortTriggered = false;
       if (preset.sortBy && this.columnsById.has(preset.sortBy)) {
         this.sortBy = preset.sortBy;
         this.sortDesc = preset.sortDesc !== undefined ? Boolean(preset.sortDesc) : true;
-        this.onSortChange(this.sortBy, this.sortDesc, this.columnsById.get(this.sortBy));
+        sortTriggered = true;
+      } else {
+        const curSortCol = this.columnsById.get(this.sortBy);
+        if (!curSortCol || (!curSortCol.visible && !curSortCol.locked) || curSortCol.sortable === false) {
+          const fb = this._findFallbackSortColumn(null);
+          if (fb && fb.id !== this.sortBy) {
+            this.sortBy = fb.id;
+            this.sortDesc = fb.defaultSortDesc !== undefined ? Boolean(fb.defaultSortDesc) : this.defaultSortDesc;
+            sortTriggered = true;
+          }
+        }
       }
 
       this.renderHeader();
       this.onLayoutChange(this);
+      if (sortTriggered) {
+        this.onSortChange(this.sortBy, this.sortDesc, this.columnsById.get(this.sortBy), { reason: 'preset_sort' });
+      }
       this.schedulePersist();
       return true;
     }
@@ -798,7 +929,7 @@
     }
 
     _freezeRenderedWidths() {
-      const containerW = this.scrollEl ? this.scrollEl.clientWidth : 0;
+      const containerW = this._getContainerWidth();
       if (containerW <= 0) return;
       const vis = this.getVisibleColumns();
       for (const col of vis) {
@@ -875,13 +1006,35 @@
       return this._measureCtx.measureText(String(text || '')).width;
     }
 
+    _isElVisible(el) {
+      if (!el || el.hidden || el.style.display === 'none') return false;
+      if (el.nodeType === 1 && el.isConnected) {
+        return getComputedStyle(el).display !== 'none';
+      }
+      return true;
+    }
+
+    _getVisibleText(node) {
+      if (!node) return '';
+      if (node.nodeType === 3) return node.nodeValue || '';
+      if (node.nodeType !== 1 || !this._isElVisible(node)) return '';
+      let out = '';
+      for (const child of node.childNodes) {
+        out += this._getVisibleText(child);
+      }
+      return out;
+    }
+
     _measureCellContentPx(td) {
       const procCell = td.querySelector('.proc-name-cell');
       if (procCell) {
         const nameMain = procCell.querySelector('.proc-name-main')?.textContent || '';
-        const svc = procCell.querySelector('.proc-svc-inline')?.textContent || '';
+        const svcEl = procCell.querySelector('.proc-svc-inline');
+        const svc = this._isElVisible(svcEl) ? (svcEl.textContent || '') : '';
         const tag = procCell.querySelector('.tag');
-        const tagW = tag && tag.style.display !== 'none' ? (this._measureTextPx(tag.textContent, '700 10.5px "Segoe UI", sans-serif') + 16) : 0;
+        const tagW = this._isElVisible(tag)
+          ? (this._measureTextPx(tag.textContent, '700 10.5px "Segoe UI", sans-serif') + 16)
+          : 0;
         const textW = this._measureTextPx(nameMain + (svc ? ' ' + svc : ''), '600 12.5px "Segoe UI", sans-serif');
         return 22 + 18 + textW + tagW;
       }
@@ -889,13 +1042,15 @@
       const meterCell = td.querySelector('.lx-meter-cell');
       if (meterCell) {
         const readout = meterCell.querySelector('.lx-meter-readout');
-        const txt = (readout ? readout.textContent : meterCell.textContent) || '';
-        const hasIconOrHeat = Boolean(meterCell.querySelector('.meter-icon-micro, .heat-glyph')) || td.hasAttribute('data-heat');
+        const txt = this._getVisibleText(readout || meterCell);
+        const glyphEl = meterCell.querySelector('.heat-glyph');
+        const iconEl = meterCell.querySelector('.meter-icon-micro');
+        const hasIconOrHeat = this._isElVisible(iconEl) || this._isElVisible(glyphEl) || td.hasAttribute('data-heat');
         const font = '600 12px "Cascadia Code", Consolas, monospace';
         return this._measureTextPx(txt, font) + (hasIconOrHeat ? 16 : 0) + 24;
       }
 
-      const btns = td.querySelectorAll('button, .tool-btn');
+      const btns = Array.from(td.querySelectorAll('button, .tool-btn')).filter(b => this._isElVisible(b));
       if (btns.length > 0) {
         let sumW = 20;
         btns.forEach((btn, idx) => {
@@ -907,6 +1062,7 @@
       }
 
       const stackedChildren = Array.from(td.children).filter(el => {
+        if (!this._isElVisible(el)) return false;
         const disp = getComputedStyle(el).display;
         return disp === 'block' || disp === 'flex';
       });
@@ -916,29 +1072,29 @@
           const isMonoChild = child.classList.contains('mono') || Boolean(child.querySelector('.mono'));
           const font = isMonoChild ? '600 11.5px "Cascadia Code", Consolas, monospace' : '600 12.5px "Segoe UI", sans-serif';
           const tag = child.querySelector?.('.tag');
-          const tagExtra = tag ? 16 : 0;
-          maxLineW = Math.max(maxLineW, this._measureTextPx(child.textContent || '', font) + tagExtra);
+          const tagExtra = this._isElVisible(tag) ? 16 : 0;
+          maxLineW = Math.max(maxLineW, this._measureTextPx(this._getVisibleText(child), font) + tagExtra);
         }
         return maxLineW + 24;
       }
 
-      const txt = td.textContent || '';
+      const txt = this._getVisibleText(td);
       const isMono = td.classList.contains('num-col') || td.classList.contains('mono') || td.querySelector('.mono');
       const font = isMono ? '600 12px "Cascadia Code", Consolas, monospace' : '400 12.5px "Segoe UI", sans-serif';
       const tag = td.querySelector('.tag');
-      return this._measureTextPx(txt, font) + (tag ? 16 : 0) + 24;
+      return this._measureTextPx(txt, font) + (this._isElVisible(tag) ? 16 : 0) + 24;
     }
 
     applyColWidths() {
       if (!this.colGroupEl || !this.tableEl) return;
       const vis = this.getVisibleColumns();
-      const baseTotalW = vis.reduce((s, c) => s + c.widthPx, 0);
-      const containerW = this.scrollEl ? this.scrollEl.clientWidth : 0;
+      const baseTotalW = vis.reduce((s, c) => s + Math.round(c.widthPx), 0);
+      const containerW = this._getContainerWidth();
       const cols = this.colGroupEl.children;
 
       let widths;
       if (containerW > 0 && containerW < baseTotalW && !this._userCustomizedWidths) {
-        const minTotalW = vis.reduce((s, c) => s + c.minWidth, 0);
+        const minTotalW = vis.reduce((s, c) => s + Math.round(c.minWidth), 0);
         if (containerW >= minTotalW) {
           const shrinkNeeded = baseTotalW - containerW;
           const shrinkAvail = baseTotalW - minTotalW;
@@ -962,10 +1118,9 @@
       }
 
       const dataTotalW = widths.reduce((a, b) => a + b, 0);
-      const fillerW = containerW > dataTotalW ? (containerW - dataTotalW) : 0;
-      const tableTotalW = dataTotalW + fillerW;
+      const hasXOverflow = containerW > 0 && dataTotalW > containerW;
 
-      this.tableEl.style.setProperty('--table-total-w', `${Math.round(tableTotalW)}px`);
+      this.tableEl.style.setProperty('--table-total-w', hasXOverflow ? `${Math.round(dataTotalW)}px` : '100%');
 
       for (let i = 0; i < vis.length; i++) {
         const colEl = cols[i];
@@ -978,7 +1133,14 @@
 
       const fillerCol = cols[vis.length];
       if (fillerCol && fillerCol.classList.contains('col-filler')) {
-        fillerCol.style.width = `${Math.round(fillerW)}px`;
+        fillerCol.style.width = hasXOverflow ? '0px' : 'auto';
+      }
+
+      if (this.scrollEl) {
+        this.scrollEl.dataset.xOverflow = hasXOverflow ? 'true' : 'false';
+        if (!hasXOverflow && this.scrollEl.scrollLeft !== 0) {
+          this.scrollEl.scrollLeft = 0;
+        }
       }
     }
 
@@ -1328,6 +1490,7 @@
       const listBox = document.createElement('div');
       listBox.style.maxHeight = '290px';
       listBox.style.overflowY = 'auto';
+      listBox.style.overflowX = 'hidden';
       listBox.style.display = 'flex';
       listBox.style.flexDirection = 'column';
       listBox.style.gap = '2px';

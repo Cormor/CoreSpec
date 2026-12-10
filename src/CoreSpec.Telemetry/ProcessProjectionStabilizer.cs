@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace CoreSpec.Telemetry;
 
 /// <summary>
@@ -449,6 +451,10 @@ public sealed class ProcessProjectionStabilizer
         string cat = filter.Category ?? "all";
         string search = (filter.Search ?? "").Trim();
         bool isPortSearch = search.StartsWith(':') && search.Length > 1;
+        int exactSearchPort = 0;
+        bool isExactPortSearch = isPortSearch &&
+            int.TryParse(search.AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture, out exactSearchPort) &&
+            exactSearchPort > 0;
         uint searchPid = 0;
         bool hasSearchPid = !isPortSearch && !string.IsNullOrEmpty(search) && uint.TryParse(search, out searchPid);
 
@@ -477,7 +483,11 @@ public sealed class ProcessProjectionStabilizer
             if (!string.IsNullOrEmpty(search))
             {
                 bool searchMatch;
-                if (isPortSearch)
+                if (isExactPortSearch)
+                {
+                    searchMatch = MatchesExactPortSummary(p.PortsSummary, exactSearchPort);
+                }
+                else if (isPortSearch)
                 {
                     searchMatch = p.PortsSummary.Contains(search, StringComparison.OrdinalIgnoreCase);
                 }
@@ -711,6 +721,28 @@ public sealed class ProcessProjectionStabilizer
         _graceLeavingSinceMs.Clear();
         _challengerLeadSinceMs.Clear();
         _prevVisibleKeys.Clear();
+    }
+
+    public static bool MatchesExactPortSummary(string? portsSummary, int port)
+    {
+        if (string.IsNullOrEmpty(portsSummary) || port <= 0)
+            return false;
+
+        string token = ":" + port.ToString(CultureInfo.InvariantCulture);
+        int pos = 0;
+        while (pos < portsSummary.Length)
+        {
+            int found = portsSummary.IndexOf(token, pos, StringComparison.Ordinal);
+            if (found < 0)
+                return false;
+
+            int after = found + token.Length;
+            if (after >= portsSummary.Length || !char.IsDigit(portsSummary[after]))
+                return true;
+
+            pos = after;
+        }
+        return false;
     }
 
     private readonly record struct FilterFingerprint(

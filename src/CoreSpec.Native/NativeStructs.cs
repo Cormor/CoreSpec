@@ -365,3 +365,115 @@ public struct PROCESS_INFORMATION
     public uint dwProcessId;
     public uint dwThreadId;
 }
+
+[StructLayout(LayoutKind.Sequential)]
+public struct STORAGE_PROPERTY_QUERY
+{
+    public uint PropertyId;
+    public uint QueryType;
+    public uint AdditionalParameters;
+}
+
+// x64 ABI: 24 bytes (DiskNumber @ 0, 4B alignment pad @ 4, StartingOffset @ 8, ExtentLength @ 16)
+[StructLayout(LayoutKind.Sequential)]
+public struct DISK_EXTENT
+{
+    public uint DiskNumber;
+    public long StartingOffset;
+    public long ExtentLength;
+}
+
+// x64 ABI: 32 bytes (NumberOfDiskExtents @ 0, 4B alignment pad @ 4, Extents[0] @ 8)
+[StructLayout(LayoutKind.Sequential)]
+public struct VOLUME_DISK_EXTENTS
+{
+    public uint NumberOfDiskExtents;
+    public DISK_EXTENT Extents;
+}
+
+// x64 ABI: 16 bytes
+[StructLayout(LayoutKind.Sequential)]
+public struct STORAGE_TEMPERATURE_INFO
+{
+    public ushort Index;
+    public short Temperature;
+    public short OverThreshold;
+    public short UnderThreshold;
+    public byte OverThresholdChangable;
+    public byte UnderThresholdChangable;
+    public byte EventGenerated;
+    public byte Reserved0;
+    public uint Reserved1;
+}
+
+// x64 ABI: 24-byte header + 16-byte STORAGE_TEMPERATURE_INFO[0] = 40 bytes total
+[StructLayout(LayoutKind.Sequential)]
+public struct STORAGE_TEMPERATURE_DATA_DESCRIPTOR
+{
+    public uint Version;
+    public uint Size;
+    public short CriticalTemperature;
+    public short WarningTemperature;
+    public ushort InfoCount;
+    public byte Reserved0_0;
+    public byte Reserved0_1;
+    public uint Reserved1_0;
+    public uint Reserved1_1;
+    public STORAGE_TEMPERATURE_INFO TemperatureInfo;
+}
+
+// x64 ABI: 48 bytes
+[StructLayout(LayoutKind.Sequential)]
+public struct MEMORY_BASIC_INFORMATION
+{
+    public IntPtr BaseAddress;
+    public IntPtr AllocationBase;
+    public uint AllocationProtect;
+    public ushort PartitionId;
+    public nuint RegionSize;
+    public uint State;
+    public uint Protect;
+    public uint Type;
+}
+
+// HWiNFO Shared Memory v2 (Pack = 1 strictly required: poll_time @ 0x0C, total = 44 bytes)
+[StructLayout(LayoutKind.Sequential, Pack = 1)]
+public struct HWiNFO_SENSORS_SHARED_MEM2
+{
+    public uint dwSignature;
+    public uint dwVersion;
+    public uint dwRevision;
+    public long poll_time;
+    public uint dwOffsetOfSensorSection;
+    public uint dwSizeOfSensorElement;
+    public uint dwNumSensorElements;
+    public uint dwOffsetOfReadingSection;
+    public uint dwSizeOfReadingElement;
+    public uint dwNumReadingElements;
+}
+
+// HWiNFO Sensor Element (Pack = 1, total = 264 bytes)
+[StructLayout(LayoutKind.Sequential, Pack = 1)]
+public unsafe struct HWiNFO_SENSORS_SENSOR_ELEMENT
+{
+    public uint dwSensorID;
+    public uint dwSensorInst;
+    public fixed byte szSensorNameOrig[128];
+    public fixed byte szSensorNameUser[128];
+}
+
+// HWiNFO Reading Element (Pack = 1 strictly required: Value @ 0x11C, total = 316 bytes)
+[StructLayout(LayoutKind.Sequential, Pack = 1)]
+public unsafe struct HWiNFO_SENSORS_READING_ELEMENT
+{
+    public uint tReading;
+    public uint dwSensorIndex;
+    public uint dwReadingID;
+    public fixed byte szLabelOrig[128];
+    public fixed byte szLabelUser[128];
+    public fixed byte szUnit[16];
+    public double Value;
+    public double ValueMin;
+    public double ValueMax;
+    public double ValueAvg;
+}

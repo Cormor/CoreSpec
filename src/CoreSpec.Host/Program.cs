@@ -553,7 +553,7 @@ internal static class Program
             {
                 exePath = targetOverride;
                 args.Add("--seconds");
-                args.Add("45");
+                args.Add("120");
             }
             else
             {
@@ -562,13 +562,13 @@ internal static class Program
                 {
                     exePath = sibling;
                     args.Add("--seconds");
-                    args.Add("45");
+                    args.Add("120");
                 }
                 else
                 {
                     exePath = Environment.ProcessPath;
                     args.Add("--verify-dummy-target");
-                    args.Add("--seconds=45");
+                    args.Add("--seconds=120");
                 }
             }
 
@@ -773,6 +773,57 @@ internal static class Program
                     return await consoleHost.EvaluateScriptAsync("JSON.stringify({ innerWidth: window.innerWidth, innerHeight: window.innerHeight, dpr: window.devicePixelRatio })");
                 }
 
+                async Task<string> RunHorizontalScrollbarCheckAsync(string viewportLabel)
+                {
+                    await Task.Delay(120);
+                    await WaitTwoRafAsync();
+                    var swHoriz = Stopwatch.StartNew();
+                    await consoleHost.EvaluateScriptAsync(@"(() => {
+                        const v = window.__corespecVerify || window.__coreSpecTest;
+                        const t = window.__coreSpecTest;
+                        const fn = (v && v.verifyHorizontalScrollbarAutoHide) || (t && t.verifyHorizontalScrollbarAutoHide);
+                        window.__coreSpecHorizCheckState = { done: false, result: { ok: false, error: 'missing verifyHorizontalScrollbarAutoHide' } };
+                        (async () => {
+                            try {
+                                if (typeof fn === 'function') {
+                                    window.__coreSpecHorizCheckState.result = await Promise.resolve(fn());
+                                }
+                            } catch (e) {
+                                window.__coreSpecHorizCheckState.result = { ok: false, error: String(e) };
+                            } finally {
+                                window.__coreSpecHorizCheckState.done = true;
+                            }
+                        })();
+                        return true;
+                    })()");
+
+                    string raw = $"{{\"ok\":false,\"error\":\"timeout at {viewportLabel}\"}}";
+                    while (swHoriz.ElapsedMilliseconds < 25000)
+                    {
+                        string pollJson = await consoleHost.EvaluateScriptAsync("window.__coreSpecHorizCheckState");
+                        if (!string.IsNullOrWhiteSpace(pollJson) && pollJson != "null")
+                        {
+                            try
+                            {
+                                using var hDoc = JsonDocument.Parse(pollJson);
+                                if (hDoc.RootElement.ValueKind == JsonValueKind.Object &&
+                                    hDoc.RootElement.TryGetProperty("done", out var doneEl) &&
+                                    doneEl.ValueKind == JsonValueKind.True &&
+                                    hDoc.RootElement.TryGetProperty("result", out var resEl))
+                                {
+                                    raw = resEl.GetRawText();
+                                    break;
+                                }
+                            }
+                            catch
+                            {
+                            }
+                        }
+                        await Task.Delay(50);
+                    }
+                    return raw;
+                }
+
                 async Task Snap(string fileName, string? jsBefore = null, int waitMs = 450)
                 {
                     if (!string.IsNullOrEmpty(jsBefore))
@@ -857,7 +908,7 @@ internal static class Program
                 await Task.Delay(250);
                 string targetCtStr = targetGuard.CreateTime.ToString(CultureInfo.InvariantCulture);
 
-                // Async frontend verification hooks (P0 64-bit, header stability, column drag isolation, net replay, topbar, workspace roundtrip)
+                // Async frontend verification hooks (P0 64-bit, header stability, column drag isolation, net replay, topbar, workspace roundtrip, and v1.3 hard gates)
                 var selfCheckSw = Stopwatch.StartNew();
                 await consoleHost.EvaluateScriptAsync($@"(() => {{
                     const out = {{
@@ -867,7 +918,10 @@ internal static class Program
                         netReplay60s: {{ ok: false, error: 'missing verifyNetReplay60s' }},
                         samplingSwitch: {{ ok: false, error: 'missing verifyLiveSamplingFrequencySwitch' }},
                         topbarNoOverflow: {{ ok: false, error: 'missing verifyTopbarNoOverflow' }},
-                        workspaceRoundtrip: {{ ok: false, error: 'not run' }}
+                        workspaceRoundtrip: {{ ok: false, error: 'not run' }},
+                        horizontalScrollbarAutoHide: {{ ok: false, error: 'missing verifyHorizontalScrollbarAutoHide' }},
+                        latticeAnd01sSmoothness: {{ ok: false, error: 'missing verifyLatticeAnd01sSmoothness' }},
+                        controlStateMatrix: {{ ok: false, error: 'missing verifyControlStateMatrix' }}
                     }};
                     window.__coreSpecSelfCheckState = {{ done: false, result: out }};
                     const runHook = (fn, ...args) => {{
@@ -879,6 +933,7 @@ internal static class Program
                         }}
                     }};
                     const t = window.__coreSpecTest;
+                    const v = window.__corespecVerify || window.__coreSpecTest;
                     const wsVerify = async () => {{
                         let hookRes = {{ ok: true }};
                         if (typeof t?.verifyWorkspaceStateRoundtrip === 'function') {{
@@ -908,6 +963,12 @@ internal static class Program
                             out.samplingSwitch = await runHook(t && t.verifyLiveSamplingFrequencySwitch);
                             out.topbarNoOverflow = await runHook(t && t.verifyTopbarNoOverflow);
                             out.workspaceRoundtrip = await runHook(wsVerify);
+                            out.horizontalScrollbarAutoHide = await runHook((v && v.verifyHorizontalScrollbarAutoHide) || (t && t.verifyHorizontalScrollbarAutoHide));
+                            out.latticeAnd01sSmoothness = await runHook((v && v.verifyLatticeAnd01sSmoothness) || (t && t.verifyLatticeAnd01sSmoothness));
+                            const csmFn = (v && v.verifyControlStateMatrix) || (t && t.verifyControlStateMatrix);
+                            out.controlStateMatrix = await (typeof csmFn === 'function' && csmFn.length >= 2
+                                ? runHook(csmFn, {targetGuard.Pid}, '{targetCtStr}')
+                                : runHook(csmFn, {{ targetPid: {targetGuard.Pid}, targetCreateTime: '{targetCtStr}' }}));
                         }} catch (e) {{
                             out.error = String(e);
                         }} finally {{
@@ -917,8 +978,8 @@ internal static class Program
                     return true;
                 }})()");
 
-                string selfChecksRaw = "{\"p0Control64Bit\":{\"ok\":false,\"error\":\"timeout\"},\"headerJumpZero\":{\"ok\":false},\"tablePersistence\":{\"ok\":false},\"netReplay60s\":{\"ok\":false},\"samplingSwitch\":{\"ok\":false},\"topbarNoOverflow\":{\"ok\":false},\"workspaceRoundtrip\":{\"ok\":false}}";
-                while (selfCheckSw.ElapsedMilliseconds < 35000)
+                string selfChecksRaw = "{\"p0Control64Bit\":{\"ok\":false,\"error\":\"timeout\"},\"headerJumpZero\":{\"ok\":false},\"tablePersistence\":{\"ok\":false},\"netReplay60s\":{\"ok\":false},\"samplingSwitch\":{\"ok\":false},\"topbarNoOverflow\":{\"ok\":false},\"workspaceRoundtrip\":{\"ok\":false},\"horizontalScrollbarAutoHide\":{\"ok\":false},\"latticeAnd01sSmoothness\":{\"ok\":false},\"controlStateMatrix\":{\"ok\":false}}";
+                while (selfCheckSw.ElapsedMilliseconds < 65000)
                 {
                     string pollJson = await consoleHost.EvaluateScriptAsync("window.__coreSpecSelfCheckState");
                     if (!string.IsNullOrWhiteSpace(pollJson) && pollJson != "null")
@@ -941,6 +1002,17 @@ internal static class Program
                     }
                     await Task.Delay(60);
                 }
+
+                // Multi-resolution horizontal scrollbar auto-hide coverage (1440x900 already ran inside selfCheckSw)
+                consoleHost.ResizeForVerification(1280, 720);
+                string horiz1280 = await RunHorizontalScrollbarCheckAsync("1280x720");
+
+                consoleHost.ResizeForVerification(960, 640);
+                string horiz960 = await RunHorizontalScrollbarCheckAsync("960x640");
+
+                consoleHost.ResizeForVerification(1440, 900);
+                await Task.Delay(120);
+                await WaitTwoRafAsync();
 
                 await Task.Delay(120);
                 consoleHost.FlushPendingWorkspaceState();
@@ -1028,6 +1100,24 @@ internal static class Program
                     }
                 }
 
+                static string ExtractSubHookRaw(string rawJson, string propName)
+                {
+                    if (string.IsNullOrWhiteSpace(rawJson)) return "{\"ok\":false,\"error\":\"empty\"}";
+                    try
+                    {
+                        using var d = JsonDocument.Parse(rawJson);
+                        if (d.RootElement.ValueKind == JsonValueKind.Object &&
+                            d.RootElement.TryGetProperty(propName, out var sub))
+                        {
+                            return sub.GetRawText();
+                        }
+                    }
+                    catch
+                    {
+                    }
+                    return "{\"ok\":false,\"error\":\"missing property\"}";
+                }
+
                 bool p0ControlOk = IsHookOk(selfChecksRaw, "p0Control64Bit") && targetGuard.Proc is { HasExited: false };
                 bool zeroClippingOk =
                     IsHookOk(clip1440Std) &&
@@ -1045,6 +1135,13 @@ internal static class Program
                 bool samplingSwitchOk = IsHookOk(selfChecksRaw, "samplingSwitch");
                 bool topbarOverflowOk = IsHookOk(selfChecksRaw, "topbarNoOverflow") && IsHookOk(topbar960);
                 bool workspaceRoundtripOk = IsHookOk(selfChecksRaw, "workspaceRoundtrip") && diskSaveVerified && diskRestoreVerified;
+                string horiz1440 = ExtractSubHookRaw(selfChecksRaw, "horizontalScrollbarAutoHide");
+                bool horiz1440Ok = IsHookOk(horiz1440);
+                bool horiz1280Ok = IsHookOk(horiz1280);
+                bool horiz960Ok = IsHookOk(horiz960);
+                bool horizontalScrollbarOk = horiz1440Ok && horiz1280Ok && horiz960Ok;
+                bool latticeSmoothnessOk = IsHookOk(selfChecksRaw, "latticeAnd01sSmoothness");
+                bool controlStateMatrixOk = IsHookOk(selfChecksRaw, "controlStateMatrix");
 
                 // Query WebView2 child process count before close
                 uint browserPidBeforeClose = consoleHost.CurrentBrowserPid;
@@ -1082,7 +1179,10 @@ internal static class Program
                     netReplayOk &&
                     samplingSwitchOk &&
                     topbarOverflowOk &&
-                    workspaceRoundtripOk;
+                    workspaceRoundtripOk &&
+                    horizontalScrollbarOk &&
+                    latticeSmoothnessOk &&
+                    controlStateMatrixOk;
 
                 var report = new
                 {
@@ -1107,9 +1207,22 @@ internal static class Program
                         netReplayOk,
                         samplingSwitchOk,
                         topbarOverflowOk,
-                        workspaceRoundtripOk
+                        workspaceRoundtripOk,
+                        horizontalScrollbarOk,
+                        latticeSmoothnessOk,
+                        controlStateMatrixOk
                     },
                     zeroClippingDetails = new { clip1440Std, clip1440Compact, clip1440Collapsed, clipHw, clipNet, clipStartup, clipSettings, clip1280, clip960 },
+                    horizontalScrollbarDetails = new
+                    {
+                        ok = horizontalScrollbarOk,
+                        vp1440Ok = horiz1440Ok,
+                        vp1280Ok = horiz1280Ok,
+                        vp960Ok = horiz960Ok,
+                        vp1440 = horiz1440,
+                        vp1280 = horiz1280,
+                        vp960 = horiz960
+                    },
                     topbar960,
                     frontendSelfChecks = selfChecksRaw,
                     workspaceDiskVerify = new

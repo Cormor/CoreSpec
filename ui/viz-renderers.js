@@ -1,13 +1,88 @@
 /* ==========================================================================
-   核鉴 CoreSpec v1.1 — Production 3D Optical & Event-Driven Canvas Renderers
+   核鉴 CoreSpec v1.3 — Production 3D Optical & Demand-Driven Canvas Renderers
    Zero CDN · Strict Right-Handed 3D Perspective · 2D Cross-Product Back-Face Culling
-   Compact 2D All-Core Micro-Grid · Zero-Collision Memory Chamber · 4-Metric 60s Replay
+   Compact 2D All-Core Micro-Grid · Zero-Collision Memory Chamber · 30s Wall-Clock Scopes
    ========================================================================== */
 (function (root) {
   'use strict';
 
   function clamp(v, min, max) {
     return Math.max(min, Math.min(max, v));
+  }
+
+  function sanitizeDt(rawDt) {
+    if (!Number.isFinite(rawDt) || rawDt <= 0) return 0.016;
+    return clamp(rawDt, 0.001, 0.05);
+  }
+
+  function expSmoothingAlpha(dt, tauSec) {
+    if (tauSec <= 0) return 1;
+    return 1 - Math.exp(-dt / tauSec);
+  }
+
+  const globalRgbCache = new Map();
+
+  function parseRgbRaw(color) {
+    const s = String(color || '').trim();
+    if (!s) return [56, 225, 245];
+    const cached = globalRgbCache.get(s);
+    if (cached) return cached;
+
+    let res = null;
+    const m = /^#?([0-9a-f]{6})$/i.exec(s);
+    if (m) {
+      const n = parseInt(m[1], 16);
+      res = [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+    } else {
+      const m3 = /^#([0-9a-f]{3})$/i.exec(s);
+      if (m3) {
+        const h = m3[1];
+        res = [
+          parseInt(h[0] + h[0], 16),
+          parseInt(h[1] + h[1], 16),
+          parseInt(h[2] + h[2], 16)
+        ];
+      } else {
+        const rgb = /rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(s);
+        if (rgb) res = [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])];
+      }
+    }
+    if (!res) res = [56, 225, 245];
+    if (globalRgbCache.size < 512) globalRgbCache.set(s, res);
+    return res;
+  }
+
+  function scaleRgb(rgb, mult) {
+    return [
+      clamp(Math.round(rgb[0] * mult), 0, 255),
+      clamp(Math.round(rgb[1] * mult), 0, 255),
+      clamp(Math.round(rgb[2] * mult), 0, 255)
+    ];
+  }
+
+  function rgbaFromRgb(rgb, a) {
+    const alpha = Math.round(clamp(a, 0, 1) * 1000) / 1000;
+    return `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${alpha})`;
+  }
+
+  function buildFacetEntry(colorHex) {
+    const base = parseRgbRaw(colorHex);
+    const makeFace = (m) => ({
+      solid: scaleRgb(base, m),
+      gradTop: scaleRgb(base, m * 1.12),
+      gradBot: scaleRgb(base, m * 0.72)
+    });
+    return {
+      rgb: base,
+      top: scaleRgb(base, 1.24),
+      edge: scaleRgb(base, 1.32),
+      faces: {
+        front: makeFace(0.94),
+        back: makeFace(0.72),
+        right: makeFace(0.78),
+        left: makeFace(0.86)
+      }
+    };
   }
 
   let cachedPalette = null;
@@ -29,8 +104,9 @@
     const docEl = document.documentElement;
     const cs = getComputedStyle(docEl);
     const g = (k, fb) => (cs.getPropertyValue(k) || '').trim() || fb;
-    cachedPaletteKey = key;
-    cachedPalette = {
+
+    const pal = {
+      key,
       canvas: g('--canvas', '#070B11'),
       surface: g('--surface', '#0D131D'),
       surfaceRaised: g('--surface-raised', '#151F2E'),
@@ -59,46 +135,132 @@
       isLight: docEl.getAttribute('data-theme') === 'light',
       isColorVision: docEl.getAttribute('data-a11y') === 'color-vision'
     };
-    return cachedPalette;
-  }
 
-  function hexToRgb(hex) {
-    const s = (hex || '').trim();
-    const m = /^#?([0-9a-f]{6})$/i.exec(s);
-    if (m) {
-      const n = parseInt(m[1], 16);
-      return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+    const rgbMap = new Map();
+    const colorKeys = [
+      'canvas', 'surface', 'surfaceRaised', 'border', 'borderControl',
+      'text', 'textMuted', 'accent', 'onAccent',
+      'cpuP', 'cpuE', 'cpuKernel', 'memPhys', 'memCommit',
+      'diskRead', 'diskWrite', 'netDown', 'netUp', 'netLoopback',
+      'success', 'warning', 'onWarning', 'danger', 'info', 'dataTrack'
+    ];
+    for (const k of colorKeys) {
+      const hex = pal[k];
+      rgbMap.set(hex, parseRgbRaw(hex));
     }
-    const rgb = /rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(s);
-    if (rgb) return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])];
-    return [56, 225, 245];
+    rgbMap.set('#1E293B', [30, 41, 59]);
+    rgbMap.set('#000000', [0, 0, 0]);
+
+    const facetMap = new Map();
+    for (const hex of [pal.cpuP, pal.cpuE, pal.cpuKernel, pal.danger, pal.accent]) {
+      if (!facetMap.has(hex)) facetMap.set(hex, buildFacetEntry(hex));
+    }
+
+    pal._rgbMap = rgbMap;
+    pal._rgbaCache = new Map();
+    pal._facetMap = facetMap;
+    pal._plateShadowDark = 'rgba(0,0,0,0.36)';
+    pal._plateShadowLight = 'rgba(30,41,59,0.08)';
+
+    cachedPaletteKey = key;
+    cachedPalette = pal;
+    return pal;
   }
 
-  function rgba(color, a) {
-    const [r, g, b] = hexToRgb(color);
-    return `rgba(${r},${g},${b},${a})`;
+  function getRgb(color, palette) {
+    if (palette && palette._rgbMap) {
+      let rgb = palette._rgbMap.get(color);
+      if (rgb) return rgb;
+      rgb = parseRgbRaw(color);
+      palette._rgbMap.set(color, rgb);
+      return rgb;
+    }
+    return parseRgbRaw(color);
   }
 
-  function shade(color, mult) {
-    const [r, g, b] = hexToRgb(color);
-    const c = v => Math.max(0, Math.min(255, Math.round(v * mult)));
-    return `rgb(${c(r)},${c(g)},${c(b)})`;
+  function rgba(color, a, palette) {
+    const aKey = Math.round(clamp(a, 0, 1) * 1000);
+    if (palette && palette._rgbaCache) {
+      const ck = `${color}|${aKey}`;
+      const hit = palette._rgbaCache.get(ck);
+      if (hit) return hit;
+      const rgb = getRgb(color, palette);
+      const val = `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${aKey / 1000})`;
+      if (palette._rgbaCache.size < 1024) palette._rgbaCache.set(ck, val);
+      return val;
+    }
+    const rgb = parseRgbRaw(color);
+    return `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${aKey / 1000})`;
   }
 
-  function setupCanvas(canvas) {
+  function getFacetSpec(color, palette) {
+    if (palette && palette._facetMap) {
+      let spec = palette._facetMap.get(color);
+      if (!spec) {
+        spec = buildFacetEntry(color);
+        if (palette._facetMap.size < 64) palette._facetMap.set(color, spec);
+      }
+      return spec;
+    }
+    return buildFacetEntry(color);
+  }
+
+  function createCanvasSizeTracker(canvas, onResize) {
+    const tracker = { w: 0, h: 0, ready: false, observer: null };
+    if (canvas && typeof ResizeObserver === 'function') {
+      const obs = new ResizeObserver((entries) => {
+        for (const entry of entries) {
+          if (entry.target !== canvas) continue;
+          const cw = entry.contentRect ? entry.contentRect.width : 0;
+          const ch = entry.contentRect ? entry.contentRect.height : 0;
+          if (cw <= 0 || ch <= 0) {
+            tracker.w = 0;
+            tracker.h = 0;
+            tracker.ready = false;
+          } else {
+            const nw = Math.max(20, Math.floor(cw));
+            const nh = Math.max(20, Math.floor(ch));
+            const changed = nw !== tracker.w || nh !== tracker.h || !tracker.ready;
+            tracker.w = nw;
+            tracker.h = nh;
+            tracker.ready = true;
+            if (changed && typeof onResize === 'function') onResize(nw, nh);
+          }
+        }
+      });
+      obs.observe(canvas);
+      tracker.observer = obs;
+    }
+    return tracker;
+  }
+
+  function setupCanvas(canvas, tracker, forceMeasure = false) {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const rect = canvas.getBoundingClientRect();
-    const w = Math.max(20, Math.floor(rect.width));
-    const h = Math.max(20, Math.floor(rect.height));
+    let w = tracker ? tracker.w : 0;
+    let h = tracker ? tracker.h : 0;
+
+    if (forceMeasure || !tracker || !tracker.ready || w <= 0 || h <= 0) {
+      const rect = canvas.getBoundingClientRect();
+      w = Math.max(20, Math.floor(rect.width));
+      h = Math.max(20, Math.floor(rect.height));
+      if (tracker && rect.width > 0 && rect.height > 0) {
+        tracker.w = w;
+        tracker.h = h;
+        tracker.ready = true;
+      }
+    }
+
     const tw = Math.round(w * dpr);
     const th = Math.round(h * dpr);
+    let resized = false;
     if (canvas.width !== tw || canvas.height !== th) {
       canvas.width = tw;
       canvas.height = th;
+      resized = true;
     }
     const ctx = canvas.getContext('2d');
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    return { ctx, w, h, dpr };
+    return { ctx, w, h, dpr, resized };
   }
 
   function pointInPoly(px, py, pts) {
@@ -113,11 +275,33 @@
     return inside;
   }
 
+  function drawSmoothCurve(ctx, pts, smooth) {
+    if (!pts || pts.length === 0) return;
+    ctx.moveTo(pts[0].x, pts[0].y);
+    if (!smooth || pts.length <= 2) {
+      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+      return;
+    }
+    for (let i = 0; i < pts.length - 1; i++) {
+      const p0 = pts[i];
+      const p1 = pts[i + 1];
+      const mx = (p0.x + p1.x) * 0.5;
+      const my = (p0.y + p1.y) * 0.5;
+      if (i === 0) {
+        ctx.lineTo(mx, my);
+      } else {
+        ctx.quadraticCurveTo(p0.x, p0.y, mx, my);
+      }
+    }
+    const last = pts[pts.length - 1];
+    ctx.lineTo(last.x, last.y);
+  }
+
   /* ========================================================================
      1. CoreMatrix3D — 3D Optical Core Matrix + Compact 2D All-Core Micro-Grid
-        Auto-lifts 3D pitch when canvas height < 200px to prevent occlusion;
-        Switches to interactive 2D all-core thermal micro-grid when compact
-        or canvasHeight < 130px, returning identical coreIndex hit targets.
+        Exports as CoreMatrix3D for 100% backward compatibility.
+        Demand-driven rAF convergence, 1:1 pointer drag, zero-flicker micro-pedestal,
+        cached RGB facets & ResizeObserver size cache, 2D peak markers & text gating.
      ======================================================================== */
   class CoreMatrix3D {
     constructor(canvas, callbacks) {
@@ -137,6 +321,10 @@
       this.hitItems = [];
       this.smoothCores = [];
       this.dragging = false;
+      this._dragState = { startX: 0, startY: 0, moved: 0, pointerId: null };
+      this._layoutCacheKey = '';
+      this._layoutCache = null;
+      this._sizeTracker = createCanvasSizeTracker(canvas, () => this._notifyWake());
       this._bindEvents();
     }
 
@@ -158,15 +346,44 @@
       return null;
     }
 
-    _bindEvents() {
-      let startX = 0, startY = 0, moved = 0;
+    _endDrag(e, allowClickSelect = false) {
+      if (!this.dragging) return;
+      const moved = this._dragState.moved;
+      const pointerId = e && e.pointerId !== undefined ? e.pointerId : this._dragState.pointerId;
+      this.dragging = false;
+      this._dragState.pointerId = null;
 
+      try {
+        if (pointerId !== null && pointerId !== undefined && this.canvas.hasPointerCapture?.(pointerId)) {
+          this.canvas.releasePointerCapture(pointerId);
+        }
+      } catch (_) {}
+
+      this.canvas.style.cursor = this.hoverCore !== null ? 'pointer' : (this._lastRendered2D ? 'default' : 'grab');
+
+      if (moved >= 5 && this.cb.onCameraChange) {
+        this.cb.onCameraChange({ yaw: this.targetYaw, pitch: this.targetPitch, zoom: this.targetZoom, immediate: false });
+      }
+      if (allowClickSelect && moved < 5 && e) {
+        const rect = this.canvas.getBoundingClientRect();
+        const mx = e.clientX - rect.left;
+        const my = e.clientY - rect.top;
+        const hit = this._hitTest(mx, my);
+        this.selectedCore = (hit !== null && this.selectedCore !== hit) ? hit : null;
+        if (this.cb.onSelect) this.cb.onSelect(this.selectedCore);
+        this._notifyWake();
+      }
+    }
+
+    _bindEvents() {
       this.canvas.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0 && e.pointerType === 'mouse') return;
         this.dragging = true;
-        startX = e.clientX;
-        startY = e.clientY;
-        moved = 0;
-        this.canvas.setPointerCapture(e.pointerId);
+        this._dragState.startX = e.clientX;
+        this._dragState.startY = e.clientY;
+        this._dragState.moved = 0;
+        this._dragState.pointerId = e.pointerId;
+        try { this.canvas.setPointerCapture(e.pointerId); } catch (_) {}
         if (!this._lastRendered2D) {
           this.canvas.style.cursor = 'grabbing';
         }
@@ -174,18 +391,17 @@
       });
 
       this.canvas.addEventListener('pointermove', (e) => {
-        const rect = this.canvas.getBoundingClientRect();
-        const mx = e.clientX - rect.left;
-        const my = e.clientY - rect.top;
-
         if (this.dragging && !this._lastRendered2D) {
-          const dx = e.clientX - startX;
-          const dy = e.clientY - startY;
-          moved += Math.hypot(dx, dy);
-          startX = e.clientX;
-          startY = e.clientY;
+          const dx = e.clientX - this._dragState.startX;
+          const dy = e.clientY - this._dragState.startY;
+          this._dragState.moved += Math.hypot(dx, dy);
+          this._dragState.startX = e.clientX;
+          this._dragState.startY = e.clientY;
           this.targetYaw += dx * 0.0085;
           this.targetPitch = clamp(this.targetPitch + dy * 0.0075, 0.24, 1.18);
+          // 1:1 zero-lag follow while dragging
+          this.yaw = this.targetYaw;
+          this.pitch = this.targetPitch;
           if (this.cb.onCameraChange) {
             this.cb.onCameraChange({ yaw: this.targetYaw, pitch: this.targetPitch, zoom: this.targetZoom, immediate: false });
           }
@@ -193,6 +409,9 @@
           return;
         }
 
+        const rect = this.canvas.getBoundingClientRect();
+        const mx = e.clientX - rect.left;
+        const my = e.clientY - rect.top;
         const hit = this._hitTest(mx, my);
         if (hit !== this.hoverCore) {
           this.hoverCore = hit;
@@ -203,21 +422,15 @@
       });
 
       this.canvas.addEventListener('pointerup', (e) => {
-        if (!this.dragging) return;
-        this.dragging = false;
-        this.canvas.style.cursor = this.hoverCore !== null ? 'pointer' : (this._lastRendered2D ? 'default' : 'grab');
-        if (moved >= 5 && this.cb.onCameraChange) {
-          this.cb.onCameraChange({ yaw: this.targetYaw, pitch: this.targetPitch, zoom: this.targetZoom, immediate: false });
-        }
-        if (moved < 5) {
-          const rect = this.canvas.getBoundingClientRect();
-          const mx = e.clientX - rect.left;
-          const my = e.clientY - rect.top;
-          const hit = this._hitTest(mx, my);
-          this.selectedCore = (hit !== null && this.selectedCore !== hit) ? hit : null;
-          if (this.cb.onSelect) this.cb.onSelect(this.selectedCore);
-          this._notifyWake();
-        }
+        this._endDrag(e, true);
+      });
+
+      this.canvas.addEventListener('pointercancel', (e) => {
+        this._endDrag(e, false);
+      });
+
+      this.canvas.addEventListener('lostpointercapture', (e) => {
+        this._endDrag(e, false);
       });
 
       this.canvas.addEventListener('pointerleave', () => {
@@ -276,12 +489,21 @@
           user: c.userPct || 0,
           kernel: (c.kernelPurePct || 0) + (c.dpcPct || 0) + (c.isrPct || 0),
           total: c.totalPct || 0,
-          peak: c.totalPct || 0
+          peak: c.totalPct || 0,
+          lift: 0,
+          displayTotal: c.totalPct || 0,
+          _textInit: false
         }));
       }
     }
 
     _computeLayout(cores) {
+      let sig = String(cores.length) + '|';
+      for (let i = 0; i < cores.length; i++) sig += (cores[i].cluster || 'U');
+      if (this._layoutCache && this._layoutCacheKey === sig) {
+        return this._layoutCache;
+      }
+
       const pCores = cores.filter(c => c.cluster === 'P');
       const eCores = cores.filter(c => c.cluster === 'E');
       const isHetero = pCores.length > 0 && eCores.length > 0;
@@ -332,10 +554,12 @@
         });
       }
 
-      return { positions, plates };
+      this._layoutCacheKey = sig;
+      this._layoutCache = { positions, plates };
+      return this._layoutCache;
     }
 
-    _render2DCompact(ctx, w, h, cores, palette, damp, reducedMotion) {
+    _render2DCompact(ctx, w, h, cores, palette, coreAlpha, peakDecayAlpha, snapImmediate, updateText) {
       this._lastRendered2D = true;
       this.hitItems = [];
 
@@ -346,10 +570,25 @@
         const targetK = (c.kernelPurePct || 0) + (c.dpcPct || 0) + (c.isrPct || 0);
         const targetU = c.userPct || 0;
         const targetT = c.totalPct || 0;
-        maxCoreDelta = Math.max(maxCoreDelta, Math.abs(targetT - sc.total), Math.abs(targetK - sc.kernel));
-        sc.user += (targetU - sc.user) * damp;
-        sc.kernel += (targetK - sc.kernel) * damp;
-        sc.total += (targetT - sc.total) * damp;
+        maxCoreDelta = Math.max(maxCoreDelta, Math.abs(targetT - sc.total), Math.abs(targetK - sc.kernel), Math.abs(targetU - sc.user));
+        sc.user += (targetU - sc.user) * coreAlpha;
+        sc.kernel += (targetK - sc.kernel) * coreAlpha;
+        sc.total += (targetT - sc.total) * coreAlpha;
+        sc.lift = 0;
+        if (snapImmediate) {
+          sc.user = targetU;
+          sc.kernel = targetK;
+          sc.total = targetT;
+          sc.peak = targetT;
+        } else if (targetT >= sc.peak) {
+          sc.peak = targetT;
+        } else {
+          sc.peak += (targetT - sc.peak) * peakDecayAlpha;
+        }
+        if (updateText || !sc._textInit) {
+          sc.displayTotal = sc.total;
+          sc._textInit = true;
+        }
       }
 
       const n = cores.length;
@@ -358,7 +597,6 @@
       const usableH = Math.max(20, h - pad * 2);
       const gap = usableW < 380 ? 3 : 4;
 
-      // Symmetric layout for <=24 cores (e.g., 20 cores -> 10x2), switching to 3 rows only if cells < 30px
       let cols, rows;
       if (n <= 24) {
         rows = n <= 4 ? 1 : 2;
@@ -381,8 +619,12 @@
         const sc = this.smoothCores[i];
         const col = i % cols;
         const row = Math.floor(i / cols);
-        const x = pad + col * (cellW + gap);
-        const y = pad + row * (cellH + gap);
+        const rawX = pad + col * (cellW + gap);
+        const rawY = pad + row * (cellH + gap);
+        const rx = Math.floor(rawX) + 0.5;
+        const ry = Math.floor(rawY) + 0.5;
+        const rw = Math.max(16, Math.floor(cellW) - 1);
+        const rh = Math.max(16, Math.floor(cellH) - 1);
 
         const isSelected = this.selectedCore === c.index;
         const isHover = this.hoverCore === c.index;
@@ -395,55 +637,51 @@
           : (sc.total >= 65 ? palette.warning : (c.cluster === 'E' ? palette.cpuE : palette.cpuP));
         const fillRatio = clamp(sc.total / 100, 0, 1);
 
-        // Clean card surface (zero muddy full-cell fill crossing digits)
         ctx.fillStyle = dimmed ? palette.canvas : palette.surfaceRaised;
         ctx.beginPath();
-        ctx.roundRect(x, y, cellW, cellH, 4);
+        ctx.roundRect(rx, ry, rw, rh, 4);
         ctx.fill();
 
-        // Cell border
         ctx.strokeStyle = isSelected
           ? palette.accent
-          : (isHover ? palette.borderControl : (dimmed ? rgba(palette.border, 0.5) : palette.border));
+          : (isHover ? palette.borderControl : (dimmed ? rgba(palette.border, 0.5, palette) : palette.border));
         ctx.lineWidth = isSelected ? 1.6 : (isHover ? 1.2 : 1.0);
         ctx.beginPath();
-        ctx.roundRect(x, y, cellW, cellH, 4);
+        ctx.roundRect(rx, ry, rw, rh, 4);
         ctx.stroke();
 
-        // Upper zone: crisp label & percentage strictly separated from bottom progress bar
         const textAlpha = dimmed ? 0.45 : 1.0;
         const shortLabel = c.label || `${c.cluster || 'C'}${c.index}`;
-        const pctStr = `${Math.round(sc.total)}%`;
-        const cx = x + cellW * 0.5;
-        const barH = cellH >= 56 ? 5 : 4;
-        const barPadX = Math.min(4, Math.max(2, cellW * 0.08));
-        const barY = y + cellH - barH - 3;
-        const upperH = Math.max(10, barY - y);
+        const pctStr = `${Math.round(sc.displayTotal)}%`;
+        const cx = rx + rw * 0.5;
+        const barH = rh >= 56 ? 5 : 4;
+        const barPadX = Math.min(4, Math.max(2, rw * 0.08));
+        const barY = Math.floor(ry + rh - barH - 3);
+        const upperH = Math.max(10, barY - ry);
 
-        if (cellH >= 32 && cellW >= 26) {
-          const lblFontPx = cellH >= 56 ? 10 : 9;
-          const valFontPx = cellH >= 56 && cellW >= 36 ? 12.5 : (cellW >= 36 ? 11 : 10);
-          const midY = y + upperH * 0.5;
-          const lblY = cellH >= 56 ? (midY - 5) : (y + Math.max(10, upperH * 0.38));
-          const valY = cellH >= 56 ? (midY + 11) : (y + Math.max(21, upperH * 0.82));
+        if (rh >= 32 && rw >= 26) {
+          const lblFontPx = rh >= 56 ? 10 : 9;
+          const valFontPx = rh >= 56 && rw >= 36 ? 12.5 : (rw >= 36 ? 11 : 10);
+          const midY = ry + upperH * 0.5;
+          const lblY = rh >= 56 ? (midY - 5) : (ry + Math.max(10, upperH * 0.38));
+          const valY = rh >= 56 ? (midY + 11) : (ry + Math.max(21, upperH * 0.82));
           ctx.font = `600 ${lblFontPx}px "Cascadia Code", Consolas, monospace`;
           ctx.textAlign = 'center';
-          ctx.fillStyle = rgba(palette.textMuted, textAlpha);
-          ctx.fillText(shortLabel, cx, lblY, cellW - 4);
+          ctx.fillStyle = rgba(palette.textMuted, textAlpha, palette);
+          ctx.fillText(shortLabel, cx, lblY, rw - 4);
 
           ctx.font = `700 ${valFontPx}px "Cascadia Code", Consolas, monospace`;
-          ctx.fillStyle = rgba(palette.text, textAlpha);
-          ctx.fillText(pctStr, cx, valY, cellW - 4);
+          ctx.fillStyle = rgba(palette.text, textAlpha, palette);
+          ctx.fillText(pctStr, cx, valY, rw - 4);
         } else {
           ctx.font = '700 9.5px "Cascadia Code", Consolas, monospace';
           ctx.textAlign = 'center';
-          ctx.fillStyle = rgba(palette.text, textAlpha);
-          ctx.fillText(pctStr, cx, y + upperH * 0.5 + 3.5, cellW - 2);
+          ctx.fillStyle = rgba(palette.text, textAlpha, palette);
+          ctx.fillText(pctStr, cx, ry + upperH * 0.5 + 3.5, rw - 2);
         }
 
-        // Bottom 4px solid load bar (completely below text zone)
-        const trackX = x + barPadX;
-        const trackW = Math.max(4, cellW - barPadX * 2);
+        const trackX = Math.floor(rx + barPadX);
+        const trackW = Math.max(4, Math.floor(rw - barPadX * 2));
         ctx.fillStyle = palette.dataTrack;
         ctx.beginPath();
         ctx.roundRect(trackX, barY, trackW, barH, 2);
@@ -451,54 +689,103 @@
 
         if (fillRatio > 0.004) {
           const fillW = Math.max(2, fillRatio * trackW);
-          ctx.fillStyle = dimmed ? rgba(barColor, 0.35) : barColor;
+          ctx.fillStyle = dimmed ? rgba(barColor, 0.35, palette) : barColor;
           ctx.beginPath();
           ctx.roundRect(trackX, barY, fillW, barH, 2);
           ctx.fill();
         }
 
+        if (sc.peak > sc.total + 3 && !dimmed) {
+          const peakRatio = clamp(sc.peak / 100, 0, 1);
+          const peakX = Math.floor(clamp(trackX + peakRatio * trackW, trackX + 1, trackX + trackW - 1)) + 0.5;
+          ctx.strokeStyle = palette.accent;
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(peakX, barY - 1);
+          ctx.lineTo(peakX, barY + barH + 1);
+          ctx.stroke();
+        }
+
         this.hitItems.push({
           coreIndex: c.index,
-          polys: [[[x, y], [x + cellW, y], [x + cellW, y + cellH], [x, y + cellH]]]
+          polys: [[[rx, ry], [rx + rw, ry], [rx + rw, ry + rh], [rx, ry + rh]]]
         });
       }
       ctx.textAlign = 'left';
 
-      if (reducedMotion) return false;
-      return maxCoreDelta >= 0.35;
+      const stillNeeds = !snapImmediate && maxCoreDelta > 0.25;
+      if (!stillNeeds && !snapImmediate) {
+        for (let i = 0; i < n; i++) {
+          const c = cores[i];
+          const sc = this.smoothCores[i];
+          sc.user = c.userPct || 0;
+          sc.kernel = (c.kernelPurePct || 0) + (c.dpcPct || 0) + (c.isrPct || 0);
+          sc.total = c.totalPct || 0;
+        }
+      }
+      return stillNeeds;
     }
 
     /**
      * Renders one frame and returns `true` if further damping frames are still needed.
+     * Supports both (cores, palette, dt, reducedMotion, opts) and (cores, palette, opts).
      */
     render(cores, palette, dt, reducedMotion, opts) {
-      const { ctx, w, h } = setupCanvas(this.canvas);
+      if (dt && typeof dt === 'object') {
+        opts = dt;
+        dt = opts.dt;
+        reducedMotion = opts.reducedMotion;
+      }
+      opts = opts || {};
+      const pal = palette || getPalette();
+      const safeDt = sanitizeDt(opts.dt !== undefined ? opts.dt : dt);
+      const isReduced = Boolean(opts.reducedMotion !== undefined ? opts.reducedMotion : reducedMotion);
+      const isSync = Boolean(opts.sync);
+      const snapImmediate = isReduced || isSync;
+      const updateText = opts.updateText !== false;
+      const sampleIntervalMs = clamp(Number(opts.sampleIntervalMs) || 1000, 100, 5000);
+      const gpuAccel = Boolean(opts.hardwareGpuAccel);
+
+      const { ctx, w, h } = setupCanvas(this.canvas, this._sizeTracker, isSync);
       ctx.clearRect(0, 0, w, h);
       if (!cores || cores.length === 0) return false;
 
       this._ensureSmooth(cores);
-      const dataDriven = Boolean(opts && opts.dataDriven);
-      const camDamp = reducedMotion ? 1 : (1 - Math.exp(-Math.min(0.1, dt) * 11));
-      const damp = (reducedMotion || (dataDriven && !this.dragging)) ? 1 : camDamp;
 
-      const use2D = this.compactMode || (opts && opts.compact) || h < 130 || w < 220;
+      const tauCoreSec = clamp(sampleIntervalMs * 0.45, 55, 110) / 1000;
+      const coreAlpha = snapImmediate ? 1 : expSmoothingAlpha(safeDt, tauCoreSec);
+      const camAlpha = snapImmediate ? 1 : expSmoothingAlpha(safeDt, 0.055);
+      const liftAlpha = snapImmediate ? 1 : expSmoothingAlpha(safeDt, 0.045);
+      const peakDecayAlpha = snapImmediate ? 1 : expSmoothingAlpha(safeDt, 1.5);
+
+      const use2D = this.compactMode || Boolean(opts.compact) || h < 130 || w < 220;
       if (use2D) {
-        const more = this._render2DCompact(ctx, w, h, cores, palette, damp, reducedMotion);
-        return dataDriven ? false : more;
+        return this._render2DCompact(ctx, w, h, cores, pal, coreAlpha, peakDecayAlpha, snapImmediate, updateText);
       }
 
       this._lastRendered2D = false;
-      this.yaw += (this.targetYaw - this.yaw) * camDamp;
-      this.pitch += (this.targetPitch - this.pitch) * camDamp;
-      this.zoom += (this.targetZoom - this.zoom) * camDamp;
+      if (this.dragging) {
+        this.yaw = this.targetYaw;
+        this.pitch = this.targetPitch;
+        this.zoom += (this.targetZoom - this.zoom) * camAlpha;
+      } else {
+        this.yaw += (this.targetYaw - this.yaw) * camAlpha;
+        this.pitch += (this.targetPitch - this.pitch) * camAlpha;
+        this.zoom += (this.targetZoom - this.zoom) * camAlpha;
+      }
 
-      const maxDelta = Math.max(
+      let maxCamDelta = Math.max(
         Math.abs(this.targetYaw - this.yaw),
         Math.abs(this.targetPitch - this.pitch),
         Math.abs(this.targetZoom - this.zoom)
       );
+      if (snapImmediate || (!this.dragging && maxCamDelta <= 0.0015)) {
+        this.yaw = this.targetYaw;
+        this.pitch = this.targetPitch;
+        this.zoom = this.targetZoom;
+        maxCamDelta = 0;
+      }
 
-      // Auto-lift pitch when canvasHeight < 200 to prevent front prisms occluding rear prisms
       const minPitchForHeight = h < 200 ? clamp(0.50 + (200 - h) * 0.0042, 0.50, 0.84) : 0.24;
       const effectivePitch = Math.max(this.pitch, minPitchForHeight);
 
@@ -533,12 +820,19 @@
 
       const { positions, plates } = this._computeLayout(cores);
 
-      // 1. Draw CNC Optical Plates
-      for (const pl of plates) {
-        const accentHex = palette[pl.accentKey] || palette.accent;
+      // 1. Sort and draw CNC Optical Plates back-to-front by projected center camZ
+      const sortedPlates = plates.map(pl => ({
+        pl,
+        camZ: proj((pl.x0 + pl.x1) * 0.5, -0.07, (pl.z0 + pl.z1) * 0.5)[2]
+      }));
+      sortedPlates.sort((a, b) => a.camZ - b.camZ);
+
+      const plateShadowFill = pal.isLight ? pal._plateShadowLight : pal._plateShadowDark;
+      for (const { pl } of sortedPlates) {
+        const accentHex = pal[pl.accentKey] || pal.accent;
         const yBase = -0.14;
         const baseQuad = [proj(pl.x0, yBase, pl.z0), proj(pl.x1, yBase, pl.z0), proj(pl.x1, yBase, pl.z1), proj(pl.x0, yBase, pl.z1)];
-        drawPoly(baseQuad, rgba(palette.isLight ? '#1E293B' : '#000000', palette.isLight ? 0.08 : 0.36), null);
+        drawPoly(baseQuad, plateShadowFill, null);
 
         const topPts = [proj(pl.x0, 0, pl.z0), proj(pl.x1, 0, pl.z0), proj(pl.x1, 0, pl.z1), proj(pl.x0, 0, pl.z1)];
         const rimEdges = [
@@ -547,14 +841,16 @@
           [topPts[1], topPts[0], baseQuad[0], baseQuad[1]],
           [topPts[0], topPts[3], baseQuad[3], baseQuad[0]]
         ];
+        const rimFill = rgba(accentHex, pal.isLight ? 0.20 : 0.16, pal);
+        const rimStroke = rgba(accentHex, 0.36, pal);
         for (const q of rimEdges) {
           if (faceCross(q[0], q[1], q[2]) > 0) {
-            drawPoly(q, rgba(accentHex, palette.isLight ? 0.20 : 0.16), rgba(accentHex, 0.36), 0.8);
+            drawPoly(q, rimFill, rimStroke, 0.8);
           }
         }
-        drawPoly(topPts, rgba(accentHex, palette.isLight ? 0.07 : 0.06), rgba(accentHex, 0.42), 1.1);
+        drawPoly(topPts, rgba(accentHex, pal.isLight ? 0.07 : 0.06, pal), rgba(accentHex, 0.42, pal), 1.1);
 
-        ctx.strokeStyle = rgba(accentHex, palette.isLight ? 0.16 : 0.12);
+        ctx.strokeStyle = rgba(accentHex, pal.isLight ? 0.16 : 0.12, pal);
         ctx.lineWidth = 0.7;
         for (let c = 1; c < pl.cols; c++) {
           const gx = pl.x0 + ((pl.x1 - pl.x0) * c) / pl.cols;
@@ -574,33 +870,61 @@
         ctx.fillText(pl.label, clamp(lblPt[0], 34, w - 34), clamp(lblPt[1], 14, h - 6));
       }
 
-      // 2. Sort prisms strictly back-to-front by camera-space Z
+      // 2. Update smooth core states & sort prisms back-to-front by camera-space Z
       const items = [];
       let maxCoreDelta = 0;
+      let maxLiftDelta = 0;
       for (let i = 0; i < cores.length; i++) {
         const c = cores[i];
         const sc = this.smoothCores[i];
         const targetK = (c.kernelPurePct || 0) + (c.dpcPct || 0) + (c.isrPct || 0);
         const targetU = c.userPct || 0;
         const targetT = c.totalPct || 0;
+        const isSelected = this.selectedCore === c.index;
+        const isHover = this.hoverCore === c.index;
+        const targetLift = isHover ? 0.13 : (isSelected ? 0.09 : 0);
 
-        maxCoreDelta = Math.max(maxCoreDelta, Math.abs(targetT - sc.total), Math.abs(targetK - sc.kernel));
-        sc.user += (targetU - sc.user) * damp;
-        sc.kernel += (targetK - sc.kernel) * damp;
-        sc.total += (targetT - sc.total) * damp;
-        if (targetT > sc.peak) sc.peak = targetT;
-        else sc.peak += (targetT - sc.peak) * (reducedMotion ? 1 : Math.min(1, dt * 0.6));
+        maxCoreDelta = Math.max(maxCoreDelta, Math.abs(targetT - sc.total), Math.abs(targetK - sc.kernel), Math.abs(targetU - sc.user));
+        maxLiftDelta = Math.max(maxLiftDelta, Math.abs(targetLift - sc.lift));
+
+        sc.user += (targetU - sc.user) * coreAlpha;
+        sc.kernel += (targetK - sc.kernel) * coreAlpha;
+        sc.total += (targetT - sc.total) * coreAlpha;
+        sc.lift += (targetLift - sc.lift) * liftAlpha;
+
+        if (snapImmediate) {
+          sc.user = targetU;
+          sc.kernel = targetK;
+          sc.total = targetT;
+          sc.lift = targetLift;
+          sc.peak = targetT;
+        } else if (targetT >= sc.peak) {
+          sc.peak = targetT;
+        } else {
+          sc.peak += (targetT - sc.peak) * peakDecayAlpha;
+        }
+        if (updateText || !sc._textInit) {
+          sc.displayTotal = sc.total;
+          sc._textInit = true;
+        }
 
         const pos = positions.get(c.index);
         if (!pos) continue;
         const centerProj = proj(pos.gx, 0.8, pos.gz);
-        items.push({ c, sc, gx: pos.gx, gz: pos.gz, halfW: pos.halfW, camZ: centerProj[2] });
+        items.push({
+          c, sc, targetU, targetK, targetT, targetLift,
+          isSelected, isHover,
+          gx: pos.gx, gz: pos.gz, halfW: pos.halfW, camZ: centerProj[2]
+        });
       }
 
       items.sort((a, b) => a.camZ - b.camZ);
       this.hitItems = [];
 
       const maxH = 2.95;
+      const baseH = 0.055;
+      const availH = maxH - baseH;
+
       const buildBoxFaces = (gx, gz, hw, y0, y1) => {
         const b = [
           proj(gx - hw, y0, gz - hw),
@@ -615,38 +939,39 @@
           proj(gx - hw, y1, gz + hw)
         ];
         return [
-          { name: 'front', shade: 0.94, pts: [b[3], b[2], t[2], t[3]] },
-          { name: 'back',  shade: 0.72, pts: [b[1], b[0], t[0], t[1]] },
-          { name: 'right', shade: 0.78, pts: [b[2], b[1], t[1], t[2]] },
-          { name: 'left',  shade: 0.86, pts: [b[0], b[3], t[3], t[0]] },
-          { name: 'top',   shade: 1.24, pts: [t[3], t[2], t[1], t[0]] }
+          { name: 'front', pts: [b[3], b[2], t[2], t[3]] },
+          { name: 'back',  pts: [b[1], b[0], t[0], t[1]] },
+          { name: 'right', pts: [b[2], b[1], t[1], t[2]] },
+          { name: 'left',  pts: [b[0], b[3], t[3], t[0]] },
+          { name: 'top',   pts: [t[3], t[2], t[1], t[0]] }
         ];
       };
 
       let floatingBadge = null;
 
       for (const it of items) {
-        const { c, sc, gx, gz, halfW } = it;
-        const isSelected = this.selectedCore === c.index;
-        const isHover = this.hoverCore === c.index;
+        const { c, sc, isSelected, isHover, gx, gz, halfW } = it;
         const dimmed = (this.selectedCore !== null && !isSelected) ||
           (this.filterMode === 'P' && c.cluster !== 'P') ||
           (this.filterMode === 'E' && c.cluster !== 'E');
 
         const alpha = dimmed ? 0.22 : 1.0;
-        const lift = isHover ? 0.13 : (isSelected ? 0.09 : 0);
+        const lift = sc.lift;
 
-        const kH = (Math.min(100, sc.kernel) / 100) * maxH;
-        const uH = (Math.min(100, sc.user) / 100) * maxH;
-        const totH = Math.max(0.08, Math.min(maxH, kH + uH));
-        const peakH = Math.min(maxH, (sc.peak / 100) * maxH);
-        const userColor = sc.total >= 88 ? palette.danger : (c.cluster === 'E' ? palette.cpuE : palette.cpuP);
+        const kH = (clamp(sc.kernel, 0, 100) / 100) * availH;
+        const uH = (clamp(sc.user, 0, 100) / 100) * availH;
+        const kDraw = kH > 0.012 ? Math.min(availH, kH) : 0;
+        const uDraw = uH > 0.012 ? Math.min(availH - kDraw, uH) : 0;
+        const totH = baseH + kDraw + uDraw;
+        const peakH = clamp(baseH + (clamp(sc.peak, 0, 100) / 100) * availH, baseH, maxH);
+        const userColor = sc.total >= 88 ? pal.danger : (c.cluster === 'E' ? pal.cpuE : pal.cpuP);
 
         const shellFaces = buildBoxFaces(gx, gz, halfW * 1.04, lift, lift + maxH);
         const shellFrontPolys = [];
+        const shellBackStroke = rgba(pal.borderControl, alpha * 0.14, pal);
         for (const f of shellFaces) {
           if (faceCross(f.pts[0], f.pts[1], f.pts[2]) >= 0) {
-            drawPoly(f.pts, null, rgba(palette.borderControl, alpha * 0.14), 0.65);
+            drawPoly(f.pts, null, shellBackStroke, 0.65);
           } else {
             shellFrontPolys.push(f.pts);
           }
@@ -654,7 +979,9 @@
         this.hitItems.push({ coreIndex: c.index, polys: shellFrontPolys });
 
         const drawSolid = (y0, y1, colorHex, segAlpha, hasTopCap) => {
-          if (y1 - y0 <= 0.015) return;
+          if (y1 - y0 <= 0.010) return;
+          const spec = getFacetSpec(colorHex, pal);
+          const edgeStroke = rgbaFromRgb(spec.edge, segAlpha * 0.40);
           const faces = buildBoxFaces(gx, gz, halfW * 0.91, y0, y1);
           for (const f of faces) {
             if (f.name === 'top' && !hasTopCap) continue;
@@ -662,22 +989,36 @@
 
             let fillStyle;
             if (f.name === 'top') {
-              fillStyle = rgba(shade(colorHex, 1.24), Math.min(1, segAlpha + 0.08));
+              fillStyle = rgbaFromRgb(spec.top, Math.min(1, segAlpha + 0.08));
             } else {
-              const minY = Math.min(f.pts[0][1], f.pts[1][1], f.pts[2][1], f.pts[3][1]);
-              const maxY = Math.max(f.pts[0][1], f.pts[1][1], f.pts[2][1], f.pts[3][1]);
-              const grad = ctx.createLinearGradient(0, minY, 0, maxY);
-              grad.addColorStop(0, rgba(shade(colorHex, f.shade * 1.12), segAlpha));
-              grad.addColorStop(1, rgba(shade(colorHex, f.shade * 0.72), segAlpha));
-              fillStyle = grad;
+              const fSpec = spec.faces[f.name];
+              if (gpuAccel) {
+                const minY = Math.min(f.pts[0][1], f.pts[1][1], f.pts[2][1], f.pts[3][1]);
+                const maxY = Math.max(f.pts[0][1], f.pts[1][1], f.pts[2][1], f.pts[3][1]);
+                const grad = ctx.createLinearGradient(0, minY, 0, maxY);
+                grad.addColorStop(0, rgbaFromRgb(fSpec.gradTop, segAlpha));
+                grad.addColorStop(1, rgbaFromRgb(fSpec.gradBot, segAlpha));
+                fillStyle = grad;
+              } else {
+                fillStyle = rgbaFromRgb(fSpec.solid, segAlpha);
+              }
             }
-            drawPoly(f.pts, fillStyle, rgba(shade(colorHex, 1.32), segAlpha * 0.40), 0.7);
+            drawPoly(f.pts, fillStyle, edgeStroke, 0.7);
           }
         };
 
-        if (kH > 0.02) drawSolid(lift, lift + kH, palette.cpuKernel, alpha * 0.92, uH <= 0.02);
-        if (uH > 0.02) drawSolid(lift + kH, lift + totH, userColor, alpha * 0.90, true);
-        else if (kH <= 0.02) drawSolid(lift, lift + 0.08, userColor, alpha * 0.45, true);
+        // Always draw consistent micro-pedestal y ∈ [lift, lift + 0.055] to prevent threshold flicker
+        const baseAlpha = alpha * (0.42 + 0.44 * clamp((kH + uH) / 0.14, 0, 1));
+        drawSolid(lift, lift + baseH, userColor, baseAlpha, kDraw === 0 && uDraw === 0);
+
+        if (kDraw > 0) {
+          const kFade = clamp((kH - 0.012) / 0.045, 0.18, 1);
+          drawSolid(lift + baseH, lift + baseH + kDraw, pal.cpuKernel, alpha * 0.92 * kFade, uDraw === 0);
+        }
+        if (uDraw > 0) {
+          const uFade = clamp((uH - 0.012) / 0.045, 0.18, 1);
+          drawSolid(lift + baseH + kDraw, lift + baseH + kDraw + uDraw, userColor, alpha * 0.90 * uFade, true);
+        }
 
         if (peakH > totH + 0.14 && !dimmed) {
           const py = lift + peakH;
@@ -688,76 +1029,89 @@
             proj(gx + hw, py, gz - hw),
             proj(gx - hw, py, gz - hw)
           ];
-          drawPoly(wafer, rgba(palette.accent, 0.22), rgba(palette.accent, 0.85), 1.1);
+          drawPoly(wafer, rgba(pal.accent, 0.22, pal), rgba(pal.accent, 0.85, pal), 1.1);
         }
 
+        const shellFill = rgba(isSelected ? pal.accent : pal.text, (isSelected ? 0.08 : (isHover ? 0.05 : 0.015)) * alpha, pal);
+        const shellStroke = rgba(isSelected ? pal.accent : pal.borderControl, alpha * (isSelected ? 0.88 : (isHover ? 0.55 : 0.25)), pal);
+        const shellLineW = isSelected ? 1.35 : 0.78;
         for (const pts of shellFrontPolys) {
-          drawPoly(
-            pts,
-            rgba(isSelected ? palette.accent : palette.text, (isSelected ? 0.08 : (isHover ? 0.05 : 0.015)) * alpha),
-            rgba(isSelected ? palette.accent : palette.borderControl, alpha * (isSelected ? 0.88 : (isHover ? 0.55 : 0.25))),
-            isSelected ? 1.35 : 0.78
-          );
+          drawPoly(pts, shellFill, shellStroke, shellLineW);
         }
 
         if (isSelected || isHover) {
           const topCenter = proj(gx, lift + maxH + 0.32, gz);
-          floatingBadge = { x: topCenter[0], y: topCenter[1], text: `${c.label} ${Math.round(sc.total)}%` };
+          floatingBadge = { x: topCenter[0], y: topCenter[1], text: `${c.label} ${Math.round(sc.displayTotal)}%` };
         }
       }
 
-      // Draw clamped floating badge last so it is never occluded or clipped
       if (floatingBadge) {
         ctx.font = '700 11px "Cascadia Code", Consolas, monospace';
         const tw = ctx.measureText(floatingBadge.text).width + 12;
         const th = 18;
         const bx = clamp(floatingBadge.x - tw / 2, 6, Math.max(6, w - tw - 6));
         const by = clamp(floatingBadge.y - th / 2, 6, Math.max(6, h - th - 6));
-        ctx.fillStyle = palette.surfaceRaised;
-        ctx.strokeStyle = palette.accent;
+        ctx.fillStyle = pal.surfaceRaised;
+        ctx.strokeStyle = pal.accent;
         ctx.lineWidth = 1.1;
         ctx.beginPath();
         ctx.roundRect(bx, by, tw, th, 5);
         ctx.fill();
         ctx.stroke();
-        ctx.fillStyle = palette.text;
+        ctx.fillStyle = pal.text;
         ctx.textAlign = 'center';
         ctx.fillText(floatingBadge.text, bx + tw / 2, by + 12.5);
         ctx.textAlign = 'left';
       }
 
-      if (reducedMotion) return false;
-      if (opts && opts.dataDriven) {
-        return this.dragging || maxDelta >= 0.002;
+      const stillNeeds = !snapImmediate && (
+        this.dragging ||
+        maxCamDelta > 0.0015 ||
+        maxCoreDelta > 0.25 ||
+        maxLiftDelta > 0.002
+      );
+
+      if (!stillNeeds && !snapImmediate) {
+        for (const it of items) {
+          it.sc.user = it.targetU;
+          it.sc.kernel = it.targetK;
+          it.sc.total = it.targetT;
+          it.sc.lift = it.targetLift;
+        }
       }
-      return this.dragging || maxDelta >= 0.002 || maxCoreDelta >= 0.35;
+
+      return stillNeeds;
     }
   }
 
   /* ========================================================================
      2. MemoryDualChamberViz — Zero-Collision Dual Chamber + Compact Dual-Track
-        Strict 5-segment decoupling for Color-Vision Dark & Light modes:
-          活跃=memPhys | 压缩=warning | 已改=cpuKernel | 备用=cpuE(45%)/info(45%) | 空闲=textMuted(16%)
+        Smooths mem metrics with tau = 90ms; dirty-skips when < 0.005 GB and
+        dimensions/theme/compact/text unchanged. Returns boolean stillNeeds.
      ======================================================================== */
   class MemoryDualChamberViz {
     constructor(canvas) {
       this.canvas = canvas;
+      this.smoothMem = null;
+      this._dispMem = null;
+      this._lastSig = '';
+      this._sizeTracker = createCanvasSizeTracker(canvas);
     }
 
     _getPhysicalSegments(mem, palette) {
       const standbyCol = palette.isColorVision
-        ? rgba(palette.cpuE, 0.45)
-        : rgba(palette.info, 0.45);
+        ? rgba(palette.cpuE, 0.45, palette)
+        : rgba(palette.info, 0.45, palette);
       return [
         { val: mem.workingActiveGb || 0, col: palette.memPhys, label: '活跃' },
         { val: mem.compressedGb || 0, col: palette.warning, label: '压缩' },
         { val: mem.modifiedGb || 0, col: palette.cpuKernel, label: '已改' },
         { val: mem.standbyGb || 0, col: standbyCol, label: mem.hasDetailedStandbySplit ? '备用' : '可用' },
-        { val: mem.freeGb || 0, col: rgba(palette.textMuted, 0.16), label: '空闲' }
+        { val: mem.freeGb || 0, col: rgba(palette.textMuted, 0.16, palette), label: '空闲' }
       ];
     }
 
-    _renderCompactHorizontal(ctx, w, h, mem, palette) {
+    _renderCompactHorizontal(ctx, w, h, mem, disp, palette) {
       const pad = 10;
       const trackW = Math.max(40, w - pad * 2);
       const showFooter = h >= 112;
@@ -767,8 +1121,8 @@
       const y2 = y1 + trackH + (showFooter ? 26 : 22);
 
       ctx.font = '700 10.5px "Cascadia Code", Consolas, monospace';
-      const physLeft = `物理 ${mem.physicalUsedGb.toFixed(1)}/${mem.physicalTotalGb.toFixed(0)}G`;
-      const physRight = `压缩 ${mem.compressedGb.toFixed(1)}G`;
+      const physLeft = `物理 ${disp.physicalUsedGb.toFixed(1)}/${disp.physicalTotalGb.toFixed(0)}G`;
+      const physRight = `压缩 ${disp.compressedGb.toFixed(1)}G`;
       const physLeftW = ctx.measureText(physLeft).width;
       const physRightW = ctx.measureText(physRight).width;
 
@@ -782,9 +1136,8 @@
         ctx.fillText(physRight, w - pad, y1 - 6);
       }
 
-      // Track 1: Physical segmented horizontal bar
       ctx.fillStyle = palette.dataTrack;
-      ctx.strokeStyle = rgba(palette.border, 0.9);
+      ctx.strokeStyle = rgba(palette.border, 0.9, palette);
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.roundRect(pad, y1, trackW, trackH, 4);
@@ -811,18 +1164,17 @@
       }
       ctx.restore();
 
-      // Track 2: Commit horizontal bar with zero-collision right label fitting
-      const comLeft = `提交 ${mem.commitChargeGb.toFixed(1)}/${mem.commitLimitGb.toFixed(0)}G`;
+      const comLeft = `提交 ${disp.commitChargeGb.toFixed(1)}/${disp.commitLimitGb.toFixed(0)}G`;
       const comLeftW = ctx.measureText(comLeft).width;
       ctx.textAlign = 'left';
       ctx.fillStyle = palette.memCommit;
       ctx.fillText(comLeft, pad, y2 - 6, trackW);
 
-      const invCandidates = mem.inversionCount > 0
+      const invCandidates = disp.inversionCount > 0
         ? [
-            `▲ ${mem.inversionCount} 高提交 (${mem.topInversionRatio}×)`,
-            `▲ ${mem.inversionCount} 高提交`,
-            `▲ ${mem.inversionCount}`
+            `▲ ${disp.inversionCount} 高提交 (${disp.topInversionRatio}×)`,
+            `▲ ${disp.inversionCount} 高提交`,
+            `▲ ${disp.inversionCount}`
           ]
         : ['◆ 状态健康', '◆ 健康'];
       let fittedRight = null;
@@ -834,13 +1186,13 @@
       }
       if (fittedRight) {
         ctx.textAlign = 'right';
-        ctx.fillStyle = mem.inversionCount > 0 ? palette.warning : palette.success;
+        ctx.fillStyle = disp.inversionCount > 0 ? palette.warning : palette.success;
         ctx.fillText(fittedRight, w - pad, y2 - 6);
       }
       ctx.textAlign = 'left';
 
       ctx.fillStyle = palette.dataTrack;
-      ctx.strokeStyle = rgba(palette.border, 0.9);
+      ctx.strokeStyle = rgba(palette.border, 0.9, palette);
       ctx.beginPath();
       ctx.roundRect(pad, y2, trackW, trackH, 4);
       ctx.fill();
@@ -856,7 +1208,6 @@
       ctx.fillRect(pad + 1, y2 + 1, comW, trackH - 2);
       ctx.restore();
 
-      // Physical limit tick on commit track (dual-side surface guard + top anchor)
       const physTickX = Math.round(pad + 1 + clamp(mem.physicalTotalGb / comTot, 0, 1) * (trackW - 2));
       ctx.fillStyle = palette.surface;
       ctx.fillRect(physTickX - 1.5, y2, 3, trackH);
@@ -878,19 +1229,87 @@
         ctx.font = '600 10px "Cascadia Code", Consolas, monospace';
         ctx.textAlign = 'left';
         ctx.fillStyle = palette.textMuted;
-        const footText = `压缩 ${mem.compressedGb.toFixed(1)}G · 内核 ${(mem.kernelPagedGb + mem.kernelNonPagedGb).toFixed(1)}G · 空闲 ${mem.freeGb.toFixed(1)}G`;
+        const footText = `压缩 ${disp.compressedGb.toFixed(1)}G · 内核 ${(disp.kernelPagedGb + disp.kernelNonPagedGb).toFixed(1)}G · 空闲 ${disp.freeGb.toFixed(1)}G`;
         ctx.fillText(footText, pad, Math.min(h - 6, y2 + trackH + 17), trackW);
       }
     }
 
-    render(mem, palette, opts) {
-      const { ctx, w, h } = setupCanvas(this.canvas);
-      ctx.clearRect(0, 0, w, h);
-      if (!mem) return;
+    render(mem, palette, opts = {}) {
+      if (!mem) return false;
+      const pal = palette || getPalette();
+      const safeDt = sanitizeDt(opts.dt);
+      const snapImmediate = Boolean(opts.sync || opts.reducedMotion);
+      const updateText = opts.updateText !== false;
+      const compactReq = Boolean(opts.compact);
 
-      if ((opts && opts.compact && h < 130) || h < 120) {
-        this._renderCompactHorizontal(ctx, w, h, mem, palette);
-        return;
+      const copyFields = (m) => ({
+        workingActiveGb: m.workingActiveGb || 0,
+        compressedGb: m.compressedGb || 0,
+        modifiedGb: m.modifiedGb || 0,
+        standbyGb: m.standbyGb || 0,
+        freeGb: m.freeGb || 0,
+        physicalUsedGb: m.physicalUsedGb || 0,
+        physicalTotalGb: m.physicalTotalGb || 0,
+        commitChargeGb: m.commitChargeGb || 0,
+        commitLimitGb: m.commitLimitGb || 0,
+        kernelPagedGb: m.kernelPagedGb || 0,
+        kernelNonPagedGb: m.kernelNonPagedGb || 0,
+        commitPct: m.commitPct || 0,
+        inversionCount: m.inversionCount || 0,
+        topInversionRatio: m.topInversionRatio || 0,
+        hasDetailedStandbySplit: Boolean(m.hasDetailedStandbySplit)
+      });
+
+      const target = copyFields(mem);
+      if (!this.smoothMem || snapImmediate) {
+        this.smoothMem = { ...target };
+      }
+
+      const alpha = snapImmediate ? 1 : expSmoothingAlpha(safeDt, 0.090);
+      const sm = this.smoothMem;
+      const numKeys = [
+        'workingActiveGb', 'compressedGb', 'modifiedGb', 'standbyGb', 'freeGb',
+        'physicalUsedGb', 'physicalTotalGb', 'commitChargeGb', 'commitLimitGb',
+        'kernelPagedGb', 'kernelNonPagedGb', 'commitPct'
+      ];
+      let maxDeltaGb = 0;
+      for (const k of numKeys) {
+        const diff = Math.abs(target[k] - sm[k]);
+        if (k !== 'commitPct') maxDeltaGb = Math.max(maxDeltaGb, diff);
+        sm[k] += (target[k] - sm[k]) * alpha;
+      }
+      sm.inversionCount = target.inversionCount;
+      sm.topInversionRatio = target.topInversionRatio;
+      sm.hasDetailedStandbySplit = target.hasDetailedStandbySplit;
+
+      const settled = snapImmediate || maxDeltaGb < 0.005;
+      if (settled) {
+        Object.assign(sm, target);
+      }
+
+      if (!this._dispMem || updateText || snapImmediate) {
+        this._dispMem = { ...target };
+      }
+      const disp = this._dispMem;
+
+      const { ctx, w, h, dpr, resized } = setupCanvas(this.canvas, this._sizeTracker, Boolean(opts.sync));
+      const isCompact = (compactReq && h < 130) || h < 120;
+      const sig = `${w}x${h}@${dpr}|${pal.key}|${isCompact}|` +
+        `${sm.workingActiveGb.toFixed(3)}|${sm.compressedGb.toFixed(3)}|${sm.modifiedGb.toFixed(3)}|` +
+        `${sm.standbyGb.toFixed(3)}|${sm.freeGb.toFixed(3)}|${sm.commitChargeGb.toFixed(3)}|${sm.commitLimitGb.toFixed(3)}|` +
+        `${disp.physicalUsedGb.toFixed(1)}|${disp.commitChargeGb.toFixed(1)}|${disp.compressedGb.toFixed(1)}|` +
+        `${disp.inversionCount}|${disp.topInversionRatio}|${sm.hasDetailedStandbySplit}`;
+
+      if (!resized && sig === this._lastSig) {
+        return !settled;
+      }
+      this._lastSig = sig;
+
+      ctx.clearRect(0, 0, w, h);
+
+      if (isCompact) {
+        this._renderCompactHorizontal(ctx, w, h, sm, disp, pal);
+        return !settled;
       }
 
       const pad = 10;
@@ -898,11 +1317,10 @@
       const lx = pad;
       const rx = pad * 2 + barW;
 
-      // Measure bottom legend to decide 1-line vs 2-line footer (ZERO text collision!)
       ctx.font = '600 10px "Cascadia Code", Consolas, monospace';
-      const leftLegend = `压缩 ${mem.compressedGb.toFixed(1)}G · 内核 ${(mem.kernelPagedGb + mem.kernelNonPagedGb).toFixed(1)}G`;
-      const rightLegend = mem.inversionCount > 0
-        ? `▲ ${mem.inversionCount} 高提交 (${mem.topInversionRatio}×)`
+      const leftLegend = `压缩 ${disp.compressedGb.toFixed(1)}G · 内核 ${(disp.kernelPagedGb + disp.kernelNonPagedGb).toFixed(1)}G`;
+      const rightLegend = disp.inversionCount > 0
+        ? `▲ ${disp.inversionCount} 高提交 (${disp.topInversionRatio}×)`
         : '◆ 物理/提交健康';
       const leftW = ctx.measureText(leftLegend).width;
       const rightW = ctx.measureText(rightLegend).width;
@@ -912,19 +1330,17 @@
       const footerH = twoLineFooter ? 32 : 20;
       const barH = Math.max(16, h - topY - footerH - 4);
 
-      // Top chamber labels (clamped / ellipsized if narrow)
       ctx.font = '700 10.5px "Cascadia Code", Consolas, monospace';
       ctx.textAlign = 'left';
-      ctx.fillStyle = palette.memPhys;
-      ctx.fillText(`物理 ${mem.physicalUsedGb.toFixed(1)}/${mem.physicalTotalGb.toFixed(0)}G`, lx, 14, barW);
+      ctx.fillStyle = pal.memPhys;
+      ctx.fillText(`物理 ${disp.physicalUsedGb.toFixed(1)}/${disp.physicalTotalGb.toFixed(0)}G`, lx, 14, barW);
 
-      ctx.fillStyle = palette.memCommit;
-      ctx.fillText(`提交 ${mem.commitChargeGb.toFixed(1)}/${mem.commitLimitGb.toFixed(0)}G`, rx, 14, barW);
+      ctx.fillStyle = pal.memCommit;
+      ctx.fillText(`提交 ${disp.commitChargeGb.toFixed(1)}/${disp.commitLimitGb.toFixed(0)}G`, rx, 14, barW);
 
-      // Draw chamber tracks
       const drawTrack = (x) => {
-        ctx.fillStyle = palette.dataTrack;
-        ctx.strokeStyle = rgba(palette.border, 0.85);
+        ctx.fillStyle = pal.dataTrack;
+        ctx.strokeStyle = rgba(pal.border, 0.85, pal);
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.roundRect(x, topY, barW, barH, 6);
@@ -934,9 +1350,8 @@
       drawTrack(lx);
       drawTrack(rx);
 
-      // Left chamber: Stacked 5 physical segments bottom-to-top
-      const physTot = Math.max(0.1, mem.physicalTotalGb);
-      const segs = this._getPhysicalSegments(mem, palette);
+      const physTot = Math.max(0.1, sm.physicalTotalGb);
+      const segs = this._getPhysicalSegments(sm, pal);
 
       let curY = topY + barH;
       ctx.save();
@@ -952,26 +1367,28 @@
       }
       ctx.restore();
 
-      // Right chamber: Virtual Commit Charge vs Physical Limit
-      const comTot = Math.max(0.1, mem.commitLimitGb);
-      const comRatio = clamp(mem.commitChargeGb / comTot, 0, 1);
+      const comTot = Math.max(0.1, sm.commitLimitGb);
+      const comRatio = clamp(sm.commitChargeGb / comTot, 0, 1);
       const comH = comRatio * (barH - 2);
       ctx.save();
       ctx.beginPath();
       ctx.roundRect(rx + 1, topY + 1, barW - 2, barH - 2, 5);
       ctx.clip();
-      const grad = ctx.createLinearGradient(0, topY + barH - comH, 0, topY + barH);
-      grad.addColorStop(0, mem.commitPct >= 82 ? palette.danger : palette.memCommit);
-      grad.addColorStop(1, rgba(palette.memCommit, 0.45));
-      ctx.fillStyle = grad;
+      if (opts.hardwareGpuAccel) {
+        const grad = ctx.createLinearGradient(0, topY + barH - comH, 0, topY + barH);
+        grad.addColorStop(0, sm.commitPct >= 82 ? pal.danger : pal.memCommit);
+        grad.addColorStop(1, rgba(pal.memCommit, 0.45, pal));
+        ctx.fillStyle = grad;
+      } else {
+        ctx.fillStyle = sm.commitPct >= 82 ? pal.danger : rgba(pal.memCommit, 0.85, pal);
+      }
       ctx.fillRect(rx + 1, topY + barH - 1 - comH, barW - 2, comH);
       ctx.restore();
 
-      // Physical RAM watermark dashed line
-      const physLineY = topY + barH - (clamp(mem.physicalTotalGb / comTot, 0, 1) * (barH - 2));
+      const physLineY = topY + barH - (clamp(sm.physicalTotalGb / comTot, 0, 1) * (barH - 2));
       ctx.save();
       ctx.setLineDash([4, 3]);
-      ctx.strokeStyle = palette.warning;
+      ctx.strokeStyle = pal.warning;
       ctx.lineWidth = 1.2;
       ctx.beginPath();
       ctx.moveTo(rx, physLineY);
@@ -979,7 +1396,6 @@
       ctx.stroke();
       ctx.restore();
 
-      // 92% opaque capsule pill for "物理上限线" with adaptive width degradation
       ctx.font = '700 9.5px "Cascadia Code", Consolas, monospace';
       const capCandidates = ['物理上限线', '物理上限', '物理线', '上限'];
       let capText = capCandidates[capCandidates.length - 1];
@@ -993,101 +1409,225 @@
       const capH = 15;
       const capX = rx + 4;
       const capY = clamp(physLineY - capH - 3, topY + 3, topY + barH - capH - 3);
-      ctx.fillStyle = rgba(palette.surface, 0.92);
-      ctx.strokeStyle = palette.warning;
+      ctx.fillStyle = rgba(pal.surface, 0.92, pal);
+      ctx.strokeStyle = pal.warning;
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.roundRect(capX, capY, capW, capH, 4);
       ctx.fill();
       ctx.stroke();
-      ctx.fillStyle = palette.warning;
+      ctx.fillStyle = pal.warning;
       ctx.textAlign = 'left';
       ctx.fillText(capText, capX + 5, capY + 11, capW - 8);
 
-      // Bottom summary legend (guaranteed zero overlap)
       ctx.font = '600 10px "Cascadia Code", Consolas, monospace';
       if (twoLineFooter) {
         const yLine1 = h - 18;
         const yLine2 = h - 5;
         ctx.textAlign = 'left';
-        ctx.fillStyle = palette.textMuted;
+        ctx.fillStyle = pal.textMuted;
         ctx.fillText(leftLegend, lx, yLine1, w - pad * 2);
-        ctx.fillStyle = mem.inversionCount > 0 ? palette.warning : palette.success;
+        ctx.fillStyle = disp.inversionCount > 0 ? pal.warning : pal.success;
         ctx.fillText(rightLegend, lx, yLine2, w - pad * 2);
       } else {
         const yLine = h - 6;
         ctx.textAlign = 'left';
-        ctx.fillStyle = palette.textMuted;
+        ctx.fillStyle = pal.textMuted;
         ctx.fillText(leftLegend, lx, yLine);
         ctx.textAlign = 'right';
-        ctx.fillStyle = mem.inversionCount > 0 ? palette.warning : palette.success;
+        ctx.fillStyle = disp.inversionCount > 0 ? pal.warning : pal.success;
         ctx.fillText(rightLegend, w - pad, yLine);
         ctx.textAlign = 'left';
       }
+
+      return !settled;
     }
   }
 
   /* ========================================================================
-     3. DiskOscilloscopeViz — Dual-Polar Log Oscilloscope + Compact Trend Line
+     3. DiskOscilloscopeViz — Constant 30s Wall-Clock Dual-Polar Smooth Scope
+        250ms per bucket * 120 buckets = 30s physical time window (rate-independent).
+        Tip smoothing tau = 120ms, EMA scale damping, smooth spline curves.
      ======================================================================== */
+  const SCOPE_BUCKET_MS = 250;
+  const SCOPE_MAX_BUCKETS = 120; // 120 * 250ms = 30.0s constant wall-clock window
+
   class DiskOscilloscopeViz {
     constructor(canvas) {
       this.canvas = canvas;
       this.readHist = [];
       this.writeHist = [];
+      this._buckets = [];
+      this._lastBucketMs = 0;
+      this._hasSample = false;
+      this._targetRead = 0;
+      this._targetWrite = 0;
+      this._smoothRead = 0;
+      this._smoothWrite = 0;
+      this._scalePeak = 2.0;
+      this._dispData = null;
+      this._sizeTracker = createCanvasSizeTracker(canvas);
     }
 
-    pushSample(readMb, writeMb) {
-      this.readHist.push(readMb || 0);
-      this.writeHist.push(writeMb || 0);
-      if (this.readHist.length > 60) this.readHist.shift();
-      if (this.writeHist.length > 60) this.writeHist.shift();
+    _pushBucket(r, w) {
+      this._buckets.push({ r, w, rSum: r, wSum: w, count: 1 });
+      this.readHist.push(r);
+      this.writeHist.push(w);
+      if (this._buckets.length > SCOPE_MAX_BUCKETS) {
+        this._buckets.shift();
+        this.readHist.shift();
+        this.writeHist.shift();
+      }
     }
 
-    render(disk, palette, opts) {
-      const { ctx, w, h } = setupCanvas(this.canvas);
+    pushSample(readMb, writeMb, tsMs) {
+      const nowMs = Number.isFinite(tsMs) ? tsMs : performance.now();
+      const r = Math.max(0, Number(readMb) || 0);
+      const w = Math.max(0, Number(writeMb) || 0);
+      this._targetRead = r;
+      this._targetWrite = w;
+
+      if (!this._hasSample || this._buckets.length === 0) {
+        this._hasSample = true;
+        this._lastBucketMs = nowMs;
+        this._smoothRead = r;
+        this._smoothWrite = w;
+        this._pushBucket(r, w);
+        return;
+      }
+
+      const elapsed = Math.max(0, nowMs - this._lastBucketMs);
+      if (elapsed < SCOPE_BUCKET_MS) {
+        const idx = this._buckets.length - 1;
+        const cur = this._buckets[idx];
+        cur.rSum += r;
+        cur.wSum += w;
+        cur.count += 1;
+        cur.r = cur.rSum / cur.count;
+        cur.w = cur.wSum / cur.count;
+        this.readHist[idx] = cur.r;
+        this.writeHist[idx] = cur.w;
+      } else {
+        let steps = Math.floor(elapsed / SCOPE_BUCKET_MS);
+        if (steps > 24) {
+          steps = 1;
+          this._lastBucketMs = nowMs;
+        } else {
+          this._lastBucketMs += steps * SCOPE_BUCKET_MS;
+        }
+        const prev = this._buckets[this._buckets.length - 1];
+        for (let s = 1; s <= steps; s++) {
+          const t = s / steps;
+          this._pushBucket(prev.r + (r - prev.r) * t, prev.w + (w - prev.w) * t);
+        }
+      }
+    }
+
+    render(disk, palette, opts = {}) {
+      const pal = palette || getPalette();
+      const safeDt = sanitizeDt(opts.dt);
+      const snapImmediate = Boolean(opts.sync || opts.reducedMotion);
+      const updateText = opts.updateText !== false;
+
+      if (!this._hasSample && disk) {
+        this.pushSample(disk.totalReadMbSec || 0, disk.totalWriteMbSec || 0);
+      }
+      if (!this._dispData || updateText || snapImmediate) {
+        this._dispData = {
+          readMbSec: disk?.totalReadMbSec ?? this._targetRead ?? 0,
+          writeMbSec: disk?.totalWriteMbSec ?? this._targetWrite ?? 0,
+          totalIops: disk?.totalIops ?? 0,
+          maxLatencyMs: disk?.maxLatencyMs ?? 0
+        };
+      }
+      const disp = this._dispData;
+
+      const tipAlpha = snapImmediate ? 1 : expSmoothingAlpha(safeDt, 0.120);
+      this._smoothRead += (this._targetRead - this._smoothRead) * tipAlpha;
+      this._smoothWrite += (this._targetWrite - this._smoothWrite) * tipAlpha;
+      if (snapImmediate) {
+        this._smoothRead = this._targetRead;
+        this._smoothWrite = this._targetWrite;
+      }
+
+      const logVal = (mb) => Math.log10(1 + Math.max(0, mb));
+      let rawMaxLog = Math.max(1.5, logVal(this._smoothRead), logVal(this._smoothWrite));
+      for (let i = 0; i < this._buckets.length; i++) {
+        const b = this._buckets[i];
+        const m = Math.max(logVal(b.r), logVal(b.w));
+        if (m > rawMaxLog) rawMaxLog = m;
+      }
+
+      const scaleTau = rawMaxLog >= this._scalePeak ? 0.10 : 0.90;
+      const scaleAlpha = snapImmediate ? 1 : expSmoothingAlpha(safeDt, scaleTau);
+      this._scalePeak += (rawMaxLog - this._scalePeak) * scaleAlpha;
+      if (snapImmediate) this._scalePeak = rawMaxLog;
+
+      const tipDelta = Math.max(Math.abs(this._targetRead - this._smoothRead), Math.abs(this._targetWrite - this._smoothWrite));
+      const scaleDelta = Math.abs(rawMaxLog - this._scalePeak);
+      const stillNeeds = !snapImmediate && (tipDelta > 0.02 || scaleDelta > 0.015);
+      if (!stillNeeds && !snapImmediate) {
+        this._smoothRead = this._targetRead;
+        this._smoothWrite = this._targetWrite;
+        this._scalePeak = rawMaxLog;
+      }
+
+      const { ctx, w, h } = setupCanvas(this.canvas, this._sizeTracker, Boolean(opts.sync));
       ctx.clearRect(0, 0, w, h);
 
-      const logScale = (mb) => Math.min(1, Math.log10(1 + Math.max(0, mb)) / 3.0);
-      const compact = (opts && opts.compact) || h < 66;
+      const denom = Math.max(1.2, this._scalePeak);
+      const scaleRatio = (mb) => clamp(logVal(mb) / denom, 0, 1);
+      const compact = Boolean(opts.compact) || h < 66;
+      const plotW = Math.max(10, w - 16);
+      const rightX = w - 8;
+      const pxPerBucket = plotW / Math.max(1, SCOPE_MAX_BUCKETS - 1);
+
+      const buildPoints = (isRead, mapY) => {
+        const len = this._buckets.length;
+        if (len === 0) return [];
+        const pts = [];
+        for (let i = 0; i < len; i++) {
+          const val = (i === len - 1)
+            ? (isRead ? this._smoothRead : this._smoothWrite)
+            : (isRead ? this._buckets[i].r : this._buckets[i].w);
+          const x = rightX - (len - 1 - i) * pxPerBucket;
+          pts.push({ x, y: mapY(scaleRatio(val)) });
+        }
+        if (pts.length === 1) {
+          pts.unshift({ x: Math.max(8, rightX - pxPerBucket), y: pts[0].y });
+        }
+        return pts;
+      };
 
       if (compact) {
         const topY = 4;
         const botY = h - 4;
         const spanH = Math.max(6, botY - topY);
-        const drawLine = (arr, col, fillAlpha) => {
-          if (!arr || arr.length === 0) return;
-          const pts = arr.length === 1 ? [arr[0], arr[0]] : arr;
-          const step = (w - 16) / Math.max(1, pts.length - 1);
-          const offset = 8;
+        const drawLine = (isRead, col, fillAlpha) => {
+          const pts = buildPoints(isRead, ratio => botY - ratio * spanH);
+          if (pts.length < 2) return;
           ctx.beginPath();
-          ctx.moveTo(offset, botY);
-          for (let i = 0; i < pts.length; i++) {
-            ctx.lineTo(offset + i * step, botY - logScale(pts[i]) * spanH);
-          }
-          ctx.lineTo(offset + (pts.length - 1) * step, botY);
+          ctx.moveTo(pts[0].x, botY);
+          ctx.lineTo(pts[0].x, pts[0].y);
+          drawSmoothCurve(ctx, pts, true);
+          ctx.lineTo(pts[pts.length - 1].x, botY);
           ctx.closePath();
-          ctx.fillStyle = rgba(col, fillAlpha);
+          ctx.fillStyle = rgba(col, fillAlpha, pal);
           ctx.fill();
 
           ctx.beginPath();
-          for (let i = 0; i < pts.length; i++) {
-            const x = offset + i * step;
-            const y = botY - logScale(pts[i]) * spanH;
-            if (i === 0) ctx.moveTo(x, y);
-            else ctx.lineTo(x, y);
-          }
+          drawSmoothCurve(ctx, pts, true);
           ctx.strokeStyle = col;
           ctx.lineWidth = 1.6;
           ctx.stroke();
         };
-        drawLine(this.readHist, palette.diskRead, 0.16);
-        drawLine(this.writeHist, palette.diskWrite, 0.12);
+        drawLine(true, pal.diskRead, 0.16);
+        drawLine(false, pal.diskWrite, 0.12);
 
-        if (opts && opts.narrowCard) {
+        if (opts.narrowCard) {
           ctx.font = '600 9.5px "Cascadia Code", Consolas, monospace';
-          const rNum = (disk?.totalReadMbSec ?? 0).toFixed(1);
-          const wNum = (disk?.totalWriteMbSec ?? 0).toFixed(1);
+          const rNum = (disp.readMbSec || 0).toFixed(1);
+          const wNum = (disp.writeMbSec || 0).toFixed(1);
           const rStr = `读${rNum}`;
           const midStr = ' · ';
           const wStr = `写${wNum} MB/s`;
@@ -1095,8 +1635,8 @@
           const pillW = Math.min(w - 12, totalW);
           const px = w - 6 - pillW;
           const py = 3;
-          ctx.fillStyle = rgba(palette.surface, 0.86);
-          ctx.strokeStyle = rgba(palette.border, 0.8);
+          ctx.fillStyle = rgba(pal.surface, 0.86, pal);
+          ctx.strokeStyle = rgba(pal.border, 0.8, pal);
           ctx.lineWidth = 1;
           ctx.beginPath();
           ctx.roundRect(px, py, pillW, 14, 4);
@@ -1104,81 +1644,75 @@
           ctx.stroke();
           let tx = px + 5;
           ctx.textAlign = 'left';
-          ctx.fillStyle = palette.diskRead;
+          ctx.fillStyle = pal.diskRead;
           ctx.fillText(rStr, tx, py + 10.5);
           tx += ctx.measureText(rStr).width;
-          ctx.fillStyle = palette.textMuted;
+          ctx.fillStyle = pal.textMuted;
           ctx.fillText(midStr, tx, py + 10.5);
           tx += ctx.measureText(midStr).width;
-          ctx.fillStyle = palette.diskWrite;
+          ctx.fillStyle = pal.diskWrite;
           ctx.fillText(wStr, tx, py + 10.5, Math.max(24, px + pillW - tx - 4));
         }
-        return;
+        return stillNeeds;
       }
 
       const midY = h * 0.52;
       const maxAmp = h * 0.34;
 
-      ctx.strokeStyle = rgba(palette.border, 0.75);
+      ctx.strokeStyle = rgba(pal.border, 0.75, pal);
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(8, midY);
       ctx.lineTo(w - 8, midY);
       ctx.stroke();
 
-      const drawWave = (arr, dir, col) => {
-        if (!arr || arr.length === 0) return;
-        const pts = arr.length === 1 ? [arr[0], arr[0]] : arr;
-        const step = (w - 16) / Math.max(1, pts.length - 1);
-        const offset = 8;
+      const drawWave = (isRead, dir, col) => {
+        const pts = buildPoints(isRead, ratio => midY + dir * ratio * maxAmp);
+        if (pts.length < 2) return;
 
         ctx.beginPath();
-        ctx.moveTo(offset, midY);
-        for (let i = 0; i < pts.length; i++) {
-          const x = offset + i * step;
-          const y = midY + dir * logScale(pts[i]) * maxAmp;
-          ctx.lineTo(x, y);
-        }
-        ctx.lineTo(offset + (pts.length - 1) * step, midY);
+        ctx.moveTo(pts[0].x, midY);
+        ctx.lineTo(pts[0].x, pts[0].y);
+        drawSmoothCurve(ctx, pts, true);
+        ctx.lineTo(pts[pts.length - 1].x, midY);
         ctx.closePath();
-        ctx.fillStyle = rgba(col, 0.22);
+        ctx.fillStyle = rgba(col, 0.22, pal);
         ctx.fill();
 
         ctx.beginPath();
-        for (let i = 0; i < pts.length; i++) {
-          const x = offset + i * step;
-          const y = midY + dir * logScale(pts[i]) * maxAmp;
-          if (i === 0) ctx.moveTo(x, y);
-          else ctx.lineTo(x, y);
-        }
+        drawSmoothCurve(ctx, pts, true);
         ctx.strokeStyle = col;
         ctx.lineWidth = 1.6;
         ctx.stroke();
       };
 
-      drawWave(this.readHist, -1, palette.diskRead);
-      drawWave(this.writeHist, +1, palette.diskWrite);
+      drawWave(true, -1, pal.diskRead);
+      drawWave(false, +1, pal.diskWrite);
 
       ctx.font = '600 10px "Cascadia Code", Consolas, monospace';
-      const leftTop = `▲ 读 ${(disk?.totalReadMbSec ?? 0).toFixed(1)} MB/s`;
-      const rightTop = `IOPS ${Math.round(disk?.totalIops ?? 0)} · ${(disk?.maxLatencyMs ?? 0).toFixed(1)}ms`;
+      const leftTop = `▲ 读 ${(disp.readMbSec || 0).toFixed(1)} MB/s`;
+      const rightTop = `IOPS ${Math.round(disp.totalIops || 0)} · ${(disp.maxLatencyMs || 0).toFixed(1)}ms`;
       ctx.textAlign = 'left';
-      ctx.fillStyle = palette.diskRead;
+      ctx.fillStyle = pal.diskRead;
       ctx.fillText(leftTop, 8, 13);
-      ctx.fillStyle = palette.diskWrite;
-      ctx.fillText(`▼ 写 ${(disk?.totalWriteMbSec ?? 0).toFixed(1)} MB/s`, 8, h - 5);
+      ctx.fillStyle = pal.diskWrite;
+      ctx.fillText(`▼ 写 ${(disp.writeMbSec || 0).toFixed(1)} MB/s`, 8, h - 5);
 
       if (ctx.measureText(leftTop).width + ctx.measureText(rightTop).width + 24 <= w) {
         ctx.textAlign = 'right';
-        ctx.fillStyle = palette.textMuted;
+        ctx.fillStyle = pal.textMuted;
         ctx.fillText(rightTop, w - 8, 13);
         ctx.textAlign = 'left';
       }
+
+      return stillNeeds;
     }
   }
 
   /* ========================================================================
-     4. NetworkSpectrumViz — Physical vs Loopback Spectrum + Compact Trend Line
+     4. NetworkSpectrumViz — Constant 30s Wall-Clock Dual-Polar Smooth Spectrum
+        250ms per bucket * 120 buckets = 30s physical time window (rate-independent).
+        Tip smoothing tau = 120ms, EMA scale damping, smooth spline curves.
      ======================================================================== */
   class NetworkSpectrumViz {
     constructor(canvas) {
@@ -1186,16 +1720,83 @@
       this.downHist = [];
       this.upHist = [];
       this.loopHist = [];
+      this._buckets = [];
+      this._lastBucketMs = 0;
+      this._hasSample = false;
+      this._targetDown = 0;
+      this._targetUp = 0;
+      this._targetLoop = 0;
+      this._smoothDown = 0;
+      this._smoothUp = 0;
+      this._smoothLoop = 0;
+      this._scalePeak = 2.0;
+      this._dispData = null;
+      this._sizeTracker = createCanvasSizeTracker(canvas);
     }
 
-    pushSample(downMbps, upMbps, loopMbps) {
-      this.downHist.push(downMbps || 0);
-      this.upHist.push(upMbps || 0);
-      this.loopHist.push(loopMbps || 0);
-      if (this.downHist.length > 60) {
+    _pushBucket(d, u, l) {
+      this._buckets.push({ d, u, l, dSum: d, uSum: u, lSum: l, count: 1 });
+      this.downHist.push(d);
+      this.upHist.push(u);
+      this.loopHist.push(l);
+      if (this._buckets.length > SCOPE_MAX_BUCKETS) {
+        this._buckets.shift();
         this.downHist.shift();
         this.upHist.shift();
         this.loopHist.shift();
+      }
+    }
+
+    pushSample(downMbps, upMbps, loopMbps, tsMs) {
+      const nowMs = Number.isFinite(tsMs) ? tsMs : performance.now();
+      const d = Math.max(0, Number(downMbps) || 0);
+      const u = Math.max(0, Number(upMbps) || 0);
+      const l = Math.max(0, Number(loopMbps) || 0);
+      this._targetDown = d;
+      this._targetUp = u;
+      this._targetLoop = l;
+
+      if (!this._hasSample || this._buckets.length === 0) {
+        this._hasSample = true;
+        this._lastBucketMs = nowMs;
+        this._smoothDown = d;
+        this._smoothUp = u;
+        this._smoothLoop = l;
+        this._pushBucket(d, u, l);
+        return;
+      }
+
+      const elapsed = Math.max(0, nowMs - this._lastBucketMs);
+      if (elapsed < SCOPE_BUCKET_MS) {
+        const idx = this._buckets.length - 1;
+        const cur = this._buckets[idx];
+        cur.dSum += d;
+        cur.uSum += u;
+        cur.lSum += l;
+        cur.count += 1;
+        cur.d = cur.dSum / cur.count;
+        cur.u = cur.uSum / cur.count;
+        cur.l = cur.lSum / cur.count;
+        this.downHist[idx] = cur.d;
+        this.upHist[idx] = cur.u;
+        this.loopHist[idx] = cur.l;
+      } else {
+        let steps = Math.floor(elapsed / SCOPE_BUCKET_MS);
+        if (steps > 24) {
+          steps = 1;
+          this._lastBucketMs = nowMs;
+        } else {
+          this._lastBucketMs += steps * SCOPE_BUCKET_MS;
+        }
+        const prev = this._buckets[this._buckets.length - 1];
+        for (let s = 1; s <= steps; s++) {
+          const t = s / steps;
+          this._pushBucket(
+            prev.d + (d - prev.d) * t,
+            prev.u + (u - prev.u) * t,
+            prev.l + (l - prev.l) * t
+          );
+        }
       }
     }
 
@@ -1208,58 +1809,132 @@
       return `${(mbps || 0).toFixed(1)} Mbps`;
     }
 
-    render(net, palette, opts) {
-      const { ctx, w, h } = setupCanvas(this.canvas);
+    render(net, palette, opts = {}) {
+      const pal = palette || getPalette();
+      const safeDt = sanitizeDt(opts.dt);
+      const snapImmediate = Boolean(opts.sync || opts.reducedMotion);
+      const updateText = opts.updateText !== false;
+      const compact = Boolean(opts.compact);
+      const unit = opts.netRateUnit;
+
+      if (!this._hasSample && net) {
+        this.pushSample(
+          net.physicalDownMbps || 0,
+          net.physicalUpMbps || 0,
+          (net.loopbackDownMbps || 0) + (net.loopbackUpMbps || 0)
+        );
+      }
+
+      if (!this._dispData || updateText || snapImmediate) {
+        this._dispData = {
+          physicalDownMbps: net?.physicalDownMbps ?? this._targetDown ?? 0,
+          physicalUpMbps: net?.physicalUpMbps ?? this._targetUp ?? 0,
+          loopbackTotalMbps: ((net?.loopbackDownMbps ?? 0) + (net?.loopbackUpMbps ?? 0)) || this._targetLoop || 0,
+          wanConnCount: net?.wanConnCount ?? 0,
+          lanConnCount: net?.lanConnCount ?? 0
+        };
+      }
+      const disp = this._dispData;
+
+      const tipAlpha = snapImmediate ? 1 : expSmoothingAlpha(safeDt, 0.120);
+      this._smoothDown += (this._targetDown - this._smoothDown) * tipAlpha;
+      this._smoothUp += (this._targetUp - this._smoothUp) * tipAlpha;
+      this._smoothLoop += (this._targetLoop - this._smoothLoop) * tipAlpha;
+      if (snapImmediate) {
+        this._smoothDown = this._targetDown;
+        this._smoothUp = this._targetUp;
+        this._smoothLoop = this._targetLoop;
+      }
+
+      const logVal = (mbps) => Math.log10(1 + Math.max(0, mbps) * 4);
+      let rawMaxLog = Math.max(1.5, logVal(this._smoothDown), logVal(this._smoothUp));
+      for (let i = 0; i < this._buckets.length; i++) {
+        const b = this._buckets[i];
+        const m = Math.max(logVal(b.d), logVal(b.u));
+        if (m > rawMaxLog) rawMaxLog = m;
+      }
+
+      const scaleTau = rawMaxLog >= this._scalePeak ? 0.10 : 0.90;
+      const scaleAlpha = snapImmediate ? 1 : expSmoothingAlpha(safeDt, scaleTau);
+      this._scalePeak += (rawMaxLog - this._scalePeak) * scaleAlpha;
+      if (snapImmediate) this._scalePeak = rawMaxLog;
+
+      const tipDelta = Math.max(
+        Math.abs(this._targetDown - this._smoothDown),
+        Math.abs(this._targetUp - this._smoothUp)
+      );
+      const scaleDelta = Math.abs(rawMaxLog - this._scalePeak);
+      const stillNeeds = !snapImmediate && (tipDelta > 0.02 || scaleDelta > 0.015);
+      if (!stillNeeds && !snapImmediate) {
+        this._smoothDown = this._targetDown;
+        this._smoothUp = this._targetUp;
+        this._smoothLoop = this._targetLoop;
+        this._scalePeak = rawMaxLog;
+      }
+
+      const { ctx, w, h } = setupCanvas(this.canvas, this._sizeTracker, Boolean(opts.sync));
       ctx.clearRect(0, 0, w, h);
 
-      const logScale = (mbps) => Math.min(1, Math.log10(1 + Math.max(0, mbps) * 4) / 3.2);
-      const compact = (opts && opts.compact) || h < 66;
-      const unit = opts && opts.netRateUnit;
+      const denom = Math.max(1.2, this._scalePeak);
+      const scaleRatio = (mbps) => clamp(logVal(mbps) / denom, 0, 1);
+      const isCompact = compact || h < 66;
+      const plotW = Math.max(10, w - 16);
+      const rightX = w - 8;
+      const pxPerBucket = plotW / Math.max(1, SCOPE_MAX_BUCKETS - 1);
 
-      if (compact) {
+      const buildPoints = (channel, mapY) => {
+        const len = this._buckets.length;
+        if (len === 0) return [];
+        const pts = [];
+        for (let i = 0; i < len; i++) {
+          const val = (i === len - 1)
+            ? (channel === 'd' ? this._smoothDown : this._smoothUp)
+            : (channel === 'd' ? this._buckets[i].d : this._buckets[i].u);
+          const x = rightX - (len - 1 - i) * pxPerBucket;
+          pts.push({ x, y: mapY(scaleRatio(val)) });
+        }
+        if (pts.length === 1) {
+          pts.unshift({ x: Math.max(8, rightX - pxPerBucket), y: pts[0].y });
+        }
+        return pts;
+      };
+
+      if (isCompact) {
         const topY = 4;
         const botY = h - 4;
         const spanH = Math.max(6, botY - topY);
-        const drawLine = (arr, col, fillAlpha) => {
-          if (!arr || arr.length === 0) return;
-          const pts = arr.length === 1 ? [arr[0], arr[0]] : arr;
-          const step = (w - 16) / Math.max(1, pts.length - 1);
-          const offset = 8;
+        const drawLine = (channel, col, fillAlpha) => {
+          const pts = buildPoints(channel, ratio => botY - ratio * spanH);
+          if (pts.length < 2) return;
           ctx.beginPath();
-          ctx.moveTo(offset, botY);
-          for (let i = 0; i < pts.length; i++) {
-            ctx.lineTo(offset + i * step, botY - logScale(pts[i]) * spanH);
-          }
-          ctx.lineTo(offset + (pts.length - 1) * step, botY);
+          ctx.moveTo(pts[0].x, botY);
+          ctx.lineTo(pts[0].x, pts[0].y);
+          drawSmoothCurve(ctx, pts, true);
+          ctx.lineTo(pts[pts.length - 1].x, botY);
           ctx.closePath();
-          ctx.fillStyle = rgba(col, fillAlpha);
+          ctx.fillStyle = rgba(col, fillAlpha, pal);
           ctx.fill();
 
           ctx.beginPath();
-          for (let i = 0; i < pts.length; i++) {
-            const x = offset + i * step;
-            const y = botY - logScale(pts[i]) * spanH;
-            if (i === 0) ctx.moveTo(x, y);
-            else ctx.lineTo(x, y);
-          }
+          drawSmoothCurve(ctx, pts, true);
           ctx.strokeStyle = col;
           ctx.lineWidth = 1.6;
           ctx.stroke();
         };
-        drawLine(this.downHist, palette.netDown, 0.16);
-        drawLine(this.upHist, palette.netUp, 0.12);
+        drawLine('d', pal.netDown, 0.16);
+        drawLine('u', pal.netUp, 0.12);
 
-        if (opts && opts.narrowCard) {
+        if (opts.narrowCard) {
           ctx.font = '600 9.5px "Cascadia Code", Consolas, monospace';
-          const dTxt = `↓${this._formatRate(net?.physicalDownMbps, unit)}`;
+          const dTxt = `↓${this._formatRate(disp.physicalDownMbps, unit)}`;
           const midStr = ' · ';
-          const uTxt = `↑${this._formatRate(net?.physicalUpMbps, unit)}`;
+          const uTxt = `↑${this._formatRate(disp.physicalUpMbps, unit)}`;
           const totalW = ctx.measureText(dTxt + midStr + uTxt).width + 10;
           const pillW = Math.min(w - 12, totalW);
           const px = w - 6 - pillW;
           const py = 3;
-          ctx.fillStyle = rgba(palette.surface, 0.86);
-          ctx.strokeStyle = rgba(palette.border, 0.8);
+          ctx.fillStyle = rgba(pal.surface, 0.86, pal);
+          ctx.strokeStyle = rgba(pal.border, 0.8, pal);
           ctx.lineWidth = 1;
           ctx.beginPath();
           ctx.roundRect(px, py, pillW, 14, 4);
@@ -1267,69 +1942,75 @@
           ctx.stroke();
           let tx = px + 5;
           ctx.textAlign = 'left';
-          ctx.fillStyle = palette.netDown;
+          ctx.fillStyle = pal.netDown;
           ctx.fillText(dTxt, tx, py + 10.5);
           tx += ctx.measureText(dTxt).width;
-          ctx.fillStyle = palette.textMuted;
+          ctx.fillStyle = pal.textMuted;
           ctx.fillText(midStr, tx, py + 10.5);
           tx += ctx.measureText(midStr).width;
-          ctx.fillStyle = palette.netUp;
+          ctx.fillStyle = pal.netUp;
           ctx.fillText(uTxt, tx, py + 10.5, Math.max(24, px + pillW - tx - 4));
         }
-        return;
+        return stillNeeds;
       }
 
       const midY = h * 0.52;
       const maxAmp = h * 0.34;
-      ctx.strokeStyle = rgba(palette.border, 0.75);
+      ctx.strokeStyle = rgba(pal.border, 0.75, pal);
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(8, midY);
       ctx.lineTo(w - 8, midY);
       ctx.stroke();
 
-      const drawBars = (arr, dir, col) => {
-        if (!arr || arr.length === 0) return;
-        const step = (w - 16) / Math.max(1, arr.length);
-        const start = 8;
-        const barW = clamp(step - 1.5, 1.8, 12);
-        ctx.fillStyle = rgba(col, 0.85);
-        for (let i = 0; i < arr.length; i++) {
-          const bh = Math.max(1.5, logScale(arr[i]) * maxAmp);
-          const x = start + i * step;
-          ctx.fillRect(x, dir < 0 ? midY - bh : midY + 1, barW, bh);
-        }
+      const drawWave = (channel, dir, col) => {
+        const pts = buildPoints(channel, ratio => midY + dir * ratio * maxAmp);
+        if (pts.length < 2) return;
+
+        ctx.beginPath();
+        ctx.moveTo(pts[0].x, midY);
+        ctx.lineTo(pts[0].x, pts[0].y);
+        drawSmoothCurve(ctx, pts, true);
+        ctx.lineTo(pts[pts.length - 1].x, midY);
+        ctx.closePath();
+        ctx.fillStyle = rgba(col, 0.22, pal);
+        ctx.fill();
+
+        ctx.beginPath();
+        drawSmoothCurve(ctx, pts, true);
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
       };
 
-      drawBars(this.downHist, -1, palette.netDown);
-      drawBars(this.upHist, +1, palette.netUp);
+      drawWave('d', -1, pal.netDown);
+      drawWave('u', +1, pal.netUp);
 
       ctx.font = '600 10px "Cascadia Code", Consolas, monospace';
-      const downLbl = `↓ ${this._formatRate(net?.physicalDownMbps, unit)}`;
-      const upLbl = `↑ ${this._formatRate(net?.physicalUpMbps, unit)}`;
+      const downLbl = `↓ ${this._formatRate(disp.physicalDownMbps, unit)}`;
+      const upLbl = `↑ ${this._formatRate(disp.physicalUpMbps, unit)}`;
       ctx.textAlign = 'left';
-      ctx.fillStyle = palette.netDown;
+      ctx.fillStyle = pal.netDown;
       ctx.fillText(downLbl, 8, 13);
-      ctx.fillStyle = palette.netUp;
+      ctx.fillStyle = pal.netUp;
       ctx.fillText(upLbl, 8, h - 5);
 
-      const lpMbps = (net?.loopbackDownMbps ?? 0) + (net?.loopbackUpMbps ?? 0);
-      const rightTop = `环回 ${this._formatRate(lpMbps, unit)} · 公网:${net?.wanConnCount ?? 0} 局域:${net?.lanConnCount ?? 0}`;
+      const rightTop = `环回 ${this._formatRate(disp.loopbackTotalMbps, unit)} · 公网:${disp.wanConnCount} 局域:${disp.lanConnCount}`;
       if (ctx.measureText(downLbl).width + ctx.measureText(rightTop).width + 24 <= w) {
         ctx.textAlign = 'right';
-        ctx.fillStyle = palette.netLoopback || palette.textMuted;
+        ctx.fillStyle = pal.netLoopback || pal.textMuted;
         ctx.fillText(rightTop, w - 8, 13);
         ctx.textAlign = 'left';
       }
+
+      return stillNeeds;
     }
   }
 
   /* ========================================================================
      5. TimelineScrubberViz — 60s 4-Metric Replay Track (cpu | net | mem | disk)
-        - Net mode always plots real host down/up curves + bottom micro-hatch
-          for seconds with perProcessNetRecorded === false (never obscures curve)
-        - 5px diamond spike anchors (CPU / MEM / DISK / NET)
-        - Replay dim overlay to right of cursor + clamped "-Xs" amber pill
+        Fast-attack / slow-decay scale envelope for net & disk to eliminate auto-scale jump,
+        pointercancel/lostpointercapture cleanup, state signature exposure for P4 skip.
      ======================================================================== */
   class TimelineScrubberViz {
     constructor(canvas, onScrub) {
@@ -1338,6 +2019,10 @@
       this.timeline = [];
       this.replayOffsetSec = 0;
       this.metric = 'cpu'; // 'cpu' | 'net' | 'mem' | 'disk'
+      this._netPeakEnv = 1.2;
+      this._diskPeakEnv = 1.0;
+      this._lastDrawSig = '';
+      this._sizeTracker = createCanvasSizeTracker(canvas);
       this._bindEvents();
     }
 
@@ -1347,8 +2032,24 @@
       }
     }
 
+    getStateSignature(timeline, replayOffsetSec, metric, palette) {
+      const tl = timeline || [];
+      const n = tl.length;
+      const first = n > 0 ? tl[0] : null;
+      const last = n > 0 ? tl[n - 1] : null;
+      const m = metric || this.metric;
+      const palKey = palette?.key || computePaletteKey();
+      const sizeSig = this._sizeTracker ? `${this._sizeTracker.w || 0}x${this._sizeTracker.h || 0}` : '0x0';
+      const tailVal = last
+        ? `${last.timeLabel || ''}|${(last.cpuTimePct || 0).toFixed(2)}|${(last.physicalUsedPct || 0).toFixed(2)}|${(last.netDownMbps || 0).toFixed(3)}|${(last.diskReadMbSec || 0).toFixed(3)}|${last.hasSpike ? 1 : 0}`
+        : 'empty';
+      const headVal = first ? `${first.timeLabel || ''}|${first.hasSpike ? 1 : 0}` : 'empty';
+      return `${sizeSig}|${n}|${replayOffsetSec || 0}|${m}|${palKey}|${headVal}|${tailVal}`;
+    }
+
     _bindEvents() {
       let dragging = false;
+      let activePid = null;
       const pick = (clientX) => {
         if (!this.timeline || this.timeline.length < 2) return;
         const rect = this.canvas.getBoundingClientRect();
@@ -1357,17 +2058,30 @@
         const offsetFromLatest = (this.timeline.length - 1) - idx;
         if (this.onScrub) this.onScrub(offsetFromLatest);
       };
+      const endScrub = (e) => {
+        if (!dragging) return;
+        dragging = false;
+        const pid = e && e.pointerId !== undefined ? e.pointerId : activePid;
+        activePid = null;
+        try {
+          if (pid !== null && pid !== undefined && this.canvas.hasPointerCapture?.(pid)) {
+            this.canvas.releasePointerCapture(pid);
+          }
+        } catch (_) {}
+      };
 
       this.canvas.addEventListener('pointerdown', (e) => {
         dragging = true;
-        this.canvas.setPointerCapture(e.pointerId);
+        activePid = e.pointerId;
+        try { this.canvas.setPointerCapture(e.pointerId); } catch (_) {}
         pick(e.clientX);
       });
       this.canvas.addEventListener('pointermove', (e) => {
         if (dragging) pick(e.clientX);
       });
-      this.canvas.addEventListener('pointerup', () => { dragging = false; });
-      this.canvas.addEventListener('pointercancel', () => { dragging = false; });
+      this.canvas.addEventListener('pointerup', endScrub);
+      this.canvas.addEventListener('pointercancel', endScrub);
+      this.canvas.addEventListener('lostpointercapture', endScrub);
     }
 
     _drawSpikeTriangle(ctx, cx, cy, r, fill, haloColor) {
@@ -1389,20 +2103,65 @@
       ctx.fill();
     }
 
-    render(timeline, replayOffsetSec, palette, opts) {
+    render(timeline, replayOffsetSec, palette, opts = {}) {
+      const pal = palette || getPalette();
       this.timeline = timeline || [];
       this.replayOffsetSec = replayOffsetSec || 0;
-      const metric = (opts && opts.metric) ? opts.metric : this.metric;
-
-      const { ctx, w, h } = setupCanvas(this.canvas);
-      ctx.clearRect(0, 0, w, h);
+      const metric = opts.metric ? opts.metric : this.metric;
+      const safeDt = sanitizeDt(opts.dt);
+      const snapImmediate = Boolean(opts.sync || opts.reducedMotion);
 
       const n = this.timeline.length;
+      let rawPeak = 1.0;
+      let envNeedsMore = false;
+      let netDownVals = null, netUpVals = null;
+      let diskReadVals = null, diskWriteVals = null;
+
+      if (n >= 2) {
+        if (metric === 'net') {
+          netDownVals = this.timeline.map(t => Math.log10(1 + Math.max(0, t.netDownMbps || 0) * 4));
+          netUpVals = this.timeline.map(t => Math.log10(1 + Math.max(0, t.netUpMbps || 0) * 4));
+          rawPeak = Math.max(1.2, ...netDownVals, ...netUpVals);
+          if (snapImmediate || rawPeak >= this._netPeakEnv) {
+            this._netPeakEnv = rawPeak;
+          } else {
+            this._netPeakEnv += (rawPeak - this._netPeakEnv) * expSmoothingAlpha(safeDt, 1.2);
+            if (Math.abs(rawPeak - this._netPeakEnv) <= 0.015) this._netPeakEnv = rawPeak;
+            else envNeedsMore = true;
+          }
+        } else if (metric === 'disk') {
+          diskReadVals = this.timeline.map(t => Math.log10(1 + Math.max(0, t.diskReadMbSec || 0)));
+          diskWriteVals = this.timeline.map(t => Math.log10(1 + Math.max(0, t.diskWriteMbSec || 0)));
+          rawPeak = Math.max(1.0, ...diskReadVals, ...diskWriteVals);
+          if (snapImmediate || rawPeak >= this._diskPeakEnv) {
+            this._diskPeakEnv = rawPeak;
+          } else {
+            this._diskPeakEnv += (rawPeak - this._diskPeakEnv) * expSmoothingAlpha(safeDt, 1.2);
+            if (Math.abs(rawPeak - this._diskPeakEnv) <= 0.015) this._diskPeakEnv = rawPeak;
+            else envNeedsMore = true;
+          }
+        }
+      }
+
+      const { ctx, w, h, dpr, resized } = setupCanvas(this.canvas, this._sizeTracker, Boolean(opts.sync));
+      const baseSig = this.getStateSignature(this.timeline, this.replayOffsetSec, metric, pal);
+      const envSig = metric === 'net'
+        ? this._netPeakEnv.toFixed(3)
+        : (metric === 'disk' ? this._diskPeakEnv.toFixed(3) : '0');
+      const fullSig = `${w}x${h}@${dpr}|${baseSig}|${envSig}`;
+
+      if (!resized && fullSig === this._lastDrawSig) {
+        return envNeedsMore;
+      }
+      this._lastDrawSig = fullSig;
+
+      ctx.clearRect(0, 0, w, h);
+
       if (n < 2) {
         ctx.font = '600 10.5px "Cascadia Code", Consolas, monospace';
-        ctx.fillStyle = palette.textMuted;
+        ctx.fillStyle = pal.textMuted;
         ctx.fillText('正在积累 60 秒历史记录...', 10, h / 2 + 3.5);
-        return;
+        return false;
       }
 
       const padX = 6;
@@ -1425,27 +2184,27 @@
           }
           ctx.lineTo(padX + (n - 1) * step, baseY);
           ctx.closePath();
-          ctx.fillStyle = rgba(color, fillAlpha);
+          ctx.fillStyle = rgba(color, fillAlpha, pal);
           ctx.fill();
         }
-        ctx.beginPath();
-        for (let i = 0; i < n; i++) {
-          const x = padX + i * step;
-          const ratio = clamp((values[i] || 0) / denom, 0, 1);
-          const y = baseY - ratio * plotH;
-          if (i === 0) ctx.moveTo(x, y);
-          else ctx.lineTo(x, y);
+        if (lineWidth > 0) {
+          ctx.beginPath();
+          for (let i = 0; i < n; i++) {
+            const x = padX + i * step;
+            const ratio = clamp((values[i] || 0) / denom, 0, 1);
+            const y = baseY - ratio * plotH;
+            if (i === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+          ctx.strokeStyle = color;
+          ctx.lineWidth = lineWidth;
+          ctx.stroke();
         }
-        ctx.strokeStyle = color;
-        ctx.lineWidth = lineWidth;
-        ctx.stroke();
       };
 
       if (metric === 'net') {
-        // Gentle bottom micro-hatch for seconds without per-process ETW recording
-        // (never obscures real host curve above!)
         ctx.save();
-        ctx.strokeStyle = rgba(palette.textMuted, 0.32);
+        ctx.strokeStyle = rgba(pal.textMuted, 0.32, pal);
         ctx.lineWidth = 1;
         for (let i = 0; i < n; i++) {
           if (this.timeline[i].perProcessNetRecorded === false) {
@@ -1461,57 +2220,48 @@
         }
         ctx.restore();
 
-        const downVals = this.timeline.map(t => Math.log10(1 + Math.max(0, t.netDownMbps || 0) * 4));
-        const upVals = this.timeline.map(t => Math.log10(1 + Math.max(0, t.netUpMbps || 0) * 4));
-        const peakLog = Math.max(1.2, ...downVals, ...upVals);
-        plotAreaAndLine(downVals, peakLog, palette.netDown, 0.24, 1.6);
-        plotAreaAndLine(upVals, peakLog, palette.netUp, 0, 1.5);
+        plotAreaAndLine(netDownVals, this._netPeakEnv, pal.netDown, 0.24, 1.6);
+        plotAreaAndLine(netUpVals, this._netPeakEnv, pal.netUp, 0, 1.5);
       } else if (metric === 'mem') {
         const physVals = this.timeline.map(t => t.physicalUsedPct || 0);
         const commitVals = this.timeline.map(t => t.commitPct || 0);
-        plotAreaAndLine(physVals, 100, palette.memPhys, 0.24, 1.6);
+        plotAreaAndLine(physVals, 100, pal.memPhys, 0.24, 1.6);
         if (commitVals.some(v => v > 0)) {
-          plotAreaAndLine(commitVals, 100, palette.memCommit, 0, 1.4);
+          plotAreaAndLine(commitVals, 100, pal.memCommit, 0, 1.4);
         }
       } else if (metric === 'disk') {
-        const readVals = this.timeline.map(t => Math.log10(1 + Math.max(0, t.diskReadMbSec || 0)));
-        const writeVals = this.timeline.map(t => Math.log10(1 + Math.max(0, t.diskWriteMbSec || 0)));
-        const peakLog = Math.max(1.0, ...readVals, ...writeVals);
-        plotAreaAndLine(readVals, peakLog, palette.diskRead, 0.22, 1.6);
-        plotAreaAndLine(writeVals, peakLog, palette.diskWrite, 0, 1.5);
+        plotAreaAndLine(diskReadVals, this._diskPeakEnv, pal.diskRead, 0.22, 1.6);
+        plotAreaAndLine(diskWriteVals, this._diskPeakEnv, pal.diskWrite, 0, 1.5);
       } else {
-        // Default: 'cpu'
         const memVals = this.timeline.map(t => t.physicalUsedPct || 0);
         const cpuVals = this.timeline.map(t => t.cpuTimePct || 0);
-        plotAreaAndLine(memVals, 100, palette.memPhys, 0.14, 0);
-        plotAreaAndLine(cpuVals, 100, palette.cpuP, 0.12, 1.7);
+        plotAreaAndLine(memVals, 100, pal.memPhys, 0.14, 0);
+        plotAreaAndLine(cpuVals, 100, pal.cpuP, 0.12, 1.7);
       }
 
-      // 8px dedicated top spike lane (cy=4.5, inverted triangle + 1px canvas halo)
       for (let i = 0; i < n; i++) {
         const t = this.timeline[i];
         if (!t.hasSpike) continue;
         const x = padX + i * step;
         const st = (t.spikeType || '').toUpperCase();
         const col = st === 'NET'
-          ? palette.netUp
+          ? pal.netUp
           : (st === 'DISK'
-            ? palette.diskWrite
-            : ((st === 'COMMIT' || st === 'MEM') ? palette.memCommit : palette.danger));
-        this._drawSpikeTriangle(ctx, x, 4.5, 3.2, col, palette.canvas);
+            ? pal.diskWrite
+            : ((st === 'COMMIT' || st === 'MEM') ? pal.memCommit : pal.danger));
+        this._drawSpikeTriangle(ctx, x, 4.5, 3.2, col, pal.canvas);
       }
 
-      // Active scrubber cursor + Replay translucent right mask + clamped "-Xs" amber pill
       const activeIdx = clamp((n - 1) - this.replayOffsetSec, 0, n - 1);
       const cx = padX + activeIdx * step;
 
       if (this.replayOffsetSec > 0) {
         if (cx < w - padX) {
-          ctx.fillStyle = rgba(palette.canvas, palette.isLight ? 0.45 : 0.52);
+          ctx.fillStyle = rgba(pal.canvas, pal.isLight ? 0.45 : 0.52, pal);
           ctx.fillRect(cx, 0, (w - padX) - cx, h);
         }
 
-        ctx.strokeStyle = palette.warning;
+        ctx.strokeStyle = pal.warning;
         ctx.lineWidth = 2;
         ctx.beginPath();
         ctx.moveTo(cx, 1);
@@ -1524,22 +2274,24 @@
         const pillH = 15;
         const px = clamp(cx - pillW / 2, 6, Math.max(6, w - pillW - 6));
         const py = 2;
-        ctx.fillStyle = palette.warning;
+        ctx.fillStyle = pal.warning;
         ctx.beginPath();
         ctx.roundRect(px, py, pillW, pillH, 4);
         ctx.fill();
-        ctx.fillStyle = palette.onWarning;
+        ctx.fillStyle = pal.onWarning;
         ctx.textAlign = 'center';
         ctx.fillText(tagText, px + pillW / 2, py + 11);
         ctx.textAlign = 'left';
       } else {
-        ctx.strokeStyle = palette.accent;
+        ctx.strokeStyle = pal.accent;
         ctx.lineWidth = 1.8;
         ctx.beginPath();
         ctx.moveTo(cx, 2);
         ctx.lineTo(cx, h - 2);
         ctx.stroke();
       }
+
+      return envNeedsMore;
     }
   }
 

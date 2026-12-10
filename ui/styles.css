@@ -1318,6 +1318,37 @@ html, body {
   flex-shrink: 0;
 }
 
+.core-filter-chip,
+.core-filter-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 112px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--accent-edge);
+  background: var(--selection);
+  color: var(--on-selection);
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.core-filter-chip:hover,
+.core-filter-badge:hover {
+  background: var(--selection-hover);
+}
+
+.core-filter-chip:active,
+.core-filter-badge:active {
+  background: var(--selection-pressed);
+}
+
 /* Fixed 92px order lock slot — 0px layout shift when toggling */
 .order-lock-slot {
   width: 92px;
@@ -1382,11 +1413,20 @@ html, body {
   flex: 1 1 auto;
   min-height: 0;
   max-height: none;
-  overflow: auto;
+  overflow-y: auto;
+  overflow-x: hidden;
   overflow-anchor: none;
   scrollbar-gutter: stable;
   padding-bottom: 6px;
   background: var(--canvas);
+}
+
+.table-scroll[data-x-overflow="true"] {
+  overflow-x: auto;
+}
+
+.table-scroll[data-x-overflow="false"] {
+  overflow-x: hidden !important;
 }
 
 /* Standalone table-scroll outside .table-frame */
@@ -1590,6 +1630,18 @@ table.proc-table td:not(.num-col) .lx-meter-readout {
   will-change: transform;
   z-index: 0;
   background: var(--lx-meter-fill-tert-color, var(--warning));
+}
+
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  :root:not([data-lx-reduced-motion]):not(.theme-switching) .app-shell:not([data-stream-mode="replay"]) :is(.lx-meter-fill, .lx-meter-fill-sec, .lx-meter-fill-tert),
+  :root:not([data-lx-reduced-motion]):not(.theme-switching) .app-shell:not([data-stream-mode="replay"]) ~ .inspector-drawer :is(.lx-meter-fill, .lx-meter-fill-sec, .lx-meter-fill-tert) {
+    transition: transform var(--meter-transition-ms, 0ms) cubic-bezier(0.22, 1, 0.36, 1);
+  }
+}
+
+.app-shell[data-stream-mode="replay"] :is(.lx-meter-fill, .lx-meter-fill-sec, .lx-meter-fill-tert),
+.app-shell[data-stream-mode="replay"] ~ .inspector-drawer :is(.lx-meter-fill, .lx-meter-fill-sec, .lx-meter-fill-tert) {
+  transition: none !important;
 }
 
 .meter-icon-micro {
@@ -1990,6 +2042,13 @@ table.proc-table tbody td.num-col {
   flex-shrink: 0;
 }
 
+.drawer-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
 .drawer-tabs {
   display: flex;
   gap: 2px;
@@ -1998,6 +2057,7 @@ table.proc-table tbody td.num-col {
   background: var(--canvas);
   white-space: nowrap;
   overflow-x: auto;
+  overflow-y: hidden;
   flex-shrink: 0;
 }
 
@@ -2034,10 +2094,47 @@ table.proc-table tbody td.num-col {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   padding: 12px 14px;
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+/* Drawer / Affinity detailLoading state */
+.drawer-loading-box,
+.detail-loading-placeholder {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--canvas);
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.drawer-skeleton-line {
+  height: 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-raised);
+  border: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+}
+
+.drawer-skeleton-line.short {
+  width: 58%;
+}
+
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  :root:not([data-lx-reduced-motion]) .drawer-skeleton-line {
+    animation: coreSpecSkeletonPulse 1.4s ease-in-out infinite;
+  }
+}
+
+@keyframes coreSpecSkeletonPulse {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 0.95; }
 }
 
 .kv-grid {
@@ -2488,13 +2585,144 @@ details.lx-disclosure:not([open]) > summary .lx-chevron {
   min-width: 196px;
   max-width: calc(100vw - 24px);
   max-height: calc(100vh - 24px);
-  overflow: auto;
+  overflow-y: auto;
+  overflow-x: hidden;
   padding: 8px;
   border-radius: var(--radius-lg);
   border: 1px solid var(--border-control);
   background: var(--surface-raised);
   color: var(--text);
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
+}
+
+/* ---------- Hardware Thermal Summary Strip & Startup/Service Compact Actions ---------- */
+.hw-thermal-bar {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  padding: 7px 12px;
+}
+
+.hw-thermal-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  min-width: 0;
+}
+
+.hw-thermal-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.hw-thermal-items {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  min-width: 0;
+}
+
+.hw-thermal-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.hw-thermal-label {
+  color: var(--text-muted);
+}
+
+.hw-thermal-val {
+  font-weight: 700;
+  color: var(--text);
+}
+
+.hw-thermal-sep {
+  color: var(--border-control);
+}
+
+.hw-thermal-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.hw-thermal-help-btn {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11.5px;
+}
+
+.table-actions-group {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  max-width: 100%;
+}
+
+.table-actions-group .tool-btn {
+  height: 26px;
+  padding: 0 7px;
+  font-size: 11.5px;
+}
+
+.table-actions-group .tool-btn:focus-visible {
+  outline-offset: 1px;
+}
+
+.table-actions-group .action-more-btn,
+.table-actions-group .btn-action-more {
+  width: 24px;
+  min-width: 24px;
+  height: 26px;
+  padding: 0;
+  font-size: 13px;
+  line-height: 1;
+}
+
+/* Unified 8px theme-consistent scrollbars (+ 4px for drawer-tabs) */
+@media (forced-colors: none) {
+  :is(.table-scroll, .drawer-body, .portal-popover, .portal-menu, .main-area, .cmd-list, .nav-rail)::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  :is(.table-scroll, .drawer-body, .portal-popover, .portal-menu, .main-area, .cmd-list, .nav-rail)::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  :is(.table-scroll, .drawer-body, .portal-popover, .portal-menu, .main-area, .cmd-list, .nav-rail)::-webkit-scrollbar-thumb {
+    background: var(--border-control);
+    border-radius: 999px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+  :is(.table-scroll, .drawer-body, .portal-popover, .portal-menu, .main-area, .cmd-list, .nav-rail)::-webkit-scrollbar-thumb:hover {
+    background: var(--accent-edge);
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+  :is(.table-scroll, .drawer-body, .portal-popover, .portal-menu, .main-area, .cmd-list, .nav-rail)::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+  .drawer-tabs::-webkit-scrollbar {
+    height: 4px;
+  }
+  .drawer-tabs::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  .drawer-tabs::-webkit-scrollbar-thumb {
+    background: var(--border-control);
+    border-radius: 999px;
+  }
 }
 
 .portal-menu-item {

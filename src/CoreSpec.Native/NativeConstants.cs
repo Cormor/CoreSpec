@@ -32,12 +32,30 @@ public static class NativeConstants
     public const uint HIGH_PRIORITY_CLASS = 0x00000080;
     public const uint REALTIME_PRIORITY_CLASS = 0x00000100;
 
+    public const int ERROR_INVALID_FUNCTION = 1;
     public const int ERROR_ACCESS_DENIED = 5;
+    public const int ERROR_NOT_SUPPORTED = 50;
     public const int ERROR_INVALID_PARAMETER = 87;
     public const int ERROR_INSUFFICIENT_BUFFER = 122;
     public const int ERROR_MORE_DATA = 234;
 
+    public const uint LOAD_WITH_ALTERED_SEARCH_PATH = 0x00000008;
+    public const uint LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR = 0x00000100;
     public const uint LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x00000800;
+
+    // Storage IOCTLs & File Mapping
+    public const uint GENERIC_READ = 0x80000000u;
+    public const uint FILE_SHARE_READ = 0x00000001u;
+    public const uint FILE_SHARE_WRITE = 0x00000002u;
+    public const uint OPEN_EXISTING = 3u;
+    public const uint FILE_ATTRIBUTE_NORMAL = 0x00000080u;
+    public const uint FILE_MAP_READ = 0x0004u;
+
+    public const uint IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS = 0x00560000u;
+    public const uint IOCTL_STORAGE_QUERY_PROPERTY = 0x002D1400u;
+    public const uint PropertyStandardQuery = 0u;
+    public const uint StorageAdapterTemperatureProperty = 51u;
+    public const uint StorageDeviceTemperatureProperty = 52u;
 
     public const int AF_INET = 2;
     public const int AF_INET6 = 23;
