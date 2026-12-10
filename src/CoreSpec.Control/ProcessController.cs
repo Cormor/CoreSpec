@@ -44,7 +44,7 @@ public sealed class ProcessController
             if (status != NativeConstants.STATUS_SUCCESS)
             {
                 _logger.Warn("Control", $"NtSuspendProcess failed pid={pid} name={actualName} ntstatus=0x{status:X8}");
-                return ControlActionResult.Fail("NTSTATUS_FAILED", status, $"挂起进程 {actualName} (PID {pid}) 失败（NTSTATUS 0x{status:X8}）。");
+                return ControlActionResult.Fail("NTSTATUS_FAILED", status, $"挂起进程 {actualName} (PID {pid}) 失败，当前系统拒绝或进程状态已改变。");
             }
 
             _ledger.RecordSuspended(pid, expectedCreateTime, actualName);
@@ -73,7 +73,7 @@ public sealed class ProcessController
             if (status != NativeConstants.STATUS_SUCCESS)
             {
                 _logger.Warn("Control", $"NtResumeProcess failed pid={pid} name={actualName} ntstatus=0x{status:X8}");
-                return ControlActionResult.Fail("NTSTATUS_FAILED", status, $"恢复进程 {actualName} (PID {pid}) 失败（NTSTATUS 0x{status:X8}）。");
+                return ControlActionResult.Fail("NTSTATUS_FAILED", status, $"恢复进程 {actualName} (PID {pid}) 失败，当前系统拒绝或进程已退出。");
             }
 
             _ledger.Remove(pid, expectedCreateTime);
@@ -128,7 +128,7 @@ public sealed class ProcessController
                 _logger.Warn("Control", $"TerminateProcess failed pid={pid} name={actualName} win32={err}");
                 return err == NativeConstants.ERROR_ACCESS_DENIED
                     ? ControlActionResult.Fail("ACCESS_DENIED", err, $"无权结束进程 {actualName} (PID {pid})，可能需要管理员权限。")
-                    : ControlActionResult.Fail("WIN32_ERROR", err, $"结束进程 {actualName} (PID {pid}) 失败（Win32 错误 {err}）。");
+                    : ControlActionResult.Fail("WIN32_ERROR", err, $"结束进程 {actualName} (PID {pid}) 失败，系统未允许该操作。");
             }
 
             _ledger.Remove(pid, expectedCreateTime);
@@ -216,52 +216,92 @@ public sealed class ProcessController
 
         if (openErr != null) return openErr;
 
+        bool isElevated = TokenPrivilegeHelper.IsCurrentProcessElevated();
+        IntPtr hMediumPrimary = IntPtr.Zero;
+
         try
-        {
-            if (!ProcessClassifier.IsRestartableShellL1(actualName))
-            {
-                return ControlActionResult.Fail("NOT_EXPLORER", 0, $"仅允许对 explorer.exe 执行壳层重启（实际进程为 {actualName}）。");
-            }
-
-            if (!Kernel32Api.TerminateProcess(hProc, 0))
-            {
-                int err = Marshal.GetLastWin32Error();
-                return ControlActionResult.Fail(err == 5 ? "ACCESS_DENIED" : "WIN32_ERROR", err, $"结束 explorer.exe 失败（错误 {err}）。");
-            }
-        }
-        finally
-        {
-            Kernel32Api.CloseHandle(hProc);
-        }
-
-        // Launch explorer.exe if Windows Shell AutoRestart hasn't immediately respawned it
-        Thread.Sleep(400);
-        uint newPid = FindExplorerPidExcluding(pid);
-        if (newPid == 0)
         {
             try
             {
-                var psi = new ProcessStartInfo("explorer.exe") { UseShellExecute = true };
-                Process.Start(psi);
+                if (!ProcessClassifier.IsRestartableShellL1(actualName))
+                {
+                    return ControlActionResult.Fail("NOT_EXPLORER", 0, $"仅允许对桌面资源管理器 explorer.exe 执行重启（实际进程为 {actualName}）。");
+                }
+
+                // Step 1 (Clone BEFORE Terminate): while old explorer.exe is still alive, clone its Medium-IL primary token
+                // using the already-verified handle (bypasses TokenLinkedToken 1346 and handles disabled UAC / distinct shell desktop).
+                if (isElevated)
+                {
+                    hMediumPrimary = TryClonePrimaryTokenFromProcess(hProc, _logger);
+                }
+
+                if (!Kernel32Api.TerminateProcess(hProc, 0))
+                {
+                    int err = Marshal.GetLastWin32Error();
+                    return ControlActionResult.Fail(err == 5 ? "ACCESS_DENIED" : "WIN32_ERROR", err,
+                        err == 5 ? "权限不足，无法关闭桌面资源管理器。" : "关闭桌面资源管理器失败。");
+                }
             }
-            catch (Exception ex)
+            finally
             {
-                return ControlActionResult.Fail("RESTART_LAUNCH_FAILED", 0, $"启动新 explorer.exe 失败：{ex.Message}");
+                Kernel32Api.CloseHandle(hProc);
             }
 
-            var sw = Stopwatch.StartNew();
-            while (sw.ElapsedMilliseconds < 3500)
+            // Step 2: Wait up to 1500ms for Windows AutoRestartShell to respawn explorer.exe cleanly at its native Medium IL
+            uint newPid = WaitForExplorerRespawn(pid, 1500);
+
+            // Step 3: Safe de-elevated fallback launch if AutoRestartShell did not respawn it within 1500ms
+            if (newPid == 0)
             {
-                Thread.Sleep(150);
-                newPid = FindExplorerPidExcluding(pid);
-                if (newPid != 0) break;
+                string explorerExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+                if (!isElevated)
+                {
+                    try
+                    {
+                        var psi = new ProcessStartInfo(explorerExe) { UseShellExecute = true };
+                        Process.Start(psi);
+                    }
+                    catch (Exception ex)
+                    {
+                        return ControlActionResult.Fail("RESTART_LAUNCH_FAILED", 0, $"重启桌面资源管理器失败：{ex.Message}");
+                    }
+                }
+                else
+                {
+                    // NEVER launch explorer.exe directly as High-IL!
+                    if (hMediumPrimary == IntPtr.Zero)
+                    {
+                        _logger.Warn("Control", "RestartExplorer de-elevate token unavailable; instructing user to launch via Ctrl+Shift+Esc.");
+                        return ControlActionResult.Fail(
+                            "EXPLORER_DEELEVATE_FAILED",
+                            0,
+                            "已关闭旧的桌面资源管理器，但未能提取标准权限令牌。为保障系统安全，请按 Ctrl+Shift+Esc 打开任务管理器，点击「运行新任务」并输入 explorer.exe 启动。");
+                    }
+
+                    TokenPrivilegeHelper.TryEnablePrivilege(TokenPrivilegeHelper.SeImpersonatePrivilege, _logger);
+                    if (!TryLaunchWithToken(hMediumPrimary, explorerExe, out int launchErr))
+                    {
+                        _logger.Warn("Control", $"CreateProcessWithTokenW(explorer.exe) failed win32={launchErr}");
+                        return ControlActionResult.Fail(
+                            "EXPLORER_DEELEVATE_FAILED",
+                            launchErr,
+                            "已关闭旧的桌面资源管理器，但以标准权限拉起新窗口被系统阻止。请按 Ctrl+Shift+Esc 打开任务管理器，点击「运行新任务」并输入 explorer.exe 启动。");
+                    }
+                }
+
+                newPid = WaitForExplorerRespawn(pid, 3500);
             }
+
+            _logger.Info("Control", $"Restarted explorer.exe oldPid={pid} newPid={newPid} elevated={isElevated}");
+            return newPid != 0
+                ? ControlActionResult.Success($"已安全重启 Windows 资源管理器（新进程号 {newPid}）。", new { oldPid = pid, newPid })
+                : ControlActionResult.Fail("RESTART_VERIFY_TIMEOUT", 0, "已触发重启桌面资源管理器，但在 3.5 秒内未检测到新进程。");
         }
-
-        _logger.Info("Control", $"Restarted explorer.exe oldPid={pid} newPid={newPid}");
-        return newPid != 0
-            ? ControlActionResult.Success($"已重启 Windows 资源管理器（新 PID {newPid}）。", new { oldPid = pid, newPid })
-            : ControlActionResult.Fail("RESTART_VERIFY_TIMEOUT", 0, "已触发重启 explorer.exe，但在 3.5 秒内未观察到新 PID。");
+        finally
+        {
+            if (hMediumPrimary != IntPtr.Zero)
+                Kernel32Api.CloseHandle(hMediumPrimary);
+        }
     }
 
     public ControlActionResult SetAffinity(uint pid, long expectedCreateTime, ulong requestedMask, string? hintName = null)
@@ -281,7 +321,8 @@ public sealed class ProcessController
             if (!Kernel32Api.GetProcessAffinityMask(hProc, out _, out nuint sysMask))
             {
                 int err = Marshal.GetLastWin32Error();
-                return ControlActionResult.Fail(err == 5 ? "ACCESS_DENIED" : "WIN32_ERROR", err, $"读取系统亲和性掩码失败（错误 {err}）。");
+                return ControlActionResult.Fail(err == 5 ? "ACCESS_DENIED" : "WIN32_ERROR", err,
+                    err == 5 ? $"无权读取 {actualName} (PID {pid}) 的处理器核心分配。" : "读取系统处理器核心掩码失败。");
             }
 
             ulong effectiveReq = requestedMask & (ulong)sysMask;
@@ -294,7 +335,7 @@ public sealed class ProcessController
             {
                 int err = Marshal.GetLastWin32Error();
                 return ControlActionResult.Fail(err == 5 ? "ACCESS_DENIED" : "WIN32_ERROR", err,
-                    err == 5 ? $"无权修改 {actualName} (PID {pid}) 的 CPU 亲和性。" : $"设置亲和性失败（Win32 错误 {err}）。");
+                    err == 5 ? $"无权修改 {actualName} (PID {pid}) 的 CPU 亲和性。" : $"设置 {actualName} (PID {pid}) 的 CPU 亲和性失败。");
             }
 
             // Mandatory readback verification
@@ -343,7 +384,7 @@ public sealed class ProcessController
             int throttleErr = throttleOk ? 0 : Marshal.GetLastWin32Error();
             if (!throttleOk && throttleErr == NativeConstants.ERROR_ACCESS_DENIED)
             {
-                return ControlActionResult.Fail("ACCESS_DENIED", throttleErr, $"无权对 {actualName} (PID {pid}) 设置效率模式（EcoQoS）。");
+                return ControlActionResult.Fail("ACCESS_DENIED", throttleErr, $"无权对 {actualName} (PID {pid}) 设置效率模式。");
             }
 
             uint targetPriority = enable ? NativeConstants.IDLE_PRIORITY_CLASS : NativeConstants.NORMAL_PRIORITY_CLASS;
@@ -353,7 +394,7 @@ public sealed class ProcessController
             if (!throttleOk && !priOk)
             {
                 return ControlActionResult.Fail(priErr == 5 ? "ACCESS_DENIED" : "WIN32_ERROR", priErr,
-                    $"设置 {actualName} (PID {pid}) 效率模式失败（Win32 错误 {priErr} / {throttleErr}）。");
+                    priErr == 5 ? $"无权对 {actualName} (PID {pid}) 设置效率模式。" : $"设置 {actualName} (PID {pid}) 效率模式失败。");
             }
 
             // Readback verification: tolerate ERROR_INVALID_PARAMETER (0x57) on GetProcessInformation(ProcessPowerThrottling)
@@ -372,7 +413,7 @@ public sealed class ProcessController
             _logger.Info("Control", $"SetEcoMode pid={pid} name={actualName} enable={enable} throttleOk={throttleOk} pri=0x{actualPri:X} rb0x57={readbackTolerated0x57}");
             return ControlActionResult.Success(
                 enable
-                    ? $"已为 {actualName} (PID {pid}) 开启效率模式（EcoQoS + 优先级：{actualPriLabel}）。"
+                    ? $"已为 {actualName} (PID {pid}) 开启效率模式（当前优先级：{actualPriLabel}）。"
                     : $"已为 {actualName} (PID {pid}) 关闭效率模式（优先级恢复为：{actualPriLabel}）。",
                 new
                 {
@@ -406,6 +447,11 @@ public sealed class ProcessController
         if (requestedClass == 0)
             return ControlActionResult.Fail("INVALID_PRIORITY", 0, $"不支持的优先级档位：{level}");
 
+        if (requestedClass == NativeConstants.REALTIME_PRIORITY_CLASS && TokenPrivilegeHelper.IsCurrentProcessElevated())
+        {
+            TokenPrivilegeHelper.TryEnablePrivilege(TokenPrivilegeHelper.SeIncreaseBasePriorityPrivilege, _logger);
+        }
+
         var openErr = OpenVerifiedProcess(
             pid, expectedCreateTime, hintName,
             NativeConstants.PROCESS_SET_INFORMATION,
@@ -419,7 +465,7 @@ public sealed class ProcessController
             {
                 int err = Marshal.GetLastWin32Error();
                 return ControlActionResult.Fail(err == 5 ? "ACCESS_DENIED" : "WIN32_ERROR", err,
-                    err == 5 ? $"无权调整 {actualName} (PID {pid}) 的优先级。" : $"调整优先级失败（Win32 错误 {err}）。");
+                    err == 5 ? $"无权调整 {actualName} (PID {pid}) 的优先级。" : $"调整 {actualName} (PID {pid}) 优先级失败。");
             }
 
             // Mandatory readback to honestly report silent kernel downgrade (e.g. REALTIME -> HIGH without SeIncreaseBasePriorityPrivilege)
@@ -449,19 +495,91 @@ public sealed class ProcessController
 
     public ControlActionResult OpenFileLocation(string? exePath)
     {
-        if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
+        if (string.IsNullOrWhiteSpace(exePath))
         {
+            return ControlActionResult.Fail("FILE_NOT_FOUND", 2, "未能获取可执行文件路径。");
+        }
+
+        if (!File.Exists(exePath))
+        {
+            if (exePath.Length >= 2 && exePath[1] == ':' && TokenPrivilegeHelper.IsCurrentProcessElevated())
+            {
+                string driveRoot = exePath[..3];
+                try
+                {
+                    var di = new DriveInfo(driveRoot);
+                    if (di.DriveType == DriveType.Network || di.DriveType == DriveType.NoRootDirectory || !Directory.Exists(driveRoot))
+                    {
+                        return ControlActionResult.Fail(
+                            "MAPPED_DRIVE_UNAVAILABLE",
+                            2,
+                            "当前处于管理员权限，未能访问该盘符下的路径（可能是普通权限映射的网络驱动器，或目标文件已移动）。");
+                    }
+                }
+                catch
+                {
+                    return ControlActionResult.Fail(
+                        "MAPPED_DRIVE_UNAVAILABLE",
+                        2,
+                        "当前处于管理员权限，未能访问该盘符下的路径（可能是普通权限映射的网络驱动器，或目标文件已移动）。");
+                }
+            }
             return ControlActionResult.Fail("FILE_NOT_FOUND", 2, "未能获取可执行文件路径或文件已不存在。");
+        }
+
+        // Primary: Shell32 COM on dedicated STA thread (immune to comma ',' paths and uses existing Medium-IL Explorer)
+        bool comSucceeded = false;
+        int comHr = 0;
+        var sta = new Thread(() =>
+        {
+            int initHr = Ole32Api.CoInitializeEx(IntPtr.Zero, NativeConstants.COINIT_APARTMENTTHREADED);
+            bool needUninit = initHr == 0 || initHr == 1; // S_OK or S_FALSE
+            IntPtr pidl = IntPtr.Zero;
+            try
+            {
+                pidl = Shell32Api.ILCreateFromPathW(exePath);
+                if (pidl != IntPtr.Zero)
+                {
+                    comHr = Shell32Api.SHOpenFolderAndSelectItems(pidl, 0, IntPtr.Zero, 0);
+                    comSucceeded = comHr >= 0;
+                }
+            }
+            catch
+            {
+                comSucceeded = false;
+            }
+            finally
+            {
+                if (pidl != IntPtr.Zero)
+                    Shell32Api.ILFree(pidl);
+                if (needUninit)
+                    Ole32Api.CoUninitialize();
+            }
+        });
+        sta.SetApartmentState(ApartmentState.STA);
+        sta.IsBackground = true;
+        sta.Start();
+        sta.Join(4000);
+
+        if (comSucceeded)
+        {
+            return ControlActionResult.Success("已在资源管理器中定位目标文件。", new { exePath });
+        }
+
+        // Fallback: validate no quote or control characters, pass raw /select,"path" via Arguments (not ArgumentList)
+        if (exePath.Contains('"') || exePath.Any(char.IsControl))
+        {
+            _logger.Warn("Control", $"OpenFileLocation COM failed hr=0x{comHr:X8} and path contains unsafe characters.");
+            return ControlActionResult.Fail("UNSAFE_PATH", 0, "目标文件路径包含不支持的字符，无法打开定位。");
         }
 
         try
         {
-            // Safe ArgumentList passing — never concatenate shell command strings
             var psi = new ProcessStartInfo("explorer.exe")
             {
-                UseShellExecute = false
+                UseShellExecute = false,
+                Arguments = $"/select,\"{exePath}\""
             };
-            psi.ArgumentList.Add("/select," + exePath);
             Process.Start(psi);
             return ControlActionResult.Success("已在资源管理器中定位目标文件。", new { exePath });
         }
@@ -490,17 +608,17 @@ public sealed class ProcessController
 
         if (expectedCreateTime <= 0)
         {
-            return ControlActionResult.Fail("INVALID_IDENTITY", 0, "缺少进程创建时间指纹 (createTime)，拒绝执行操作。");
+            return ControlActionResult.Fail("INVALID_IDENTITY", 0, "缺少进程启动时间指纹，为防止误操作已拒绝执行。");
         }
 
         if (IsSelfOrOwned(pid))
         {
-            return ControlActionResult.Fail("BLOCKED_SELF", 0, $"安全护栏拦截：禁止对核鉴自身或其归属 WebView2 子进程 (PID {pid}) 执行控制动作。");
+            return ControlActionResult.Fail("BLOCKED_SELF", 0, $"安全保护拦截：禁止对核鉴自身或其内嵌界面子进程 (PID {pid}) 执行控制动作。");
         }
 
         if (ProcessClassifier.IsStaticL3(pid, actualName))
         {
-            return ControlActionResult.Fail("BLOCKED_L3", 0, $"L3 铁壁护栏拦截：禁止对核心系统进程 {actualName} (PID {pid}) 执行写入操作。");
+            return ControlActionResult.Fail("BLOCKED_L3", 0, $"安全保护拦截：禁止对系统核心进程 {actualName} (PID {pid}) 执行修改或结束操作。");
         }
 
         // Single-handle combined access mask: never open-verify-close-reopen!
@@ -510,10 +628,10 @@ public sealed class ProcessController
         {
             int err = Marshal.GetLastWin32Error();
             if (err == NativeConstants.ERROR_ACCESS_DENIED)
-                return ControlActionResult.Fail("ACCESS_DENIED", err, $"权限不足（Win32 错误 5）：无权操作 {actualName} (PID {pid})，请以管理员权限运行或该进程受 PPL 保护。");
+                return ControlActionResult.Fail("ACCESS_DENIED", err, $"无权操作进程 {actualName} (PID {pid})，可能需要管理员权限或该进程受系统内核级保护。");
             if (err == NativeConstants.ERROR_INVALID_PARAMETER)
                 return ControlActionResult.Fail("PROCESS_NOT_FOUND", err, $"目标进程 PID {pid} 已退出。");
-            return ControlActionResult.Fail("OPEN_PROCESS_FAILED", err, $"无法打开进程 {actualName} (PID {pid})（Win32 错误 {err}）。");
+            return ControlActionResult.Fail("OPEN_PROCESS_FAILED", err, $"无法打开进程 {actualName} (PID {pid})，请确认进程是否仍在运行。");
         }
 
         try
@@ -523,20 +641,20 @@ public sealed class ProcessController
             {
                 int err = Marshal.GetLastWin32Error();
                 Kernel32Api.CloseHandle(handle);
-                return ControlActionResult.Fail("VERIFY_TIME_FAILED", err, $"无法校验进程 {actualName} (PID {pid}) 创建时间（错误 {err}）。");
+                return ControlActionResult.Fail("VERIFY_TIME_FAILED", err, $"无法核对进程 {actualName} (PID {pid}) 的启动时间，已中止操作。");
             }
 
             if (ct.ToInt64() != expectedCreateTime)
             {
                 Kernel32Api.CloseHandle(handle);
-                return ControlActionResult.Fail("PID_REUSED", 0, $"防误杀拦截：PID {pid} 的创建时间已变化（原进程已退出且 PID 被复用），已中止操作。");
+                return ControlActionResult.Fail("PID_REUSED", 0, $"防误杀拦截：进程号 {pid} 已被其他新进程复用，已中止本次操作。");
             }
 
             // 2. Verify dynamic kernel critical status on the EXACT SAME handle
             if (Kernel32Api.IsProcessCritical(handle, out bool isCritical) && isCritical)
             {
                 Kernel32Api.CloseHandle(handle);
-                return ControlActionResult.Fail("BLOCKED_L3", 0, $"L3 动态临界护栏拦截：内核标记 PID {pid} 为关键进程（IsProcessCritical=true），强杀将导致蓝屏。");
+                return ControlActionResult.Fail("BLOCKED_L3", 0, $"安全保护拦截：进程 {actualName} (PID {pid}) 为系统关键进程，强行结束会导致系统异常。");
             }
 
             // 3. Re-verify real executable image name on the EXACT SAME handle (prevents caller spoofing hintName to bypass dwm.exe lock)
@@ -552,7 +670,7 @@ public sealed class ProcessController
                     if (ProcessClassifier.IsStaticL3(pid, actualName))
                     {
                         Kernel32Api.CloseHandle(handle);
-                        return ControlActionResult.Fail("BLOCKED_L3", 0, $"L3 实名复核拦截：实际进程镜像为受保护核心进程 {actualName} (PID {pid})。");
+                        return ControlActionResult.Fail("BLOCKED_L3", 0, $"安全保护拦截：实名核验显示该进程为受保护系统核心进程 {actualName} (PID {pid})。");
                     }
                 }
             }
@@ -565,6 +683,83 @@ public sealed class ProcessController
             Kernel32Api.CloseHandle(handle);
             throw;
         }
+    }
+
+    private static IntPtr TryClonePrimaryTokenFromProcess(IntPtr hProcess, BoundedLogger logger)
+    {
+        IntPtr hShellTok = IntPtr.Zero;
+        try
+        {
+            if (!Advapi32Api.OpenProcessToken(
+                    hProcess,
+                    NativeConstants.TOKEN_DUPLICATE | NativeConstants.TOKEN_QUERY,
+                    out hShellTok) || hShellTok == IntPtr.Zero)
+            {
+                logger.Warn("Control", $"OpenProcessToken(explorer) failed win32={Marshal.GetLastWin32Error()}");
+                return IntPtr.Zero;
+            }
+
+            if (!Advapi32Api.DuplicateTokenEx(
+                    hShellTok,
+                    NativeConstants.MAXIMUM_ALLOWED,
+                    IntPtr.Zero,
+                    NativeConstants.SecurityImpersonation,
+                    NativeConstants.TokenPrimary,
+                    out IntPtr hPrimary) || hPrimary == IntPtr.Zero)
+            {
+                logger.Warn("Control", $"DuplicateTokenEx(explorer) failed win32={Marshal.GetLastWin32Error()}");
+                return IntPtr.Zero;
+            }
+
+            return hPrimary;
+        }
+        finally
+        {
+            if (hShellTok != IntPtr.Zero)
+                Kernel32Api.CloseHandle(hShellTok);
+        }
+    }
+
+    private static bool TryLaunchWithToken(IntPtr hPrimaryToken, string exePath, out int win32Error)
+    {
+        var si = new STARTUPINFOW
+        {
+            cb = (uint)Marshal.SizeOf<STARTUPINFOW>(),
+            dwFlags = NativeConstants.STARTF_USESHOWWINDOW,
+            wShowWindow = NativeConstants.SW_SHOWNORMAL
+        };
+
+        if (!Advapi32Api.CreateProcessWithTokenW(
+                hPrimaryToken,
+                NativeConstants.LOGON_WITH_PROFILE,
+                exePath,
+                null,
+                0,
+                IntPtr.Zero,
+                null,
+                ref si,
+                out var pi))
+        {
+            win32Error = Marshal.GetLastWin32Error();
+            return false;
+        }
+
+        win32Error = 0;
+        if (pi.hThread != IntPtr.Zero) Kernel32Api.CloseHandle(pi.hThread);
+        if (pi.hProcess != IntPtr.Zero) Kernel32Api.CloseHandle(pi.hProcess);
+        return true;
+    }
+
+    private static uint WaitForExplorerRespawn(uint excludedPid, int maxWaitMs)
+    {
+        var sw = Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds < maxWaitMs)
+        {
+            Thread.Sleep(150);
+            uint found = FindExplorerPidExcluding(excludedPid);
+            if (found != 0) return found;
+        }
+        return FindExplorerPidExcluding(excludedPid);
     }
 
     private static uint FindExplorerPidExcluding(uint excludedPid)

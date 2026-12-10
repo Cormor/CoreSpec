@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net6.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
     <PlatformTarget>x64</PlatformTarget>
     <Platforms>x64</Platforms>
     <Nullable>enable</Nullable>
@@ -23,6 +24,7 @@
     <ProjectReference Include="..\..\src\CoreSpec.Native\CoreSpec.Native.csproj" />
     <ProjectReference Include="..\..\src\CoreSpec.Telemetry\CoreSpec.Telemetry.csproj" />
     <ProjectReference Include="..\..\src\CoreSpec.Control\CoreSpec.Control.csproj" />
+    <ProjectReference Include="..\..\src\CoreSpec.Host\CoreSpec.Host.csproj" />
     <ProjectReference Include="..\CoreSpec.TestTarget\CoreSpec.TestTarget.csproj" />
   </ItemGroup>
 </Project>

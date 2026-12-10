@@ -1,12 +1,57 @@
 using System.Drawing;
+using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using CoreSpec.Control;
+using Microsoft.Win32;
 
 namespace CoreSpec.Host;
 
 /// <summary>
-/// Reads exact LixingComponents color tokens directly from embedded vendor/lixing-design/tokens.json
-/// and vendor/lixing-components/tokens.css so native GDI+ L0/L1 UI stays 100% token-synced with L2.
+/// Reads Windows system light/dark theme preference from HKCU Personalize\AppsUseLightTheme
+/// so L0/L1 native UI stays synchronized with L2 when ThemeFollowMode == "system".
+/// </summary>
+public static class SystemThemeHelper
+{
+    private const string PersonalizeKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+
+    public static string GetSystemTheme()
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(PersonalizeKeyPath, writable: false);
+            if (key != null)
+            {
+                object? val = key.GetValue("AppsUseLightTheme");
+                if (val is int i)
+                    return i == 0 ? "dark" : "light";
+                if (val is long l)
+                    return l == 0 ? "dark" : "light";
+                if (val != null && int.TryParse(val.ToString(), out int parsed))
+                    return parsed == 0 ? "dark" : "light";
+            }
+        }
+        catch
+        {
+        }
+        return "dark";
+    }
+
+    public static string ResolveEffectiveTheme(AppSettings settings) =>
+        ResolveEffectiveTheme(settings.ThemeFollowMode, settings.Theme);
+
+    public static string ResolveEffectiveTheme(string? themeFollowMode, string? configuredTheme)
+    {
+        if (string.Equals(themeFollowMode, "system", StringComparison.OrdinalIgnoreCase))
+            return GetSystemTheme();
+        return string.Equals(configuredTheme, "light", StringComparison.OrdinalIgnoreCase) ? "light" : "dark";
+    }
+}
+
+/// <summary>
+/// Full native GDI+ theme palette loaded from the 3-tier Single Source of Truth CSS cascade:
+/// tokens.json -> tokens.css -> corespec-theme-overrides.css.
 /// </summary>
 public sealed record NativeThemePalette(
     Color Canvas,
@@ -15,107 +60,574 @@ public sealed record NativeThemePalette(
     Color Text,
     Color TextMuted,
     Color Border,
+    Color BorderControl,
     Color Accent,
     Color OnAccent,
     Color AccentFill,
     Color OnAccentFill,
+    Color Selection,
+    Color OnSelection,
+    Color ControlHover,
+    Color PrimaryHover,
     Color Success,
+    Color OnSuccess,
     Color Warning,
+    Color OnWarning,
     Color Danger,
+    Color OnDanger,
     Color Info,
+    Color OnInfo,
     Color DataTrack,
     Color Chart1,
     Color Chart2,
     Color Chart3,
     Color Chart4,
+    Color VizCpuP,
+    Color VizCpuE,
+    Color VizCpuKernel,
+    Color VizMemPhys,
+    Color VizMemCommit,
+    Color VizDiskRead,
+    Color VizDiskWrite,
+    Color VizNetDown,
+    Color VizNetUp,
+    Color VizNetLoopback,
     bool IsLight,
     bool IsColorVision);
 
 public static class DesignTokenPaletteLoader
 {
+    private static readonly Regex VarDeclRegex = new(
+        @"--([a-zA-Z0-9-]+)\s*:\s*([^;]+)",
+        RegexOptions.Compiled);
+
+    private static readonly Regex RgbaRegex = new(
+        @"^rgba?\(\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)(?:\s*,\s*([0-9.]+))?\s*\)$",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
     public static NativeThemePalette Load(EmbeddedAssetStore assets, string palette, string theme, string a11y)
     {
         bool isLight = string.Equals(theme, "light", StringComparison.OrdinalIgnoreCase);
-        bool isTelemetry = string.Equals(palette, "telemetry", StringComparison.OrdinalIgnoreCase);
+        string normTheme = isLight ? "light" : "dark";
+        string normPalette = string.Equals(palette, "gold", StringComparison.OrdinalIgnoreCase) ? "gold" : "telemetry";
+        // Legacy gold + light lossless normalization -> telemetry + light (§2.1.4)
+        if (normPalette == "gold" && isLight)
+            normPalette = "telemetry";
         bool isCv = string.Equals(a11y, "color-vision", StringComparison.OrdinalIgnoreCase);
+        string normA11y = isCv ? "color-vision" : "standard";
 
-        // Start from locked tokens.json (dark or light base)
         var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        // Tier 1: Locked tokens.json (base dark/light)
         string? json = assets.ReadUtf8("vendor/lixing-design/tokens.json");
         if (!string.IsNullOrEmpty(json))
         {
-            try
-            {
-                using var doc = JsonDocument.Parse(json);
-                string branch = isLight ? "light" : "dark";
-                if (doc.RootElement.TryGetProperty("color", out var colorObj) &&
-                    colorObj.TryGetProperty(branch, out var branchObj))
-                {
-                    foreach (var prop in branchObj.EnumerateObject())
-                    {
-                        if (prop.Value.ValueKind == JsonValueKind.String)
-                            map[ToKebab(prop.Name)] = prop.Value.GetString() ?? "";
-                    }
-                }
-            }
-            catch
-            {
-            }
+            ApplyTokensJson(map, json, normTheme);
         }
 
-        // Overlay telemetry palette CSS variables from locked tokens.css when dark + telemetry
-        if (isTelemetry && !isLight)
+        // Tier 2: Locked vendor/lixing-components/tokens.css
+        string? tokensCss = assets.ReadUtf8("vendor/lixing-components/tokens.css");
+        if (!string.IsNullOrEmpty(tokensCss))
         {
-            string? css = assets.ReadUtf8("vendor/lixing-components/tokens.css");
-            if (!string.IsNullOrEmpty(css))
-            {
-                var blockMatch = Regex.Match(
-                    css,
-                    @":where\(\[data-palette=""telemetry""\]:not\(\[data-theme=""light""\]\)\)\s*\{([^}]+)\}",
-                    RegexOptions.Singleline);
-                if (blockMatch.Success)
-                {
-                    foreach (Match m in Regex.Matches(blockMatch.Groups[1].Value, @"--([a-z0-9-]+)\s*:\s*(#[0-9a-fA-F]{6,8})"))
-                    {
-                        map[m.Groups[1].Value] = m.Groups[2].Value;
-                    }
-                }
-            }
+            ApplyCssCascade(map, tokensCss, normPalette, normTheme, normA11y);
         }
 
-        // Color-vision accessible overrides (blue/amber/magenta safe contrast)
-        Color success = ParseHex(map, "success", isLight ? "#176B42" : "#72D6A4");
-        Color warning = ParseHex(map, "warning", isLight ? "#705000" : "#FFD27A");
-        Color danger = ParseHex(map, "danger", isLight ? "#A32E25" : "#FF8F86");
-        if (isCv)
+        // Tier 3: CoreSpec v1.1 Single Source of Truth overrides (corespec-theme-overrides.css)
+        string? overridesCss = assets.ReadUtf8("corespec-theme-overrides.css");
+        if (!string.IsNullOrEmpty(overridesCss))
         {
-            success = isLight ? Color.FromArgb(0x0D, 0x5E, 0x9C) : Color.FromArgb(0x6B, 0xC5, 0xFF);
-            warning = isLight ? Color.FromArgb(0x9A, 0x5B, 0x00) : Color.FromArgb(0xFF, 0xC9, 0x5C);
-            danger = isLight ? Color.FromArgb(0xA6, 0x1E, 0x69) : Color.FromArgb(0xFF, 0x77, 0xC8);
+            ApplyCssCascade(map, overridesCss, normPalette, normTheme, normA11y);
         }
+
+        // Resolve Canvas first so any #RRGGBBAA or rgba() values can pre-blend cleanly against Canvas
+        Color canvas = ParseColor(map, "canvas", isLight ? "#EEF3F7" : "#070B11", isLight ? Color.White : Color.Black);
+
+        Color surface = ParseColor(map, "surface", isLight ? "#FFFFFF" : "#0D131D", canvas);
+        Color surfaceRaised = ParseColor(map, "surface-raised", isLight ? "#E3ECF2" : "#151F2E", canvas);
+        Color text = ParseColor(map, "text", isLight ? "#0F1E2B" : "#EDF4FA", canvas);
+        Color textMuted = ParseColor(map, "text-muted", isLight ? "#405669" : "#9CB3CA", canvas);
+        Color border = ParseColor(map, "border", isLight ? "#C2D1DC" : "#243142", canvas);
+        Color borderControl = ParseColor(map, "border-control", isLight ? "#566A7E" : "#6688AA", canvas);
+        Color accent = ParseColor(map, "accent", isLight ? "#005A6A" : "#38E1F5", canvas);
+        Color onAccent = ParseColor(map, "on-accent", isLight ? "#FFFFFF" : "#04151D", canvas);
+        Color accentFill = ParseColor(map, "accent-fill", isLight ? "#005A6A" : "#2DD4E8", canvas);
+        Color onAccentFill = ParseColor(map, "on-accent-fill", isLight ? "#FFFFFF" : "#04151D", canvas);
+        Color selection = ParseColor(map, "selection", isLight ? "#D4EFF5" : "#133C4D", canvas);
+        Color onSelection = ParseColor(map, "on-selection", isLight ? "#073842" : "#BDF5FF", canvas);
+        Color controlHover = ParseColor(map, "control-hover", isLight ? "#DCE6EE" : "#1C293B", canvas);
+        Color primaryHover = ParseColor(map, "primary-hover", isLight ? "#004956" : "#52E8F9", canvas);
+
+        Color success = ParseColor(map, "success", isLight ? "#0A5F39" : "#34D399", canvas);
+        Color onSuccess = ParseColor(map, "on-success", isLight ? "#FFFFFF" : "#052216", canvas);
+        Color warning = ParseColor(map, "warning", isLight ? "#824400" : "#FBBF24", canvas);
+        Color onWarning = ParseColor(map, "on-warning", isLight ? "#FFFFFF" : "#261800", canvas);
+        Color danger = ParseColor(map, "danger", isLight ? "#AD1832" : "#FF7D8C", canvas);
+        Color onDanger = ParseColor(map, "on-danger", isLight ? "#FFFFFF" : "#2C070B", canvas);
+        Color info = ParseColor(map, "info", isLight ? "#104F91" : "#6CB6FF", canvas);
+        Color onInfo = ParseColor(map, "on-info", isLight ? "#FFFFFF" : "#071D33", canvas);
+        Color dataTrack = ParseColor(map, "data-track", isLight ? "#D2DFE9" : "#1C2A3B", canvas);
+
+        Color chart1 = ParseColor(map, "chart-category-1", isLight ? "#005E70" : "#38E1F5", canvas);
+        Color chart2 = ParseColor(map, "chart-category-2", isLight ? "#1D4ED8" : "#6BA8FF", canvas);
+        Color chart3 = ParseColor(map, "chart-category-3", isLight ? "#9A4300" : "#F59E0B", canvas);
+        Color chart4 = ParseColor(map, "chart-category-4", isLight ? "#7E22CE" : "#E879F9", canvas);
+
+        Color vizCpuP = ParseColor(map, "viz-cpu-p", isLight ? "#005E70" : "#38E1F5", canvas);
+        Color vizCpuE = ParseColor(map, "viz-cpu-e", isLight ? "#1D4ED8" : "#6BA8FF", canvas);
+        Color vizCpuKernel = ParseColor(map, "viz-cpu-kernel", isLight ? "#9A4300" : "#F59E0B", canvas);
+        Color vizMemPhys = ParseColor(map, "viz-mem-phys", isLight ? "#1554A1" : "#5EA8FF", canvas);
+        Color vizMemCommit = ParseColor(map, "viz-mem-commit", isLight ? "#6D28D9" : "#C084FC", canvas);
+        Color vizDiskRead = ParseColor(map, "viz-disk-read", isLight ? "#0A5F39" : "#34D399", canvas);
+        Color vizDiskWrite = ParseColor(map, "viz-disk-write", isLight ? "#8A4500" : "#FBBF24", canvas);
+        Color vizNetDown = ParseColor(map, "viz-net-down", isLight ? "#005E70" : "#2DD4E8", canvas);
+        Color vizNetUp = ParseColor(map, "viz-net-up", isLight ? "#7E22CE" : "#E879F9", canvas);
+        Color vizNetLoopback = ParseColor(map, "viz-net-loopback", isLight ? "#475569" : "#8CA6C2", canvas);
 
         return new NativeThemePalette(
-            Canvas: ParseHex(map, "canvas", isLight ? "#F5F7FA" : "#0F181A"),
-            Surface: ParseHex(map, "surface", isLight ? "#FFFFFF" : "#172225"),
-            SurfaceRaised: ParseHex(map, "surface-raised", isLight ? "#EDF2F7" : "#202E32"),
-            Text: ParseHex(map, "text", isLight ? "#1F2937" : "#E7F6F5"),
-            TextMuted: ParseHex(map, "text-muted", isLight ? "#526176" : "#AFC8C8"),
-            Border: ParseHex(map, "border", isLight ? "#7C8A9D" : "#3E575C"),
-            Accent: ParseHex(map, "accent", isLight ? "#876400" : "#64D6C9"),
-            OnAccent: ParseHex(map, "on-accent", isLight ? "#FFFFFF" : "#062721"),
-            AccentFill: ParseHex(map, "accent-fill", isLight ? "#F4D06F" : "#6EDACE"),
-            OnAccentFill: ParseHex(map, "on-accent-fill", isLight ? "#252A32" : "#082824"),
+            Canvas: canvas,
+            Surface: surface,
+            SurfaceRaised: surfaceRaised,
+            Text: text,
+            TextMuted: textMuted,
+            Border: border,
+            BorderControl: borderControl,
+            Accent: accent,
+            OnAccent: onAccent,
+            AccentFill: accentFill,
+            OnAccentFill: onAccentFill,
+            Selection: selection,
+            OnSelection: onSelection,
+            ControlHover: controlHover,
+            PrimaryHover: primaryHover,
             Success: success,
+            OnSuccess: onSuccess,
             Warning: warning,
+            OnWarning: onWarning,
             Danger: danger,
-            Info: ParseHex(map, "info", isLight ? "#145C86" : "#8CCBFF"),
-            DataTrack: ParseHex(map, "data-track", isLight ? "#EDF2F7" : "#202E32"),
-            Chart1: ParseHex(map, "chart-category-1", isLight ? "#215A99" : "#75D9CB"),
-            Chart2: ParseHex(map, "chart-category-2", isLight ? "#9B4C18" : "#91B9FF"),
-            Chart3: ParseHex(map, "chart-category-3", isLight ? "#85437D" : "#F6B479"),
-            Chart4: ParseHex(map, "chart-category-4", isLight ? "#146B55" : "#E2A4E5"),
+            OnDanger: onDanger,
+            Info: info,
+            OnInfo: onInfo,
+            DataTrack: dataTrack,
+            Chart1: chart1,
+            Chart2: chart2,
+            Chart3: chart3,
+            Chart4: chart4,
+            VizCpuP: vizCpuP,
+            VizCpuE: vizCpuE,
+            VizCpuKernel: vizCpuKernel,
+            VizMemPhys: vizMemPhys,
+            VizMemCommit: vizMemCommit,
+            VizDiskRead: vizDiskRead,
+            VizDiskWrite: vizDiskWrite,
+            VizNetDown: vizNetDown,
+            VizNetUp: vizNetUp,
+            VizNetLoopback: vizNetLoopback,
             IsLight: isLight,
             IsColorVision: isCv);
+    }
+
+    // ==================== Pure Static WCAG 2.1 Utilities ====================
+
+    public static double RelativeLuminance(Color c)
+    {
+        static double Linearize(byte ch)
+        {
+            double s = ch / 255.0;
+            return s <= 0.03928 ? s / 12.92 : Math.Pow((s + 0.055) / 1.055, 2.4);
+        }
+
+        return 0.2126 * Linearize(c.R) + 0.7152 * Linearize(c.G) + 0.0722 * Linearize(c.B);
+    }
+
+    public static double ContrastRatio(Color a, Color b)
+    {
+        double l1 = RelativeLuminance(a);
+        double l2 = RelativeLuminance(b);
+        if (l1 < l2) (l1, l2) = (l2, l1);
+        return (l1 + 0.05) / (l2 + 0.05);
+    }
+
+    /// <summary>
+    /// Selects whichever of #FFFFFF or #000000 maximizes WCAG contrast against <paramref name="bg"/>.
+    /// Mathematically guaranteed >= sqrt(21) ≈ 4.58:1 across all RGB colors.
+    /// </summary>
+    public static Color PickReadableText(Color bg)
+    {
+        double crWhite = ContrastRatio(Color.White, bg);
+        double crBlack = ContrastRatio(Color.Black, bg);
+        return crWhite >= crBlack ? Color.White : Color.Black;
+    }
+
+    // ==================== Tier 1: tokens.json ====================
+
+    private static void ApplyTokensJson(Dictionary<string, string> map, string json, string branch)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.TryGetProperty("color", out var colorObj) &&
+                colorObj.TryGetProperty(branch, out var branchObj))
+            {
+                foreach (var prop in branchObj.EnumerateObject())
+                {
+                    if (prop.Value.ValueKind == JsonValueKind.String)
+                        map[ToKebab(prop.Name)] = prop.Value.GetString() ?? "";
+                }
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    // ==================== Tier 2 & 3: Nested-Brace CSS Parser ====================
+
+    internal static void ApplyCssCascade(
+        Dictionary<string, string> map,
+        string css,
+        string palette,
+        string theme,
+        string a11y)
+    {
+        string clean = StripComments(css);
+        ParseCssBlocks(clean, 0, clean.Length, map, palette, theme, a11y);
+    }
+
+    private static string StripComments(string css)
+    {
+        var sb = new StringBuilder(css.Length);
+        int i = 0;
+        while (i < css.Length)
+        {
+            if (i + 1 < css.Length && css[i] == '/' && css[i + 1] == '*')
+            {
+                i += 2;
+                while (i + 1 < css.Length && !(css[i] == '*' && css[i + 1] == '/'))
+                    i++;
+                i = Math.Min(css.Length, i + 2);
+                continue;
+            }
+            sb.Append(css[i]);
+            i++;
+        }
+        return sb.ToString();
+    }
+
+    private static void ParseCssBlocks(
+        string css,
+        int start,
+        int end,
+        Dictionary<string, string> map,
+        string palette,
+        string theme,
+        string a11y)
+    {
+        int i = start;
+        while (i < end)
+        {
+            while (i < end && char.IsWhiteSpace(css[i])) i++;
+            if (i >= end) break;
+
+            int headerStart = i;
+            int braceOpen = -1;
+            int semiPos = -1;
+            bool inStr = false;
+            char strQuote = '\0';
+
+            while (i < end)
+            {
+                char ch = css[i];
+                if (inStr)
+                {
+                    if (ch == '\\' && i + 1 < end) { i += 2; continue; }
+                    if (ch == strQuote) inStr = false;
+                    i++;
+                    continue;
+                }
+                if (ch == '"' || ch == '\'')
+                {
+                    inStr = true;
+                    strQuote = ch;
+                    i++;
+                    continue;
+                }
+                if (ch == '{')
+                {
+                    braceOpen = i;
+                    break;
+                }
+                if (ch == ';')
+                {
+                    semiPos = i;
+                    break;
+                }
+                i++;
+            }
+
+            if (semiPos >= 0)
+            {
+                // Statement at-rule (e.g., @charset / @import) -> skip
+                i = semiPos + 1;
+                continue;
+            }
+
+            if (braceOpen < 0) break;
+
+            string header = css[headerStart..braceOpen].Trim();
+            int braceClose = FindMatchingBrace(css, braceOpen, end);
+            if (braceClose < 0) break;
+
+            int bodyStart = braceOpen + 1;
+            int bodyEnd = braceClose;
+
+            if (header.StartsWith("@", StringComparison.Ordinal))
+            {
+                // Dual-branch @media semantics (§2.3.6):
+                // - Unwrap and recurse into @media (forced-colors: none)
+                // - Skip @media (forced-colors: active), prefers-reduced-motion, and other non-target at-rules
+                if (IsForcedColorsNoneMedia(header))
+                {
+                    ParseCssBlocks(css, bodyStart, bodyEnd, map, palette, theme, a11y);
+                }
+            }
+            else if (MatchesSelectorList(header, palette, theme, a11y))
+            {
+                string body = css[bodyStart..bodyEnd];
+                foreach (Match m in VarDeclRegex.Matches(body))
+                {
+                    string name = m.Groups[1].Value.Trim();
+                    string val = m.Groups[2].Value.Trim();
+                    if (!string.IsNullOrEmpty(name) && !string.IsNullOrEmpty(val))
+                        map[name] = val;
+                }
+            }
+
+            i = braceClose + 1;
+        }
+    }
+
+    private static int FindMatchingBrace(string s, int openIdx, int limit)
+    {
+        int depth = 0;
+        bool inStr = false;
+        char quote = '\0';
+        for (int i = openIdx; i < limit; i++)
+        {
+            char ch = s[i];
+            if (inStr)
+            {
+                if (ch == '\\' && i + 1 < limit) { i++; continue; }
+                if (ch == quote) inStr = false;
+                continue;
+            }
+            if (ch == '"' || ch == '\'')
+            {
+                inStr = true;
+                quote = ch;
+                continue;
+            }
+            if (ch == '{') depth++;
+            else if (ch == '}')
+            {
+                depth--;
+                if (depth == 0) return i;
+            }
+        }
+        return -1;
+    }
+
+    private static bool IsForcedColorsNoneMedia(string header)
+    {
+        if (!header.StartsWith("@media", StringComparison.OrdinalIgnoreCase))
+            return false;
+        string cond = Regex.Replace(header["@media".Length..].Trim().ToLowerInvariant(), @"\s+", " ");
+        // Match "(forced-colors: none)" and reject "active" or "prefers-reduced-motion"
+        return Regex.IsMatch(cond, @"^\(\s*forced-colors\s*:\s*none\s*\)$");
+    }
+
+    // ==================== General CSS Selector Boolean Evaluator ====================
+
+    internal static bool MatchesSelectorList(string selectorList, string palette, string theme, string a11y)
+    {
+        foreach (string rawSel in SplitTopLevel(selectorList, ','))
+        {
+            string sel = rawSel.Trim();
+            if (sel.Length == 0) continue;
+            if (MatchesCompoundSelector(sel, palette, theme, a11y))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool MatchesCompoundSelector(string sel, string palette, string theme, string a11y)
+    {
+        int i = 0;
+        int len = sel.Length;
+        bool sawPredicate = false;
+
+        while (i < len)
+        {
+            char ch = sel[i];
+            if (char.IsWhiteSpace(ch))
+            {
+                // Descendant combinator -> not a root-level token selector
+                return false;
+            }
+
+            if (ch == '[')
+            {
+                int close = FindMatchingBracket(sel, i, '[', ']');
+                if (close < 0) return false;
+                string attrExpr = sel[(i + 1)..close].Trim();
+                if (!EvaluateAttribute(attrExpr, palette, theme, a11y))
+                    return false;
+                sawPredicate = true;
+                i = close + 1;
+                continue;
+            }
+
+            if (ch == ':')
+            {
+                // Parse pseudo-class name
+                int start = i + 1;
+                if (start < len && sel[start] == ':')
+                    return false; // pseudo-element like ::before
+                int j = start;
+                while (j < len && (char.IsLetterOrDigit(sel[j]) || sel[j] == '-')) j++;
+                string pseudo = sel[start..j].ToLowerInvariant();
+
+                if (pseudo == "root")
+                {
+                    sawPredicate = true;
+                    i = j;
+                    continue;
+                }
+
+                if ((pseudo == "where" || pseudo == "is" || pseudo == "not") && j < len && sel[j] == '(')
+                {
+                    int close = FindMatchingBracket(sel, j, '(', ')');
+                    if (close < 0) return false;
+                    string inner = sel[(j + 1)..close].Trim();
+                    bool innerMatch = MatchesSelectorList(inner, palette, theme, a11y);
+                    if (pseudo == "not")
+                    {
+                        if (innerMatch) return false;
+                    }
+                    else
+                    {
+                        if (!innerMatch) return false;
+                    }
+                    sawPredicate = true;
+                    i = close + 1;
+                    continue;
+                }
+
+                // Unsupported pseudo-class (e.g., :focus-visible, :hover)
+                return false;
+            }
+
+            // Class, ID, element name, universal selector, or combinator (e.g. .lx-listbox, html, body, *)
+            return false;
+        }
+
+        return sawPredicate;
+    }
+
+    private static bool EvaluateAttribute(string expr, string palette, string theme, string a11y)
+    {
+        int eq = expr.IndexOf('=');
+        if (eq < 0)
+        {
+            string attrOnly = expr.Trim().ToLowerInvariant();
+            return attrOnly switch
+            {
+                "data-palette" => !string.IsNullOrEmpty(palette),
+                "data-theme" => !string.IsNullOrEmpty(theme),
+                "data-a11y" => !string.IsNullOrEmpty(a11y),
+                _ => false
+            };
+        }
+
+        string attr = expr[..eq].Trim().ToLowerInvariant();
+        string val = expr[(eq + 1)..].Trim();
+        if (val.Length >= 2 && ((val[0] == '"' && val[^1] == '"') || (val[0] == '\'' && val[^1] == '\'')))
+            val = val[1..^1];
+
+        return attr switch
+        {
+            "data-palette" => string.Equals(palette, val, StringComparison.OrdinalIgnoreCase),
+            "data-theme" => string.Equals(theme, val, StringComparison.OrdinalIgnoreCase),
+            "data-a11y" => string.Equals(a11y, val, StringComparison.OrdinalIgnoreCase),
+            _ => false
+        };
+    }
+
+    private static List<string> SplitTopLevel(string text, char separator)
+    {
+        var parts = new List<string>();
+        int parenDepth = 0;
+        int bracketDepth = 0;
+        bool inStr = false;
+        char quote = '\0';
+        int start = 0;
+
+        for (int i = 0; i < text.Length; i++)
+        {
+            char ch = text[i];
+            if (inStr)
+            {
+                if (ch == '\\' && i + 1 < text.Length) { i++; continue; }
+                if (ch == quote) inStr = false;
+                continue;
+            }
+            if (ch == '"' || ch == '\'')
+            {
+                inStr = true;
+                quote = ch;
+                continue;
+            }
+            if (ch == '(') parenDepth++;
+            else if (ch == ')') parenDepth = Math.Max(0, parenDepth - 1);
+            else if (ch == '[') bracketDepth++;
+            else if (ch == ']') bracketDepth = Math.Max(0, bracketDepth - 1);
+            else if (ch == separator && parenDepth == 0 && bracketDepth == 0)
+            {
+                parts.Add(text[start..i]);
+                start = i + 1;
+            }
+        }
+        parts.Add(text[start..]);
+        return parts;
+    }
+
+    private static int FindMatchingBracket(string text, int openIdx, char openCh, char closeCh)
+    {
+        int depth = 0;
+        bool inStr = false;
+        char quote = '\0';
+        for (int i = openIdx; i < text.Length; i++)
+        {
+            char ch = text[i];
+            if (inStr)
+            {
+                if (ch == '\\' && i + 1 < text.Length) { i++; continue; }
+                if (ch == quote) inStr = false;
+                continue;
+            }
+            if (ch == '"' || ch == '\'')
+            {
+                inStr = true;
+                quote = ch;
+                continue;
+            }
+            if (ch == openCh) depth++;
+            else if (ch == closeCh)
+            {
+                depth--;
+                if (depth == 0) return i;
+            }
+        }
+        return -1;
     }
 
     private static string ToKebab(string camel)
@@ -123,32 +635,94 @@ public static class DesignTokenPaletteLoader
         return Regex.Replace(camel, "([a-z0-9])([A-Z])", "$1-$2").ToLowerInvariant();
     }
 
-    private static Color ParseHex(Dictionary<string, string> map, string key, string fallback)
+    // ==================== Color Parsing (#RGB, #RRGGBB, #RRGGBBAA, rgb/rgba) ====================
+
+    internal static Color ParseColor(Dictionary<string, string> map, string key, string fallback, Color backdrop)
     {
-        string raw = map.TryGetValue(key, out var v) && !string.IsNullOrWhiteSpace(v) ? v : fallback;
-        raw = raw.Trim().TrimStart('#');
-        try
+        if (map.TryGetValue(key, out var v) && TryParseCssColor(v, backdrop, out var parsed))
+            return parsed;
+        if (TryParseCssColor(fallback, backdrop, out var fb))
+            return fb;
+        return Color.FromArgb(0x0D, 0x13, 0x1D);
+    }
+
+    internal static bool TryParseCssColor(string? raw, Color backdrop, out Color result)
+    {
+        result = default;
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        string s = raw.Trim();
+
+        if (s.StartsWith("#", StringComparison.Ordinal))
         {
-            if (raw.Length == 6)
+            string hex = s[1..];
+            try
             {
-                return Color.FromArgb(
-                    255,
-                    Convert.ToInt32(raw[0..2], 16),
-                    Convert.ToInt32(raw[2..4], 16),
-                    Convert.ToInt32(raw[4..6], 16));
+                if (hex.Length == 3)
+                {
+                    int r = Convert.ToInt32(new string(hex[0], 2), 16);
+                    int g = Convert.ToInt32(new string(hex[1], 2), 16);
+                    int b = Convert.ToInt32(new string(hex[2], 2), 16);
+                    result = Color.FromArgb(255, r, g, b);
+                    return true;
+                }
+                if (hex.Length == 6)
+                {
+                    int r = Convert.ToInt32(hex[0..2], 16);
+                    int g = Convert.ToInt32(hex[2..4], 16);
+                    int b = Convert.ToInt32(hex[4..6], 16);
+                    result = Color.FromArgb(255, r, g, b);
+                    return true;
+                }
+                if (hex.Length == 8)
+                {
+                    int r = Convert.ToInt32(hex[0..2], 16);
+                    int g = Convert.ToInt32(hex[2..4], 16);
+                    int b = Convert.ToInt32(hex[4..6], 16);
+                    int a = Convert.ToInt32(hex[6..8], 16);
+                    result = PreBlendOver(r, g, b, a / 255.0, backdrop);
+                    return true;
+                }
             }
-            if (raw.Length == 8)
+            catch
             {
-                return Color.FromArgb(
-                    Convert.ToInt32(raw[6..8], 16),
-                    Convert.ToInt32(raw[0..2], 16),
-                    Convert.ToInt32(raw[2..4], 16),
-                    Convert.ToInt32(raw[4..6], 16));
+                return false;
+            }
+            return false;
+        }
+
+        var m = RgbaRegex.Match(s);
+        if (m.Success)
+        {
+            if (double.TryParse(m.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double r) &&
+                double.TryParse(m.Groups[2].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double g) &&
+                double.TryParse(m.Groups[3].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double b))
+            {
+                double a = 1.0;
+                if (m.Groups[4].Success)
+                {
+                    if (!double.TryParse(m.Groups[4].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out a))
+                        return false;
+                }
+                result = PreBlendOver(
+                    (int)Math.Clamp(Math.Round(r), 0, 255),
+                    (int)Math.Clamp(Math.Round(g), 0, 255),
+                    (int)Math.Clamp(Math.Round(b), 0, 255),
+                    Math.Clamp(a, 0.0, 1.0),
+                    backdrop);
+                return true;
             }
         }
-        catch
-        {
-        }
-        return Color.FromArgb(0x17, 0x22, 0x25);
+
+        return false;
+    }
+
+    private static Color PreBlendOver(int r, int g, int b, double alpha, Color bg)
+    {
+        if (alpha >= 0.999)
+            return Color.FromArgb(255, r, g, b);
+        int outR = (int)Math.Clamp(Math.Round(r * alpha + bg.R * (1.0 - alpha)), 0, 255);
+        int outG = (int)Math.Clamp(Math.Round(g * alpha + bg.G * (1.0 - alpha)), 0, 255);
+        int outB = (int)Math.Clamp(Math.Round(b * alpha + bg.B * (1.0 - alpha)), 0, 255);
+        return Color.FromArgb(255, outR, outG, outB);
     }
 }

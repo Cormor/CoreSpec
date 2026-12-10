@@ -1,0 +1,287 @@
+/* ==========================================================================
+   核鉴 CoreSpec v1.1 — Single Source of Truth Theme Overrides
+   Loaded strictly AFTER vendor/lixing-components/tokens.css & components.css,
+   and BEFORE styles.css. Zero edits to ui/vendor/lixing-components/.
+
+   All color overrides are wrapped inside @media (forced-colors: none) with
+   :where(...) (0,0,0 specificity) so Windows Forced Colors / High Contrast
+   takes 100% control automatically.
+   ========================================================================== */
+
+/* UPSTREAM-TICKET: LixingComponents v3.0.0 telemetry/gold/color-vision WCAG 2.1/2.2
+   contrast calibration, solid Hex --border (for native L1 parser parity),
+   and --row-selected / --viz-* fixed-hue semantic chart tokens. */
+
+@media (forced-colors: none) {
+  /* 1. 黑金深色基础底板 (gold/dark) */
+  :where([data-palette="gold"]:not([data-theme="light"])) {
+    color-scheme: dark;
+    --canvas: #0B0C0E;
+    --surface: #141619;
+    --surface-raised: #1E2126;
+    --border: #33302A;
+    --border-control: #8F8674;
+    --text: #F5F2EA;
+    --text-muted: #B8AFA0;
+    --accent: #F0CA67;
+    --accent-edge: #F0CA67;
+    --on-accent: #1A1405;
+    --accent-fill: #E8C15A;
+    --on-accent-fill: #1A1405;
+    --choice-fill: #423516;
+    --on-choice-fill: #FCE8B2;
+    --selection: #3D3115;
+    --on-selection: #FCE8B2;
+    --selection-hover: #4D3E1C;
+    --selection-pressed: #30260F;
+    --row-selected: #2E2513;
+    --row-selected-hover: #3A2F18;
+    --control-hover: #262930;
+    --control-pressed: #30343D;
+    --primary-hover: #F5D47A;
+    --primary-pressed: #D9B24B;
+    --disabled-fill: #1A1C20;
+    --disabled-text: #918D84;
+    --disabled-edge: #383631;
+    --focus: #FCE292;
+    --focus-on-selection: #FCE292;
+    --data-track: #292D34;
+    --progress-fill: #F0CA67;
+    --meter-fill: #38D4E6;
+    --success: #34D399;
+    --on-success: #052216;
+    --info: #74BEFF;
+    --on-info: #071D33;
+    --warning: #FBBF24;
+    --on-warning: #261800;
+    --danger: #FF808C;
+    --on-danger: #2C070B;
+    --viz-cpu-p: #38D4E6;
+    --viz-cpu-e: #6BA8FF;
+    --viz-cpu-kernel: #F59E0B;
+    --viz-mem-phys: #5EA8FF;
+    --viz-mem-commit: #C084FC;
+    --viz-disk-read: #34D399;
+    --viz-disk-write: #FBBF24;
+    --viz-net-down: #2DD4E8;
+    --viz-net-up: #E879F9;
+    --viz-net-loopback: #9E9689;
+  }
+
+  /* 2. 冷青深色默认底板 (telemetry/dark) */
+  :where([data-palette="telemetry"]:not([data-theme="light"]), :root:not([data-palette]):not([data-theme="light"])) {
+    color-scheme: dark;
+    --canvas: #070B11;
+    --surface: #0D131D;
+    --surface-raised: #151F2E;
+    --border: #243142;
+    --border-control: #6688AA;
+    --text: #EDF4FA;
+    --text-muted: #9CB3CA;
+    --accent: #38E1F5;
+    --accent-edge: #38E1F5;
+    --on-accent: #04151D;
+    --accent-fill: #2DD4E8;
+    --on-accent-fill: #04151D;
+    --choice-fill: #164659;
+    --on-choice-fill: #C7F8FF;
+    --selection: #133C4D;
+    --on-selection: #BDF5FF;
+    --selection-hover: #1A4D62;
+    --selection-pressed: #0E303F;
+    --row-selected: #112F3E;
+    --row-selected-hover: #163B4D;
+    --control-hover: #1C293B;
+    --control-pressed: #24344B;
+    --primary-hover: #52E8F9;
+    --primary-pressed: #1FC0D4;
+    --disabled-fill: #121A26;
+    --disabled-text: #7D93AC;
+    --disabled-edge: #2B3A4E;
+    --focus: #7FF2FF;
+    --focus-on-selection: #7FF2FF;
+    --data-track: #1C2A3B;
+    --progress-fill: #38E1F5;
+    --meter-fill: #38E1F5;
+    --success: #34D399;
+    --on-success: #052216;
+    --info: #6CB6FF;
+    --on-info: #071D33;
+    --warning: #FBBF24;
+    --on-warning: #261800;
+    --danger: #FF7D8C;
+    --on-danger: #2C070B;
+    --viz-cpu-p: #38E1F5;
+    --viz-cpu-e: #6BA8FF;
+    --viz-cpu-kernel: #F59E0B;
+    --viz-mem-phys: #5EA8FF;
+    --viz-mem-commit: #C084FC;
+    --viz-disk-read: #34D399;
+    --viz-disk-write: #FBBF24;
+    --viz-net-down: #2DD4E8;
+    --viz-net-up: #E879F9;
+    --viz-net-loopback: #8CA6C2;
+  }
+
+  /* 3. 铂白浅色底板 (telemetry/light，含历史 gold/light 无损兜底) */
+  :where([data-palette="telemetry"][data-theme="light"], [data-palette="gold"][data-theme="light"]) {
+    color-scheme: light;
+    --canvas: #EEF3F7;
+    --surface: #FFFFFF;
+    --surface-raised: #E3ECF2;
+    --border: #C2D1DC;
+    --border-control: #566A7E;
+    --text: #0F1E2B;
+    --text-muted: #405669;
+    --accent: #005A6A;
+    --accent-edge: #005A6A;
+    --on-accent: #FFFFFF;
+    --accent-fill: #005A6A;
+    --on-accent-fill: #FFFFFF;
+    --choice-fill: #005A6A;
+    --on-choice-fill: #FFFFFF;
+    --selection: #D4EFF5;
+    --on-selection: #073842;
+    --selection-hover: #BCE4EC;
+    --selection-pressed: #A8DAE5;
+    --row-selected: #DDF2F7;
+    --row-selected-hover: #CEEAF1;
+    --control-hover: #DCE6EE;
+    --control-pressed: #CBD9E4;
+    --primary-hover: #004956;
+    --primary-pressed: #003944;
+    --disabled-fill: #E8EEF3;
+    --disabled-text: #4D5E70;
+    --disabled-edge: #B9C7D3;
+    --focus: #004B59;
+    --focus-on-selection: #004B59;
+    --data-track: #D2DFE9;
+    --progress-fill: #005A6A;
+    --meter-fill: #005E70;
+    --success: #0A5F39;
+    --on-success: #FFFFFF;
+    --info: #104F91;
+    --on-info: #FFFFFF;
+    --warning: #824400;
+    --on-warning: #FFFFFF;
+    --danger: #AD1832;
+    --on-danger: #FFFFFF;
+    --viz-cpu-p: #005E70;
+    --viz-cpu-e: #1D4ED8;
+    --viz-cpu-kernel: #9A4300;
+    --viz-mem-phys: #1554A1;
+    --viz-mem-commit: #6D28D9;
+    --viz-disk-read: #0A5F39;
+    --viz-disk-write: #8A4500;
+    --viz-net-down: #005E70;
+    --viz-net-up: #7E22CE;
+    --viz-net-loopback: #475569;
+  }
+
+  /* 4. 色觉友好·暗覆盖层 (仅改状态/强调/选中/图表色，中性底板与悬停/禁用继承冷青或黑金) */
+  :where([data-a11y="color-vision"]:not([data-theme="light"])) {
+    --accent: #56B4E9;
+    --accent-edge: #56B4E9;
+    --on-accent: #041A29;
+    --accent-fill: #56B4E9;
+    --on-accent-fill: #041A29;
+    --choice-fill: #184266;
+    --on-choice-fill: #D6EEFF;
+    --selection: #143B5C;
+    --on-selection: #D2ECFF;
+    --selection-hover: #1C4B73;
+    --selection-pressed: #0E2F4A;
+    --row-selected: #12304A;
+    --row-selected-hover: #173D5C;
+    --primary-hover: #74C5F2;
+    --primary-pressed: #3B9ED6;
+    --focus: #9AD8FA;
+    --focus-on-selection: #9AD8FA;
+    --progress-fill: #56B4E9;
+    --meter-fill: #56B4E9;
+    --success: #56B4E9;
+    --on-success: #041A29;
+    --info: #C7A6FF;
+    --on-info: #1E0D3D;
+    --warning: #F0C419;
+    --on-warning: #261C00;
+    --danger: #FF7AC2;
+    --on-danger: #2E041A;
+    --viz-cpu-p: #56B4E9;
+    --viz-cpu-e: #99C8FF;
+    --viz-cpu-kernel: #FF9A5C;
+    --viz-mem-phys: #56B4E9;
+    --viz-mem-commit: #E879C5;
+    --viz-disk-read: #56B4E9;
+    --viz-disk-write: #F0C419;
+    --viz-net-down: #56B4E9;
+    --viz-net-up: #FF7AC2;
+    --viz-net-loopback: #A6B5C9;
+  }
+
+  /* 5. 黑金 + 色觉友好 行选微调 */
+  :where([data-palette="gold"][data-a11y="color-vision"]:not([data-theme="light"])) {
+    --row-selected: #163047;
+    --row-selected-hover: #1C3C59;
+  }
+
+  /* 6. 色觉友好·浅覆盖层 (color-vision/light) */
+  :where([data-a11y="color-vision"][data-theme="light"]) {
+    color-scheme: light;
+    --canvas: #EEF3F7;
+    --surface: #FFFFFF;
+    --surface-raised: #E3ECF2;
+    --border: #C2D1DC;
+    --border-control: #566A7E;
+    --text: #0F1E2B;
+    --text-muted: #405669;
+    --accent: #005587;
+    --accent-edge: #005587;
+    --on-accent: #FFFFFF;
+    --accent-fill: #005587;
+    --on-accent-fill: #FFFFFF;
+    --choice-fill: #005587;
+    --on-choice-fill: #FFFFFF;
+    --selection: #D2EAF8;
+    --on-selection: #06324F;
+    --selection-hover: #BBE0F5;
+    --selection-pressed: #A6D4EE;
+    --row-selected: #DCF0FA;
+    --row-selected-hover: #CDE7F6;
+    --control-hover: #DCE6EE;
+    --control-pressed: #CBD9E4;
+    --primary-hover: #00446E;
+    --primary-pressed: #003556;
+    --disabled-fill: #E8EEF3;
+    --disabled-text: #4D5E70;
+    --disabled-edge: #B9C7D3;
+    --focus: #00446E;
+    --focus-on-selection: #00446E;
+    --data-track: #D2DFE9;
+    --progress-fill: #005587;
+    --meter-fill: #005587;
+    --success: #005587;
+    --on-success: #FFFFFF;
+    --info: #4D2FB2;
+    --on-info: #FFFFFF;
+    --warning: #824400;
+    --on-warning: #FFFFFF;
+    --danger: #A31257;
+    --on-danger: #FFFFFF;
+    --viz-cpu-p: #005587;
+    --viz-cpu-e: #235199;
+    --viz-cpu-kernel: #A31257;
+    --viz-mem-phys: #005587;
+    --viz-mem-commit: #9D176D;
+    --viz-disk-read: #005587;
+    --viz-disk-write: #824400;
+    --viz-net-down: #005587;
+    --viz-net-up: #A31257;
+    --viz-net-loopback: #4A5A6E;
+  }
+}
+
+/* UPSTREAM-TICKET: Ensure LixingComponents C12 listbox & C19/C20 respect CoreSpec dense layout */
+.lx-listbox {
+  z-index: var(--lx-listbox-layer, 80);
+}

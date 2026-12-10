@@ -18,18 +18,50 @@ public sealed unsafe class NetworkTelemetryCollector : IDisposable
 {
     private readonly Dictionary<ulong, (ulong InOctets, ulong OutOctets)> _prevOctets = new();
     private readonly Dictionary<ulong, (ulong BaseIn, ulong BaseOut)> _baseOctets = new();
+    private readonly object _adapterLock = new();
+    private readonly object _connBufLock = new();
+
+    private static readonly string[] VirtualAdapterMarkers =
+    {
+        "Teredo", "VMware", "VMnet", "vEthernet", "vSwitch", "Hyper-V",
+        "WSL", "VirtualBox", "TAP-Windows", "WireGuard", "Tailscale",
+        "ZeroTier", "Loopback", "Virtual", "6to4", "isatap", "IP-HTTPS",
+        "WAN Miniport", "Kernel Debug"
+    };
+
+    public static bool IsVirtualAdapter(string? alias, string? description, uint ifType, uint tunnelType)
+    {
+        if (ifType == NativeConstants.IF_TYPE_SOFTWARE_LOOPBACK ||
+            ifType == NativeConstants.IF_TYPE_TUNNEL ||
+            tunnelType != 0)
+        {
+            return true;
+        }
+
+        string a = alias ?? "";
+        string d = description ?? "";
+        foreach (string marker in VirtualAdapterMarkers)
+        {
+            if (a.Contains(marker, StringComparison.OrdinalIgnoreCase) ||
+                d.Contains(marker, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
     private IntPtr _connBuf;
     private uint _connBufSize;
     private bool _disposed;
 
-    private List<NetworkConnectionEntry> _cachedConnections = new();
-    private Dictionary<uint, ProcessNetAggregate> _cachedPidAgg = new();
-    private Dictionary<uint, List<NetworkConnectionEntry>> _cachedPidConns = new();
-    private int _activeTcpCount;
-    private int _activeUdpCount;
-    private int _loopbackConnCount;
-    private int _lanConnCount;
-    private int _wanConnCount;
+    private volatile List<NetworkConnectionEntry> _cachedConnections = new();
+    private volatile Dictionary<uint, ProcessNetAggregate> _cachedPidAgg = new();
+    private volatile Dictionary<uint, List<NetworkConnectionEntry>> _cachedPidConns = new();
+    private volatile int _activeTcpCount;
+    private volatile int _activeUdpCount;
+    private volatile int _loopbackConnCount;
+    private volatile int _lanConnCount;
+    private volatile int _wanConnCount;
 
     public NetworkTelemetryCollector()
     {
@@ -38,6 +70,14 @@ public sealed unsafe class NetworkTelemetryCollector : IDisposable
     }
 
     public NetworkTelemetry CollectAdapters(double elapsedSec)
+    {
+        lock (_adapterLock)
+        {
+            return CollectAdaptersLocked(elapsedSec);
+        }
+    }
+
+    private NetworkTelemetry CollectAdaptersLocked(double elapsedSec)
     {
         var adapters = new List<NetworkAdapterTelemetry>();
         double physDown = 0, physUp = 0, loopDown = 0, loopUp = 0;
@@ -62,6 +102,7 @@ public sealed unsafe class NetworkTelemetryCollector : IDisposable
                     // Skip down or zero-activity virtual filter adapters unless active or loopback
                     string alias = ReadFixedString(row->Alias, 257);
                     string desc = ReadFixedString(row->Description, 257);
+                    bool isVirtual = IsVirtualAdapter(alias, desc, row->Type, row->TunnelType);
 
                     if (desc.Contains("Filter", StringComparison.OrdinalIgnoreCase) ||
                         desc.Contains("QoS Packet Scheduler", StringComparison.OrdinalIgnoreCase) ||
@@ -120,7 +161,8 @@ public sealed unsafe class NetworkTelemetryCollector : IDisposable
                         DownMbps: Math.Round(downMbps, 2),
                         UpMbps: Math.Round(upMbps, 2),
                         TotalDownMb: Math.Round(totalDownMb, 2),
-                        TotalUpMb: Math.Round(totalUpMb, 2)));
+                        TotalUpMb: Math.Round(totalUpMb, 2),
+                        IsVirtual: isVirtual));
                 }
             }
             finally
@@ -150,20 +192,23 @@ public sealed unsafe class NetworkTelemetryCollector : IDisposable
             Connections: _cachedConnections);
     }
 
-    public void RefreshConnections(IReadOnlyDictionary<uint, string> pidNames)
+    public void RefreshConnections(
+        IReadOnlyDictionary<uint, string> pidNames,
+        IReadOnlyDictionary<TcpConnRateKey, (double DownBytesSec, double UpBytesSec)>? tcpRates = null,
+        IReadOnlyDictionary<UdpConnRateKey, (double DownBytesSec, double UpBytesSec)>? udpRates = null)
     {
         if (_disposed) return;
         var list = new List<NetworkConnectionEntry>(512);
         int tcpCount = 0, udpCount = 0, loopCount = 0, lanCount = 0, wanCount = 0;
 
-        // TCP IPv4
-        ReadTcp4(list, pidNames, ref tcpCount, ref loopCount, ref lanCount, ref wanCount);
-        // TCP IPv6
-        ReadTcp6(list, pidNames, ref tcpCount, ref loopCount, ref lanCount, ref wanCount);
-        // UDP IPv4
-        ReadUdp4(list, pidNames, ref udpCount, ref loopCount, ref lanCount, ref wanCount);
-        // UDP IPv6
-        ReadUdp6(list, pidNames, ref udpCount, ref loopCount, ref lanCount, ref wanCount);
+        lock (_connBufLock)
+        {
+            if (_disposed || _connBuf == IntPtr.Zero) return;
+            ReadTcp4(list, pidNames, tcpRates, ref tcpCount, ref loopCount, ref lanCount, ref wanCount);
+            ReadTcp6(list, pidNames, tcpRates, ref tcpCount, ref loopCount, ref lanCount, ref wanCount);
+            ReadUdp4(list, pidNames, udpRates, ref udpCount, ref loopCount, ref lanCount, ref wanCount);
+            ReadUdp6(list, pidNames, udpRates, ref udpCount, ref loopCount, ref lanCount, ref wanCount);
+        }
 
         var byPid = new Dictionary<uint, List<NetworkConnectionEntry>>();
         foreach (var c in list)
@@ -232,7 +277,10 @@ public sealed unsafe class NetworkTelemetryCollector : IDisposable
         return true;
     }
 
-    private void ReadTcp4(List<NetworkConnectionEntry> list, IReadOnlyDictionary<uint, string> names,
+    private void ReadTcp4(
+        List<NetworkConnectionEntry> list,
+        IReadOnlyDictionary<uint, string> names,
+        IReadOnlyDictionary<TcpConnRateKey, (double DownBytesSec, double UpBytesSec)>? tcpRates,
         ref int tcpCount, ref int loopCount, ref int lanCount, ref int wanCount)
     {
         uint size = _connBufSize;
@@ -251,21 +299,29 @@ public sealed unsafe class NetworkTelemetryCollector : IDisposable
             var r = rows[i];
             int lPort = Ntohs(r.LocalPort);
             int rPort = r.State == 2 ? 0 : Ntohs(r.RemotePort); // 2 = MIB_TCP_STATE_LISTEN
-            var lIp = new IPAddress(r.LocalAddr);
-            var rIp = new IPAddress(r.RemoteAddr);
             string state = TcpStateName(r.State);
-            string domain = r.State == 2 ? "LISTEN" : ClassifyIp(rIp);
+            string domain = r.State == 2 ? "LISTEN" : ClassifyIpv4Raw(r.RemoteAddr);
+            double downBps = 0, upBps = 0;
+            if (tcpRates != null && tcpRates.TryGetValue(new TcpConnRateKey(r.OwningPid, lPort, rPort), out var rate))
+            {
+                downBps = rate.DownBytesSec;
+                upBps = rate.UpBytesSec;
+            }
 
             tcpCount++;
             CountDomain(domain, ref loopCount, ref lanCount, ref wanCount);
             list.Add(new NetworkConnectionEntry(
                 r.OwningPid,
                 names.TryGetValue(r.OwningPid, out var pn) ? pn : $"PID {r.OwningPid}",
-                "TCP", state, lIp.ToString(), lPort, r.State == 2 ? "*" : rIp.ToString(), rPort, domain));
+                "TCP", state, FormatIpv4(r.LocalAddr), lPort, r.State == 2 ? "*" : FormatIpv4(r.RemoteAddr), rPort, domain,
+                downBps, upBps));
         }
     }
 
-    private void ReadTcp6(List<NetworkConnectionEntry> list, IReadOnlyDictionary<uint, string> names,
+    private void ReadTcp6(
+        List<NetworkConnectionEntry> list,
+        IReadOnlyDictionary<uint, string> names,
+        IReadOnlyDictionary<TcpConnRateKey, (double DownBytesSec, double UpBytesSec)>? tcpRates,
         ref int tcpCount, ref int loopCount, ref int lanCount, ref int wanCount)
     {
         uint size = _connBufSize;
@@ -288,17 +344,27 @@ public sealed unsafe class NetworkTelemetryCollector : IDisposable
             var rIp = UnwrapIp(new IPAddress(new ReadOnlySpan<byte>(r.RemoteAddr, 16)));
             string state = TcpStateName(r.State);
             string domain = r.State == 2 ? "LISTEN" : ClassifyIp(rIp);
+            double downBps = 0, upBps = 0;
+            if (tcpRates != null && tcpRates.TryGetValue(new TcpConnRateKey(r.OwningPid, lPort, rPort), out var rate))
+            {
+                downBps = rate.DownBytesSec;
+                upBps = rate.UpBytesSec;
+            }
 
             tcpCount++;
             CountDomain(domain, ref loopCount, ref lanCount, ref wanCount);
             list.Add(new NetworkConnectionEntry(
                 r.OwningPid,
                 names.TryGetValue(r.OwningPid, out var pn) ? pn : $"PID {r.OwningPid}",
-                "TCP6", state, lIp.ToString(), lPort, r.State == 2 ? "*" : rIp.ToString(), rPort, domain));
+                "TCP6", state, lIp.ToString(), lPort, r.State == 2 ? "*" : rIp.ToString(), rPort, domain,
+                downBps, upBps));
         }
     }
 
-    private void ReadUdp4(List<NetworkConnectionEntry> list, IReadOnlyDictionary<uint, string> names,
+    private void ReadUdp4(
+        List<NetworkConnectionEntry> list,
+        IReadOnlyDictionary<uint, string> names,
+        IReadOnlyDictionary<UdpConnRateKey, (double DownBytesSec, double UpBytesSec)>? udpRates,
         ref int udpCount, ref int loopCount, ref int lanCount, ref int wanCount)
     {
         uint size = _connBufSize;
@@ -316,19 +382,28 @@ public sealed unsafe class NetworkTelemetryCollector : IDisposable
         {
             var r = rows[i];
             int lPort = Ntohs(r.LocalPort);
-            var lIp = new IPAddress(r.LocalAddr);
-            string domain = IPAddress.IsLoopback(lIp) ? "LOOPBACK" : "LISTEN";
+            string domain = ((byte)(r.LocalAddr & 0xFF) == 127) ? "LOOPBACK" : "LISTEN";
+            double downBps = 0, upBps = 0;
+            if (udpRates != null && udpRates.TryGetValue(new UdpConnRateKey(r.OwningPid, lPort), out var rate))
+            {
+                downBps = rate.DownBytesSec;
+                upBps = rate.UpBytesSec;
+            }
 
             udpCount++;
             CountDomain(domain, ref loopCount, ref lanCount, ref wanCount);
             list.Add(new NetworkConnectionEntry(
                 r.OwningPid,
                 names.TryGetValue(r.OwningPid, out var pn) ? pn : $"PID {r.OwningPid}",
-                "UDP", "OPEN", lIp.ToString(), lPort, "*", 0, domain));
+                "UDP", "OPEN", FormatIpv4(r.LocalAddr), lPort, "*", 0, domain,
+                downBps, upBps));
         }
     }
 
-    private void ReadUdp6(List<NetworkConnectionEntry> list, IReadOnlyDictionary<uint, string> names,
+    private void ReadUdp6(
+        List<NetworkConnectionEntry> list,
+        IReadOnlyDictionary<uint, string> names,
+        IReadOnlyDictionary<UdpConnRateKey, (double DownBytesSec, double UpBytesSec)>? udpRates,
         ref int udpCount, ref int loopCount, ref int lanCount, ref int wanCount)
     {
         uint size = _connBufSize;
@@ -348,14 +423,52 @@ public sealed unsafe class NetworkTelemetryCollector : IDisposable
             int lPort = Ntohs(r.LocalPort);
             var lIp = UnwrapIp(new IPAddress(new ReadOnlySpan<byte>(r.LocalAddr, 16)));
             string domain = IPAddress.IsLoopback(lIp) ? "LOOPBACK" : "LISTEN";
+            double downBps = 0, upBps = 0;
+            if (udpRates != null && udpRates.TryGetValue(new UdpConnRateKey(r.OwningPid, lPort), out var rate))
+            {
+                downBps = rate.DownBytesSec;
+                upBps = rate.UpBytesSec;
+            }
 
             udpCount++;
             CountDomain(domain, ref loopCount, ref lanCount, ref wanCount);
             list.Add(new NetworkConnectionEntry(
                 r.OwningPid,
                 names.TryGetValue(r.OwningPid, out var pn) ? pn : $"PID {r.OwningPid}",
-                "UDP6", "OPEN", lIp.ToString(), lPort, "*", 0, domain));
+                "UDP6", "OPEN", lIp.ToString(), lPort, "*", 0, domain,
+                downBps, upBps));
         }
+    }
+
+    private static string FormatIpv4(uint rawAddr)
+    {
+        byte b0 = (byte)(rawAddr & 0xFF);
+        byte b1 = (byte)((rawAddr >> 8) & 0xFF);
+        byte b2 = (byte)((rawAddr >> 16) & 0xFF);
+        byte b3 = (byte)((rawAddr >> 24) & 0xFF);
+        if (b0 == 0 && b1 == 0 && b2 == 0 && b3 == 0) return "0.0.0.0";
+        if (b0 == 127 && b1 == 0 && b2 == 0 && b3 == 1) return "127.0.0.1";
+        Span<char> buf = stackalloc char[16];
+        int pos = 0;
+        b0.TryFormat(buf.Slice(pos), out int w); pos += w; buf[pos++] = '.';
+        b1.TryFormat(buf.Slice(pos), out w); pos += w; buf[pos++] = '.';
+        b2.TryFormat(buf.Slice(pos), out w); pos += w; buf[pos++] = '.';
+        b3.TryFormat(buf.Slice(pos), out w); pos += w;
+        return new string(buf.Slice(0, pos));
+    }
+
+    private static string ClassifyIpv4Raw(uint rawAddr)
+    {
+        if (rawAddr == 0) return "LISTEN";
+        byte b0 = (byte)(rawAddr & 0xFF);
+        if (b0 == 127) return "LOOPBACK";
+        if (b0 == 10) return "LAN";
+        byte b1 = (byte)((rawAddr >> 8) & 0xFF);
+        if (b0 == 172 && b1 >= 16 && b1 <= 31) return "LAN";
+        if (b0 == 192 && b1 == 168) return "LAN";
+        if (b0 == 169 && b1 == 254) return "LAN";
+        if (b0 == 100 && b1 >= 64 && b1 <= 127) return "LAN";
+        return "WAN";
     }
 
     public static int Ntohs(uint rawPort)
@@ -436,10 +549,13 @@ public sealed unsafe class NetworkTelemetryCollector : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        if (_connBuf != IntPtr.Zero)
+        lock (_connBufLock)
         {
-            Marshal.FreeHGlobal(_connBuf);
-            _connBuf = IntPtr.Zero;
+            if (_connBuf != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(_connBuf);
+                _connBuf = IntPtr.Zero;
+            }
         }
     }
 }

@@ -6,7 +6,12 @@ using CoreSpec.Native;
 
 namespace CoreSpec.Telemetry;
 
-public sealed record ProcessMeta(string ExePath, string Publisher, string Description, bool IsCritical);
+public sealed record ProcessMeta(
+    string ExePath,
+    string Publisher,
+    string Description,
+    bool IsCritical,
+    ulong AffinityMask = 0);
 
 /// <summary>
 /// Bounded asynchronous metadata resolver keyed by (uint Pid, long CreateTime) to prevent PID-reuse mismatch.
@@ -21,9 +26,9 @@ public sealed class ProcessMetadataCache : IDisposable
     private readonly ConcurrentDictionary<ProcKey, byte> _enqueued = new();
     private readonly ConcurrentDictionary<string, PathMeta> _pathCache = new(StringComparer.OrdinalIgnoreCase);
 
-    private readonly Channel<ProcKey> _channel = Channel.CreateBounded<ProcKey>(new BoundedChannelOptions(128)
+    private readonly Channel<ProcKey> _channel = Channel.CreateBounded<ProcKey>(new BoundedChannelOptions(2048)
     {
-        FullMode = BoundedChannelFullMode.DropOldest,
+        FullMode = BoundedChannelFullMode.DropWrite,
         SingleReader = false,
         SingleWriter = false
     });
@@ -33,6 +38,7 @@ public sealed class ProcessMetadataCache : IDisposable
 
     private volatile Dictionary<uint, List<string>> _servicesByPid = new();
     private long _lastServiceRefreshTick;
+    private int _serviceRefreshRunning;
     private bool _disposed;
 
     public ProcessMetadataCache()
@@ -53,10 +59,16 @@ public sealed class ProcessMetadataCache : IDisposable
 
         if (_enqueued.TryAdd(key, 0))
         {
-            _channel.Writer.TryWrite(key);
+            if (!_channel.Writer.TryWrite(key))
+            {
+                _enqueued.TryRemove(key, out _);
+            }
         }
         return null;
     }
+
+    public int CachedCount => _procCache.Count;
+    public int EnqueuedCount => _enqueued.Count;
 
     public void PruneExited(HashSet<(uint Pid, long CreateTime)> aliveKeys)
     {
@@ -92,6 +104,36 @@ public sealed class ProcessMetadataCache : IDisposable
         catch
         {
         }
+    }
+
+    public void TriggerServiceMapRefreshIfDue()
+    {
+        if (_disposed) return;
+        long now = Environment.TickCount64;
+        if (now - Volatile.Read(ref _lastServiceRefreshTick) < 10_000 && _servicesByPid.Count > 0)
+            return;
+
+        if (Interlocked.CompareExchange(ref _serviceRefreshRunning, 1, 0) != 0)
+            return;
+
+        Volatile.Write(ref _lastServiceRefreshTick, now);
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                if (!_disposed)
+                {
+                    _servicesByPid = ReadActiveServicesByPid();
+                }
+            }
+            catch
+            {
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _serviceRefreshRunning, 0);
+            }
+        });
     }
 
     public IReadOnlyList<string> GetServicesForPid(uint pid)
@@ -187,6 +229,7 @@ public sealed class ProcessMetadataCache : IDisposable
         string exePath = "";
         string cmdLine = "";
         bool cmdDenied = false;
+        string cmdDenyReason = "none";
         string publisher = "";
         string description = "";
         ulong affMask = 0;
@@ -240,12 +283,13 @@ public sealed class ProcessMetadataCache : IDisposable
                         isEcoMode = pri == NativeConstants.IDLE_PRIORITY_CLASS;
 
                         // On-demand command line via NtQueryInformationProcess(ProcessCommandLineInformation = 60)
-                        (cmdLine, cmdDenied) = QueryCommandLine(hProc);
+                        (cmdLine, cmdDenied, cmdDenyReason) = QueryCommandLine(hProc);
                     }
                     else
                     {
                         cmdDenied = true;
-                        cmdLine = "进程已退出或 PID 已复用";
+                        cmdDenyReason = "exited";
+                        cmdLine = "进程已退出或进程号已被系统复用";
                     }
                 }
                 finally
@@ -255,14 +299,25 @@ public sealed class ProcessMetadataCache : IDisposable
             }
             else
             {
+                int err = Marshal.GetLastWin32Error();
                 cmdDenied = true;
-                cmdLine = "权限不足（受保护或高权限进程，提权后可读）";
+                if (err == NativeConstants.ERROR_INVALID_PARAMETER)
+                {
+                    cmdDenyReason = "exited";
+                    cmdLine = "进程已退出";
+                }
+                else
+                {
+                    cmdDenyReason = "access_denied";
+                    cmdLine = "权限不足，切换为管理员后可查看完整启动参数";
+                }
             }
         }
         else
         {
             cmdDenied = true;
-            cmdLine = "系统内核伪进程（无命令行）";
+            cmdDenyReason = "kernel_pseudo";
+            cmdLine = "系统内核伪进程（无启动命令行）";
         }
 
         return new ProcessDetailInfo(
@@ -282,7 +337,8 @@ public sealed class ProcessMetadataCache : IDisposable
             IsEcoMode: isEcoMode,
             RiskLevel: isCritical ? "L3" : riskLevel,
             Services: GetServicesForPid(pid),
-            Connections: connections);
+            Connections: connections,
+            CommandLineDenyReason: cmdDenyReason);
     }
 
     private async Task WorkerLoopAsync(CancellationToken ct)
@@ -327,12 +383,18 @@ public sealed class ProcessMetadataCache : IDisposable
             bool isCrit = false;
             Kernel32Api.IsProcessCritical(hProc, out isCrit);
 
+            ulong affMask = 0;
+            if (Kernel32Api.GetProcessAffinityMask(hProc, out nuint pmMask, out _))
+            {
+                affMask = pmMask;
+            }
+
             string exePath = QueryExePath(hProc);
             if (string.IsNullOrEmpty(exePath))
-                return new ProcessMeta("", "", "", isCrit);
+                return new ProcessMeta("", "", "", isCrit, affMask);
 
             var pm = ReadPathMeta(exePath);
-            return new ProcessMeta(exePath, pm.Publisher, pm.Description, isCrit);
+            return new ProcessMeta(exePath, pm.Publisher, pm.Description, isCrit, affMask);
         }
         finally
         {
@@ -379,7 +441,7 @@ public sealed class ProcessMetadataCache : IDisposable
         return "";
     }
 
-    private static unsafe (string CommandLine, bool AccessDenied) QueryCommandLine(IntPtr hProc)
+    private static unsafe (string CommandLine, bool AccessDenied, string DenyReason) QueryCommandLine(IntPtr hProc)
     {
         uint bufSize = 4096;
         IntPtr buf = Marshal.AllocHGlobal((int)bufSize);
@@ -409,16 +471,18 @@ public sealed class ProcessMetadataCache : IDisposable
 
             if (status != NativeConstants.STATUS_SUCCESS)
             {
-                return ("权限不足（需管理员权限或非受保护进程）", true);
+                if (status == unchecked((int)0xC000010A)) // STATUS_PROCESS_IS_TERMINATING
+                    return ("进程正在退出", true, "exited");
+                return ("权限不足，切换为管理员后可查看完整启动参数", true, "access_denied");
             }
 
             var us = *(UNICODE_STRING*)buf;
             if (us.Buffer == IntPtr.Zero || us.Length == 0)
-                return ("", false);
+                return ("", false, "none");
 
             int chars = Math.Min(us.Length / 2, 16384);
             string s = Marshal.PtrToStringUni(us.Buffer, chars) ?? "";
-            return (s, false);
+            return (s, false, "none");
         }
         finally
         {

@@ -11,4 +11,7 @@
   <ItemGroup>
     <ProjectReference Include="..\CoreSpec.Native\CoreSpec.Native.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="CoreSpec.Tests" />
+  </ItemGroup>
 </Project>

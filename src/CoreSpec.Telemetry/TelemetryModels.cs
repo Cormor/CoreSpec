@@ -110,7 +110,8 @@ public sealed record NetworkAdapterTelemetry(
     double DownMbps,
     double UpMbps,
     double TotalDownMb,
-    double TotalUpMb);
+    double TotalUpMb,
+    bool IsVirtual = false);
 
 public sealed record NetworkConnectionEntry(
     uint Pid,
@@ -121,7 +122,9 @@ public sealed record NetworkConnectionEntry(
     int LocalPort,
     string RemoteAddress,
     int RemotePort,
-    string Domain);     // "LOOPBACK", "LAN", "WAN", "LISTEN"
+    string Domain,      // "LOOPBACK", "LAN", "WAN", "LISTEN"
+    double DownBytesSec = 0,
+    double UpBytesSec = 0);
 
 public sealed record NetworkTelemetry(
     double PhysicalDownMbps,
@@ -134,7 +137,12 @@ public sealed record NetworkTelemetry(
     int LanConnCount,
     int WanConnCount,
     IReadOnlyList<NetworkAdapterTelemetry> Adapters,
-    IReadOnlyList<NetworkConnectionEntry> Connections);
+    IReadOnlyList<NetworkConnectionEntry> Connections,
+    bool IsElevated = false,
+    string PerProcessNetStatus = "elevation_required", // "active" | "elevation_required" | "paused_tier0" | "error"
+    string PerProcessNetError = "",
+    long EtwEventsLost = 0,
+    double EtwEventsPerSec = 0);
 
 public sealed record GpuDeviceTelemetry(
     int Index,
@@ -185,7 +193,14 @@ public sealed record ProcessEntry(
     string ExePath,
     string ServicesSummary,
     double[] CpuHist,
-    double[] MemHist);
+    double[] MemHist,
+    double NetDownBytesSec = 0,
+    double NetUpBytesSec = 0,
+    double NetTotalBytesSec = 0,
+    double NetLoopbackBytesSec = 0,
+    double[]? NetHist = null,
+    string RowState = "normal", // "normal" | "grace_leaving" | "grace_exited" | "pinned_hold"
+    ulong AffinityMask = 0);
 
 public sealed record TailSummary(
     int ProcessCount,
@@ -194,12 +209,20 @@ public sealed record TailSummary(
     double PrivateWsMb,
     double CommitMb,
     double IoReadMbSec,
-    double IoWriteMbSec);
+    double IoWriteMbSec,
+    int FilteredMatchedCount = 0,
+    double NetDownBytesSec = 0,
+    double NetUpBytesSec = 0,
+    double NetLoopbackBytesSec = 0,
+    double WorkingSetMb = 0,
+    int Threads = 0,
+    int Handles = 0,
+    int ActiveConnections = 0);
 
 public sealed record SpikeEvent(
     long TimestampMs,
     string TimeLabel,
-    string Kind,            // "CPU", "MEMORY", "DISK", "COMMIT"
+    string Kind,            // "CPU", "MEMORY", "DISK", "COMMIT", "NET"
     string Summary,
     string CulpritName,
     uint CulpritPid,
@@ -216,7 +239,13 @@ public sealed record HistoryTickSummary(
     double DiskTotalMbSec,
     double NetPhysicalMbps,
     bool HasSpike,
-    string? SpikeLabel);
+    string? SpikeLabel,
+    double DiskReadMbSec = 0,
+    double DiskWriteMbSec = 0,
+    double NetDownMbps = 0,
+    double NetUpMbps = 0,
+    double NetLoopbackMbps = 0,
+    bool PerProcessNetRecorded = false);
 
 public sealed record HistoryTopProcess(
     uint Pid,
@@ -228,12 +257,20 @@ public sealed record HistoryTopProcess(
     double CommitMb,
     double DeltaCpuPct,
     double DeltaCommitMb,
-    double IoMbSec);
+    double IoMbSec,
+    double NetDownBytesSec = 0,
+    double NetUpBytesSec = 0,
+    double NetLoopbackBytesSec = 0,
+    int ActiveConnections = 0,
+    double IoReadMbSec = 0,
+    double IoWriteMbSec = 0);
 
 public sealed record HistoryFrame(
     HistoryTickSummary Summary,
     double[] CoreLoads,
-    IReadOnlyList<HistoryTopProcess> TopProcesses);
+    IReadOnlyList<HistoryTopProcess> TopProcesses,
+    DiskTelemetry? DiskSummary = null,
+    NetworkTelemetry? NetworkSummary = null);
 
 public sealed record SelfOverheadTelemetry(
     uint HostPid,
@@ -266,7 +303,8 @@ public sealed record TelemetrySnapshot(
     IReadOnlyList<ProcessEntry> Processes,
     TailSummary Tail,
     IReadOnlyList<HistoryTickSummary> Timeline,
-    IReadOnlyList<SpikeEvent> Spikes);
+    IReadOnlyList<SpikeEvent> Spikes,
+    int SuspendedLedgerCount = 0);
 
 public sealed record ProcessDetailInfo(
     uint Pid,
@@ -285,17 +323,46 @@ public sealed record ProcessDetailInfo(
     bool IsEcoMode,
     string RiskLevel,
     IReadOnlyList<string> Services,
-    IReadOnlyList<NetworkConnectionEntry> Connections);
+    IReadOnlyList<NetworkConnectionEntry> Connections,
+    string CommandLineDenyReason = "none"); // "none" | "kernel_pseudo" | "exited" | "access_denied"
+
+public sealed record TelemetryViewFilterSnapshot(
+    string Category,
+    string Search,
+    string SortBy,
+    bool SortDesc,
+    string ClusterFilter,
+    int CoreFilterIndex,
+    int MaxRows,
+    string ActiveView,
+    IReadOnlyList<string> PinnedKeys,
+    bool ResetStabilizer,
+    string? SelectedKey = null);
 
 public sealed class TelemetryViewFilter
 {
-    public string SortBy { get; set; } = "cpu";      // cpu, mem, commit, disk, net, pid, name
+    public string SortBy { get; set; } = "cpu";
     public bool SortDesc { get; set; } = true;
     public string Search { get; set; } = "";
-    public string Category { get; set; } = "all";    // all, app, browser, dev, system, gpu, service, inversion, suspended
-    public int? CoreFilterIndex { get; set; }        // filter by cluster or core index
-    public string? ClusterFilter { get; set; }       // "P" or "E"
+    public string Category { get; set; } = "all";
+    public int? CoreFilterIndex { get; set; }
+    public string? ClusterFilter { get; set; }
     public HashSet<string> PinnedKeys { get; } = new(StringComparer.Ordinal);
     public string? SelectedKey { get; set; }
     public int MaxRows { get; set; } = 80;
+    public string ActiveView { get; set; } = "overview";
+    public bool ResetStabilizer { get; set; }
+
+    public TelemetryViewFilterSnapshot ToSnapshot() => new(
+        Category: Category ?? "all",
+        Search: Search ?? "",
+        SortBy: SortBy ?? "cpu",
+        SortDesc: SortDesc,
+        ClusterFilter: ClusterFilter ?? "",
+        CoreFilterIndex: CoreFilterIndex ?? -1,
+        MaxRows: MaxRows,
+        ActiveView: ActiveView ?? "overview",
+        PinnedKeys: PinnedKeys.Count == 0 ? Array.Empty<string>() : PinnedKeys.ToArray(),
+        ResetStabilizer: ResetStabilizer,
+        SelectedKey: SelectedKey);
 }

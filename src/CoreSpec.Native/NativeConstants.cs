@@ -88,4 +88,45 @@ public static class NativeConstants
     public const uint PW_RENDERFULLCONTENT = 0x00000002;
     public const uint GR_GDIOBJECTS = 0;
     public const uint GR_USEROBJECTS = 1;
+
+    // Cross-IL security & handoff
+    public const uint LABEL_SECURITY_INFORMATION = 0x00000010u;
+    public const int SE_KERNEL_OBJECT = 6;
+    public const uint SDDL_REVISION_1 = 1u;
+    public const uint WAIT_OBJECT_0 = 0u;
+    public const uint WAIT_TIMEOUT = 0x00000102u;
+
+    // Multi-monitor DPI & positioning
+    public const int WM_DPICHANGED = 0x02E0;
+    public const uint SWP_NOACTIVATE = 0x0010u;
+    public const uint SWP_NOZORDER = 0x0004u;
+    public const int MDT_EFFECTIVE_DPI = 0;
+
+    // Privileges, Tokens, UIPI & Shell COM
+    public const uint TOKEN_ASSIGN_PRIMARY = 0x0001u;
+    public const uint TOKEN_DUPLICATE = 0x0002u;
+    public const uint TOKEN_IMPERSONATE = 0x0004u;
+    public const uint TOKEN_QUERY = 0x0008u;
+    public const uint TOKEN_ADJUST_PRIVILEGES = 0x0020u;
+    public const uint MAXIMUM_ALLOWED = 0x02000000u;
+
+    public const int TokenElevationType = 18;
+    public const int TokenElevationTypeDefault = 1;
+    public const int TokenElevationTypeFull = 2;
+    public const int TokenElevationTypeLimited = 3;
+
+    public const uint SE_PRIVILEGE_ENABLED = 0x00000002u;
+    public const int ERROR_NOT_ALL_ASSIGNED = 1300;
+    public const int SecurityImpersonation = 2;
+    public const int TokenPrimary = 1;
+
+    public const uint LOGON_WITH_PROFILE = 0x00000001u;
+    public const uint STARTF_USESHOWWINDOW = 0x00000001u;
+    public const ushort SW_SHOWNORMAL = 1;
+
+    public const uint MSGFLT_ALLOW = 1u;
+    public const uint ASFW_ANY = 0xFFFFFFFFu;
+    public const uint COINIT_APARTMENTTHREADED = 0x2u;
+
+    public const uint IF_TYPE_TUNNEL = 131;
 }

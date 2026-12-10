@@ -18,9 +18,9 @@ public sealed class StartupManager
     {
         var list = new List<StartupItemEntry>();
 
-        ReadRegScope(Registry.CurrentUser, RunPath, ApprovedRunPath, "HKCU_RUN", "当前用户注册表 (HKCU)", false, list);
-        ReadRegScope(Registry.LocalMachine, RunPath, ApprovedRunPath, "HKLM_RUN", "本机全局注册表 (HKLM)", true, list);
-        ReadRegScope(Registry.LocalMachine, Run32Path, ApprovedRun32Path, "HKLM_RUN32", "本机 32 位注册表 (WOW64)", true, list);
+        ReadRegScope(Registry.CurrentUser, RunPath, ApprovedRunPath, "HKCU_RUN", "当前用户注册表", false, list);
+        ReadRegScope(Registry.LocalMachine, RunPath, ApprovedRunPath, "HKLM_RUN", "所有用户注册表", true, list);
+        ReadRegScope(Registry.LocalMachine, Run32Path, ApprovedRun32Path, "HKLM_RUN32", "32 位兼容注册表", true, list);
 
         ReadFolderScope(
             Environment.GetFolderPath(Environment.SpecialFolder.Startup),
@@ -39,14 +39,14 @@ public sealed class StartupManager
         if (string.IsNullOrWhiteSpace(name))
             return ControlActionResult.Fail("INVALID_NAME", 0, "启动项名称为空。");
 
-        (RegistryKey root, string approvedSubKey, bool isMachine) = scope switch
+        (RegistryKey root, string approvedSubKey, bool isMachine, string scopeDisplay) = scope switch
         {
-            "HKCU_RUN" => (Registry.CurrentUser, ApprovedRunPath, false),
-            "HKLM_RUN" => (Registry.LocalMachine, ApprovedRunPath, true),
-            "HKLM_RUN32" => (Registry.LocalMachine, ApprovedRun32Path, true),
-            "USER_STARTUP" => (Registry.CurrentUser, ApprovedFolderPath, false),
-            "COMMON_STARTUP" => (Registry.LocalMachine, ApprovedFolderPath, true),
-            _ => (Registry.CurrentUser, "", false)
+            "HKCU_RUN" => (Registry.CurrentUser, ApprovedRunPath, false, "当前用户注册表"),
+            "HKLM_RUN" => (Registry.LocalMachine, ApprovedRunPath, true, "所有用户注册表"),
+            "HKLM_RUN32" => (Registry.LocalMachine, ApprovedRun32Path, true, "32 位兼容注册表"),
+            "USER_STARTUP" => (Registry.CurrentUser, ApprovedFolderPath, false, "当前用户启动文件夹"),
+            "COMMON_STARTUP" => (Registry.LocalMachine, ApprovedFolderPath, true, "公共启动文件夹"),
+            _ => (Registry.CurrentUser, "", false, "")
         };
 
         if (string.IsNullOrEmpty(approvedSubKey))
@@ -72,16 +72,16 @@ public sealed class StartupManager
             }
 
             return ControlActionResult.Success(
-                enable ? $"已启用启动项「{name}」（原生 12 字节 StartupApproved 标志）。" : $"已禁用启动项「{name}」（可随时无损恢复）。",
+                enable ? $"已启用启动项「{name}」（系统标准启动项开关）。" : $"已禁用启动项「{name}」（可随时无损恢复）。",
                 new { scope, name, enabled = actualEnabled });
         }
         catch (UnauthorizedAccessException)
         {
-            return ControlActionResult.Fail("ELEVATION_REQUIRED", 5, $"权限不足：修改 {scope} 下的「{name}」需要以管理员身份运行。");
+            return ControlActionResult.Fail("ELEVATION_REQUIRED", 5, $"权限不足：修改{scopeDisplay}下的「{name}」需要以管理员身份运行。");
         }
         catch (System.Security.SecurityException)
         {
-            return ControlActionResult.Fail("ELEVATION_REQUIRED", 5, $"权限不足：修改 {scope} 下的「{name}」需要以管理员身份运行。");
+            return ControlActionResult.Fail("ELEVATION_REQUIRED", 5, $"权限不足：修改{scopeDisplay}下的「{name}」需要以管理员身份运行。");
         }
         catch (Exception ex)
         {

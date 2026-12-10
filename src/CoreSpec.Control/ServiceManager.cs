@@ -123,7 +123,7 @@ public sealed class ServiceManager
             {
                 int err = Marshal.GetLastWin32Error();
                 return ControlActionResult.Fail(err == 5 ? "ELEVATION_REQUIRED" : "OPEN_SERVICE_FAILED", err,
-                    err == 5 ? $"启动服务「{serviceName}」需要管理员权限。" : $"打开服务「{serviceName}」失败（错误 {err}）。");
+                    err == 5 ? $"启动服务「{serviceName}」需要管理员权限。" : $"无法打开服务「{serviceName}」。");
             }
 
             try
@@ -134,7 +134,7 @@ public sealed class ServiceManager
                     if (err == 1056) // ERROR_SERVICE_ALREADY_RUNNING
                         return ControlActionResult.Success($"服务「{serviceName}」已在运行中。");
                     return ControlActionResult.Fail(err == 5 ? "ELEVATION_REQUIRED" : "START_SERVICE_FAILED", err,
-                        $"启动服务「{serviceName}」失败（Win32 错误 {err}）。");
+                        err == 5 ? $"启动服务「{serviceName}」需要管理员权限。" : $"启动服务「{serviceName}」失败，系统未允许该操作。");
                 }
 
                 return ControlActionResult.Success($"已向服务「{serviceName}」发送启动指令。");
@@ -174,7 +174,7 @@ public sealed class ServiceManager
             {
                 int err = Marshal.GetLastWin32Error();
                 return ControlActionResult.Fail(err == 5 ? "ELEVATION_REQUIRED" : "OPEN_SERVICE_FAILED", err,
-                    err == 5 ? $"停止服务「{serviceName}」需要管理员权限。" : $"打开服务「{serviceName}」失败（错误 {err}）。");
+                    err == 5 ? $"停止服务「{serviceName}」需要管理员权限。" : $"无法打开服务「{serviceName}」。");
             }
 
             try
@@ -185,7 +185,7 @@ public sealed class ServiceManager
                     if (err == 1062) // ERROR_SERVICE_NOT_ACTIVE
                         return ControlActionResult.Success($"服务「{serviceName}」当前已停止。");
                     return ControlActionResult.Fail(err == 5 ? "ELEVATION_REQUIRED" : "STOP_SERVICE_FAILED", err,
-                        $"停止服务「{serviceName}」失败（Win32 错误 {err}）。");
+                        err == 5 ? $"停止服务「{serviceName}」需要管理员权限。" : $"停止服务「{serviceName}」失败，系统未允许该操作。");
                 }
 
                 return ControlActionResult.Success($"已向服务「{serviceName}」发送停止指令。");

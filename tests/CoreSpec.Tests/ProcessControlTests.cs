@@ -275,5 +275,54 @@ public class ProcessControlTests
         var blockRes = svc.StopService("RpcSs");
         Assert.False(blockRes.Ok);
         Assert.Equal("BLOCKED_CRITICAL_SERVICE", blockRes.ErrorCode);
+        AssertSanitizedMessage(blockRes.Message);
+    }
+
+    [Fact]
+    public void ProcessController_ErrorMessagesAndOpenFileLocation_AreSanitizedAndGuarded()
+    {
+        string tmpDir = Path.Combine(Path.GetTempPath(), "CoreSpecSanitizeTests_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            var ledger = new SuspendedLedgerStore(Path.Combine(tmpDir, "ledger.json"));
+            var logger = new BoundedLogger(Path.Combine(tmpDir, "logs"));
+            var ctrl = new ProcessController(ledger, logger);
+
+            var selfRes = ctrl.TerminateProcess((uint)Environment.ProcessId, 1, "dotnet.exe");
+            Assert.False(selfRes.Ok);
+            AssertSanitizedMessage(selfRes.Message);
+
+            var sysRes = ctrl.SuspendProcess(4, 1, "System");
+            Assert.False(sysRes.Ok);
+            AssertSanitizedMessage(sysRes.Message);
+
+            var priInvalid = ctrl.SetPriority((uint)Environment.ProcessId, 1, "invalid_tier", "dotnet.exe");
+            Assert.False(priInvalid.Ok);
+            AssertSanitizedMessage(priInvalid.Message);
+
+            var openMissing = ctrl.OpenFileLocation(Path.Combine(tmpDir, "missing,file.exe"));
+            Assert.False(openMissing.Ok);
+            AssertSanitizedMessage(openMissing.Message);
+
+            var openEmpty = ctrl.OpenFileLocation("");
+            Assert.False(openEmpty.Ok);
+            AssertSanitizedMessage(openEmpty.Message);
+        }
+        finally
+        {
+            try { Directory.Delete(tmpDir, true); } catch { }
+        }
+    }
+
+    private static void AssertSanitizedMessage(string msg)
+    {
+        Assert.False(string.IsNullOrWhiteSpace(msg));
+        Assert.DoesNotContain("NTSTATUS", msg, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Win32 错误", msg, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("PPL", msg, StringComparison.Ordinal);
+        Assert.DoesNotContain("EcoQoS", msg, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("HKLM_RUN", msg, StringComparison.Ordinal);
+        Assert.DoesNotContain("HKCU_RUN", msg, StringComparison.Ordinal);
     }
 }

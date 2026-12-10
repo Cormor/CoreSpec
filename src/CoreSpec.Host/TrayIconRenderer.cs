@@ -83,11 +83,16 @@ public sealed class TrayIconRenderer : IDisposable
         return newIcon;
     }
 
-    public static string BuildSafeTooltip(FullCapturedFrame? frame)
+    public static string BuildSafeTooltip(FullCapturedFrame? frame, bool isElevated = false)
     {
-        if (frame == null) return "核鉴 CoreSpec · 正在初始化采样...";
+        string title = isElevated ? "核鉴 CoreSpec（管理员）" : "核鉴 CoreSpec";
+        if (frame == null)
+        {
+            string init = $"{title} · 正在初始化采样...";
+            return init.Length <= 127 ? init : init[..127];
+        }
 
-        string s = $"核鉴 CoreSpec\n" +
+        string s = $"{title}\n" +
                    $"CPU {frame.Cpu.TimePct:0}% ({frame.Cpu.EquivCores:0.0}核) | 物理 {frame.Memory.PhysicalUsedPct:0}%\n" +
                    $"提交 {frame.Memory.CommitChargeGb:0.0}/{frame.Memory.CommitLimitGb:0.0}G | 盘 {frame.Disk.TotalReadMbSec + frame.Disk.TotalWriteMbSec:0}M/s\n" +
                    $"网 {frame.Network.PhysicalDownMbps + frame.Network.PhysicalUpMbps:0.0}Mbps";

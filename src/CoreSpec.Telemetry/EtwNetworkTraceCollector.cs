@@ -1,0 +1,621 @@
+using System.Buffers.Binary;
+using System.Collections.Concurrent;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
+using CoreSpec.Native;
+
+namespace CoreSpec.Telemetry;
+
+public readonly record struct ParsedNetPacket(
+    uint Pid,
+    uint SizeBytes,
+    bool IsSend,
+    bool IsUdp,
+    bool IsIpv6,
+    bool IsLoopback,
+    int LocalPort,
+    int RemotePort);
+
+public readonly record struct PidNetRate(
+    double PhysDownBytesSec,
+    double PhysUpBytesSec,
+    double LoopbackBytesSec)
+{
+    public double PhysTotalBytesSec => PhysDownBytesSec + PhysUpBytesSec;
+}
+
+public readonly record struct TcpConnRateKey(uint Pid, int LocalPort, int RemotePort);
+public readonly record struct UdpConnRateKey(uint Pid, int LocalPort);
+
+public sealed record EtwHarvestResult(
+    IReadOnlyDictionary<uint, PidNetRate> PidRates,
+    IReadOnlyDictionary<TcpConnRateKey, (double DownBytesSec, double UpBytesSec)> TcpConnRates,
+    IReadOnlyDictionary<UdpConnRateKey, (double DownBytesSec, double UpBytesSec)> UdpConnRates,
+    long EventsLost,
+    double EventsPerSec);
+
+/// <summary>
+/// Pure P/Invoke Windows ETW real-time per-process network telemetry collector.
+/// Session: "CoreSpec_NetTrace_v1"
+/// Provider: Microsoft-Windows-Kernel-Network {7dd42a49-5329-4832-8dfd-43d979153a88}
+/// Keywords: 0x10 (KERNEL_NETWORK_KEYWORD_IPV4) | 0x20 (KERNEL_NETWORK_KEYWORD_IPV6), Level: 4 (Informational)
+///
+/// Verified against Windows 11 host via:
+///   wevtutil gp Microsoft-Windows-Kernel-Network /ge:true
+///   (Get-WinEvent -ListProvider 'Microsoft-Windows-Kernel-Network').Events
+///
+/// Exact verified binary payload (UserData) layouts (version 0):
+/// - Event 10 (TCPv4 Send), 11 (TCPv4 Recv), 42 (UDPv4 Send), 43 (UDPv4 Recv) [min 20 bytes]:
+///     +0  (4B) PID   : win:UInt32 (true owning process ID; NEVER use EventHeader.ProcessId)
+///     +4  (4B) size  : win:UInt32 (payload bytes)
+///     +8  (4B) daddr : win:UInt32 / win:IPv4 (network byte order)
+///     +12 (4B) saddr : win:UInt32 / win:IPv4 (network byte order)
+///     +16 (2B) dport : win:UInt16 / win:Port (big-endian -> Ntohs)
+///     +18 (2B) sport : win:UInt16 / win:Port (big-endian -> Ntohs)
+///     (+20.. optional startime/endtime/seqnum/connid)
+///
+/// - Event 26 (TCPv6 Send), 27 (TCPv6 Recv), 58 (UDPv6 Send), 59 (UDPv6 Recv) [min 44 bytes]:
+///     +0  (4B)  PID   : win:UInt32
+///     +4  (4B)  size  : win:UInt32
+///     +8  (16B) daddr : win:Binary(16) / win:IPv6
+///     +24 (16B) saddr : win:Binary(16) / win:IPv6
+///     +40 (2B)  dport : win:UInt16 / win:Port (big-endian -> Ntohs)
+///     +42 (2B)  sport : win:UInt16 / win:Port (big-endian -> Ntohs)
+///     (+44.. optional startime/endtime/seqnum/connid)
+///
+/// Direction mapping:
+/// - Send (10, 26, 42, 58): LocalPort = sport, RemotePort = dport
+/// - Recv (11, 27, 43, 59): LocalPort = dport, RemotePort = sport
+/// </summary>
+public sealed unsafe class EtwNetworkTraceCollector : IDisposable
+{
+    public const string DefaultSessionName = "CoreSpec_NetTrace_v1";
+    public static readonly Guid KernelNetworkProviderGuid = new("7dd42a49-5329-4832-8dfd-43d979153a88");
+    private const ulong KernelNetworkKeywords = 0x10UL | 0x20UL;
+
+    private readonly string _sessionName;
+    private readonly object _lifecycleLock = new();
+
+    private readonly ConcurrentDictionary<uint, PidAccumulator> _pidAccum = new();
+    private readonly ConcurrentDictionary<TcpConnRateKey, ConnAccumulator> _tcpConnAccum = new();
+    private readonly ConcurrentDictionary<UdpConnRateKey, ConnAccumulator> _udpConnAccum = new();
+
+    private ulong _sessionHandle;
+    private ulong _traceHandle = EtwApi.INVALID_PROCESSTRACE_HANDLE;
+    private Thread? _traceThread;
+    private IntPtr _loggerNamePtr;
+
+    // Strong GC roots for unmanaged callbacks until ProcessTrace thread exits
+    private EtwApi.EventRecordCallback? _recordCallback;
+    private EtwApi.EventTraceBufferCallback? _bufferCallback;
+
+    private volatile bool _running;
+    private volatile bool _stopping;
+    private volatile bool _trackConnections;
+    private volatile string _status;
+    private volatile string _lastError = "";
+
+    private long _eventCountWindow;
+    private long _eventsLost;
+    private double _eventsPerSec;
+    private bool _disposed;
+
+    public bool IsElevated { get; }
+    public string Status => _status;
+    public string LastError => _lastError;
+    public bool IsActive => _running && _status == "active";
+    public long EventsLost => Volatile.Read(ref _eventsLost);
+    public double EventsPerSec => Volatile.Read(ref _eventsPerSec);
+
+    public EtwNetworkTraceCollector(string sessionName = DefaultSessionName)
+    {
+        _sessionName = string.IsNullOrWhiteSpace(sessionName) ? DefaultSessionName : sessionName;
+        IsElevated = DetectIsElevated();
+        _status = IsElevated ? "paused_tier0" : "elevation_required";
+        if (!IsElevated)
+        {
+            _lastError = "查看单进程网速需要管理员权限";
+        }
+    }
+
+    public static bool DetectIsElevated()
+    {
+        try
+        {
+            using var id = WindowsIdentity.GetCurrent();
+            var principal = new WindowsPrincipal(id);
+            return principal.IsInRole(WindowsBuiltInRole.Administrator);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public void SetConnectionTrackingEnabled(bool enabled)
+    {
+        _trackConnections = enabled;
+        if (!enabled)
+        {
+            if (!_tcpConnAccum.IsEmpty) _tcpConnAccum.Clear();
+            if (!_udpConnAccum.IsEmpty) _udpConnAccum.Clear();
+        }
+    }
+
+    public bool Start()
+    {
+        lock (_lifecycleLock)
+        {
+            if (_disposed) return false;
+            if (_running) return true;
+
+            _stopping = false;
+            int propsStructSize = Marshal.SizeOf<EVENT_TRACE_PROPERTIES>();
+            int totalSize = propsStructSize + 512;
+            IntPtr propsPtr = Marshal.AllocHGlobal(totalSize);
+            try
+            {
+                InitTraceProperties(propsPtr, (uint)totalSize, (uint)propsStructSize);
+                uint status = EtwApi.StartTraceW(out ulong sessionHandle, _sessionName, propsPtr);
+
+                if (status == EtwApi.ERROR_ALREADY_EXISTS)
+                {
+                    // Self-heal stale session from previous abnormal termination
+                    InitTraceProperties(propsPtr, (uint)totalSize, (uint)propsStructSize);
+                    EtwApi.ControlTraceW(0, _sessionName, propsPtr, EtwApi.EVENT_TRACE_CONTROL_STOP);
+
+                    InitTraceProperties(propsPtr, (uint)totalSize, (uint)propsStructSize);
+                    status = EtwApi.StartTraceW(out sessionHandle, _sessionName, propsPtr);
+                }
+
+                if (status == EtwApi.ERROR_ACCESS_DENIED)
+                {
+                    _status = "elevation_required";
+                    _lastError = "查看单进程网速需要管理员权限";
+                    return false;
+                }
+
+                if (status != EtwApi.ERROR_SUCCESS)
+                {
+                    _status = "error";
+                    _lastError = $"实时单进程网速采集启动失败（错误代码 {status}）";
+                    return false;
+                }
+
+                _sessionHandle = sessionHandle;
+
+                Guid provider = KernelNetworkProviderGuid;
+                uint enableStatus = EtwApi.EnableTraceEx2(
+                    _sessionHandle,
+                    ref provider,
+                    EtwApi.EVENT_CONTROL_CODE_ENABLE_PROVIDER,
+                    EtwApi.TRACE_LEVEL_INFORMATION,
+                    KernelNetworkKeywords,
+                    0,
+                    0,
+                    IntPtr.Zero);
+
+                if (enableStatus != EtwApi.ERROR_SUCCESS)
+                {
+                    StopSessionLocked();
+                    _status = enableStatus == EtwApi.ERROR_ACCESS_DENIED ? "elevation_required" : "error";
+                    _lastError = _status == "elevation_required"
+                        ? "查看单进程网速需要管理员权限"
+                        : $"无法订阅系统网络流量事件（错误代码 {enableStatus}）";
+                    return false;
+                }
+
+                _recordCallback = OnEventRecord;
+                _bufferCallback = OnBufferCallback;
+                _loggerNamePtr = Marshal.StringToHGlobalUni(_sessionName);
+
+                var logfile = new EVENT_TRACE_LOGFILEW
+                {
+                    LoggerName = _loggerNamePtr,
+                    ProcessTraceMode = EtwApi.PROCESS_TRACE_MODE_REAL_TIME | EtwApi.PROCESS_TRACE_MODE_EVENT_RECORD,
+                    BufferCallback = Marshal.GetFunctionPointerForDelegate(_bufferCallback),
+                    EventRecordCallback = Marshal.GetFunctionPointerForDelegate(_recordCallback)
+                };
+
+                ulong traceHandle = EtwApi.OpenTraceW(ref logfile);
+                if (traceHandle == EtwApi.INVALID_PROCESSTRACE_HANDLE)
+                {
+                    int err = Marshal.GetLastWin32Error();
+                    FreeLoggerNameLocked();
+                    StopSessionLocked();
+                    _status = err == EtwApi.ERROR_ACCESS_DENIED ? "elevation_required" : "error";
+                    _lastError = _status == "elevation_required"
+                        ? "查看单进程网速需要管理员权限"
+                        : $"无法打开实时网络流量读取通道（错误代码 {err}）";
+                    return false;
+                }
+
+                _traceHandle = traceHandle;
+                _running = true;
+                _status = "active";
+                _lastError = "";
+
+                _traceThread = new Thread(TraceThreadMain)
+                {
+                    IsBackground = true,
+                    Name = "CoreSpec.EtwNetTrace"
+                };
+                _traceThread.Start(traceHandle);
+                return true;
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(propsPtr);
+            }
+        }
+    }
+
+    public void Stop(string nextStatus = "paused_tier0")
+    {
+        lock (_lifecycleLock)
+        {
+            if (!_running && _sessionHandle == 0 && _traceHandle == EtwApi.INVALID_PROCESSTRACE_HANDLE)
+            {
+                if (_status != "elevation_required")
+                    _status = nextStatus;
+                return;
+            }
+
+            // Strict 4-step shutdown:
+            // 1. _stopping = true (BufferCallback returns 0)
+            _stopping = true;
+            _running = false;
+
+            // 2. ControlTraceW(STOP)
+            StopSessionLocked();
+
+            // 3. CloseTrace
+            if (_traceHandle != EtwApi.INVALID_PROCESSTRACE_HANDLE)
+            {
+                EtwApi.CloseTrace(_traceHandle);
+                _traceHandle = EtwApi.INVALID_PROCESSTRACE_HANDLE;
+            }
+
+            // 4. Join dedicated OS thread before releasing GC roots / native string
+            bool joined = true;
+            if (_traceThread != null && _traceThread.IsAlive)
+            {
+                joined = _traceThread.Join(1500);
+            }
+            _traceThread = null;
+
+            if (joined)
+            {
+                FreeLoggerNameLocked();
+                _recordCallback = null;
+                _bufferCallback = null;
+            }
+
+            _pidAccum.Clear();
+            _tcpConnAccum.Clear();
+            _udpConnAccum.Clear();
+
+            if (_status != "elevation_required")
+            {
+                _status = nextStatus;
+            }
+        }
+    }
+
+    public EtwHarvestResult HarvestRates(double dtSec)
+    {
+        double safeDt = Math.Max(0.1, dtSec);
+        long evCount = Interlocked.Exchange(ref _eventCountWindow, 0);
+        double evPerSec = Math.Round(evCount / safeDt, 1);
+        Volatile.Write(ref _eventsPerSec, evPerSec);
+
+        var pidRates = new Dictionary<uint, PidNetRate>(_pidAccum.Count);
+        foreach (var kv in _pidAccum)
+        {
+            var acc = kv.Value;
+            long pd = Interlocked.Exchange(ref acc.PhysDown, 0);
+            long pu = Interlocked.Exchange(ref acc.PhysUp, 0);
+            long lb = Interlocked.Exchange(ref acc.Loopback, 0);
+
+            if (pd == 0 && pu == 0 && lb == 0)
+            {
+                if (Interlocked.Increment(ref acc.IdleHarvests) >= 3)
+                {
+                    _pidAccum.TryRemove(kv.Key, out _);
+                }
+                continue;
+            }
+
+            Interlocked.Exchange(ref acc.IdleHarvests, 0);
+            pidRates[kv.Key] = new PidNetRate(
+                PhysDownBytesSec: Math.Round(pd / safeDt, 1),
+                PhysUpBytesSec: Math.Round(pu / safeDt, 1),
+                LoopbackBytesSec: Math.Round(lb / safeDt, 1));
+        }
+
+        IReadOnlyDictionary<TcpConnRateKey, (double, double)> tcpRates;
+        IReadOnlyDictionary<UdpConnRateKey, (double, double)> udpRates;
+
+        if (_trackConnections)
+        {
+            var tcpMap = new Dictionary<TcpConnRateKey, (double, double)>(_tcpConnAccum.Count);
+            foreach (var kv in _tcpConnAccum)
+            {
+                var acc = kv.Value;
+                long d = Interlocked.Exchange(ref acc.Down, 0);
+                long u = Interlocked.Exchange(ref acc.Up, 0);
+                if (d == 0 && u == 0)
+                {
+                    if (Interlocked.Increment(ref acc.IdleHarvests) >= 2)
+                        _tcpConnAccum.TryRemove(kv.Key, out _);
+                    continue;
+                }
+                Interlocked.Exchange(ref acc.IdleHarvests, 0);
+                tcpMap[kv.Key] = (Math.Round(d / safeDt, 1), Math.Round(u / safeDt, 1));
+            }
+            tcpRates = tcpMap;
+
+            var udpMap = new Dictionary<UdpConnRateKey, (double, double)>(_udpConnAccum.Count);
+            foreach (var kv in _udpConnAccum)
+            {
+                var acc = kv.Value;
+                long d = Interlocked.Exchange(ref acc.Down, 0);
+                long u = Interlocked.Exchange(ref acc.Up, 0);
+                if (d == 0 && u == 0)
+                {
+                    if (Interlocked.Increment(ref acc.IdleHarvests) >= 2)
+                        _udpConnAccum.TryRemove(kv.Key, out _);
+                    continue;
+                }
+                Interlocked.Exchange(ref acc.IdleHarvests, 0);
+                udpMap[kv.Key] = (Math.Round(d / safeDt, 1), Math.Round(u / safeDt, 1));
+            }
+            udpRates = udpMap;
+        }
+        else
+        {
+            tcpRates = EmptyTcpRates;
+            udpRates = EmptyUdpRates;
+        }
+
+        return new EtwHarvestResult(pidRates, tcpRates, udpRates, EventsLost, evPerSec);
+    }
+
+    /// <summary>
+    /// Pure managed parser for Microsoft-Windows-Kernel-Network ETW UserData payloads.
+    /// Zero unmanaged dependencies; directly unit-testable.
+    /// </summary>
+    public static bool TryParseNetworkEvent(ushort eventId, ReadOnlySpan<byte> userData, out ParsedNetPacket packet)
+    {
+        packet = default;
+
+        bool isIpv6;
+        bool isSend;
+        bool isUdp;
+
+        switch (eventId)
+        {
+            case 10: isIpv6 = false; isSend = true; isUdp = false; break;  // TCPv4 Send
+            case 11: isIpv6 = false; isSend = false; isUdp = false; break; // TCPv4 Recv
+            case 42: isIpv6 = false; isSend = true; isUdp = true; break;   // UDPv4 Send
+            case 43: isIpv6 = false; isSend = false; isUdp = true; break;  // UDPv4 Recv
+            case 26: isIpv6 = true; isSend = true; isUdp = false; break;   // TCPv6 Send
+            case 27: isIpv6 = true; isSend = false; isUdp = false; break;  // TCPv6 Recv
+            case 58: isIpv6 = true; isSend = true; isUdp = true; break;    // UDPv6 Send
+            case 59: isIpv6 = true; isSend = false; isUdp = true; break;   // UDPv6 Recv
+            default:
+                return false;
+        }
+
+        int minLen = isIpv6 ? 44 : 20;
+        if (userData.Length < minLen)
+            return false;
+
+        uint pid = BinaryPrimitives.ReadUInt32LittleEndian(userData.Slice(0, 4));
+        uint size = BinaryPrimitives.ReadUInt32LittleEndian(userData.Slice(4, 4));
+
+        bool isLoopback;
+        int dport;
+        int sport;
+
+        if (!isIpv6)
+        {
+            // IPv4 daddr @ +8 (4B), saddr @ +12 (4B), dport @ +16 (2B BE), sport @ +18 (2B BE)
+            isLoopback = userData[8] == 127 || userData[12] == 127;
+            dport = BinaryPrimitives.ReadUInt16BigEndian(userData.Slice(16, 2));
+            sport = BinaryPrimitives.ReadUInt16BigEndian(userData.Slice(18, 2));
+        }
+        else
+        {
+            // IPv6 daddr @ +8 (16B), saddr @ +24 (16B), dport @ +40 (2B BE), sport @ +42 (2B BE)
+            isLoopback = IsIpv6Loopback(userData.Slice(8, 16)) || IsIpv6Loopback(userData.Slice(24, 16));
+            dport = BinaryPrimitives.ReadUInt16BigEndian(userData.Slice(40, 2));
+            sport = BinaryPrimitives.ReadUInt16BigEndian(userData.Slice(42, 2));
+        }
+
+        // Send: local=sport, remote=dport; Recv: local=dport, remote=sport
+        int localPort = isSend ? sport : dport;
+        int remotePort = isSend ? dport : sport;
+
+        packet = new ParsedNetPacket(pid, size, isSend, isUdp, isIpv6, isLoopback, localPort, remotePort);
+        return true;
+    }
+
+    private static bool IsIpv6Loopback(ReadOnlySpan<byte> addr)
+    {
+        if (addr.Length < 16) return false;
+
+        // Check ::1
+        bool zeros0To9 = true;
+        for (int i = 0; i < 10; i++)
+        {
+            if (addr[i] != 0)
+            {
+                zeros0To9 = false;
+                break;
+            }
+        }
+        if (!zeros0To9) return false;
+
+        if (addr[10] == 0 && addr[11] == 0 && addr[12] == 0 && addr[13] == 0 && addr[14] == 0 && addr[15] == 1)
+            return true;
+
+        // Check ::ffff:127.x.x.x (IPv4-mapped IPv6 loopback)
+        if (addr[10] == 0xFF && addr[11] == 0xFF && addr[12] == 127)
+            return true;
+
+        return false;
+    }
+
+    private void TraceThreadMain(object? state)
+    {
+        if (state is not ulong handle || handle == EtwApi.INVALID_PROCESSTRACE_HANDLE)
+            return;
+
+        try
+        {
+            ulong[] handles = { handle };
+            EtwApi.ProcessTrace(handles, 1, IntPtr.Zero, IntPtr.Zero);
+        }
+        catch
+        {
+            // Keep background OS trace thread crash-free
+        }
+    }
+
+    private uint OnBufferCallback(IntPtr logfilePtr)
+    {
+        if (_stopping) return 0;
+        if (logfilePtr != IntPtr.Zero)
+        {
+            var lf = *(EVENT_TRACE_LOGFILEW*)logfilePtr;
+            if (lf.EventsLost > 0)
+            {
+                Interlocked.Add(ref _eventsLost, lf.EventsLost);
+            }
+        }
+        return 1; // Continue processing
+    }
+
+    private void OnEventRecord(IntPtr recordPtr)
+    {
+        if (_stopping || recordPtr == IntPtr.Zero) return;
+
+        var rec = (EVENT_RECORD*)recordPtr;
+        if (rec->EventHeader.ProviderId != KernelNetworkProviderGuid)
+            return;
+
+        ushort eventId = rec->EventHeader.EventDescriptor.Id;
+        ushort dataLen = rec->UserDataLength;
+        if (rec->UserData == IntPtr.Zero || dataLen < 20)
+            return;
+
+        var span = new ReadOnlySpan<byte>((void*)rec->UserData, dataLen);
+        if (!TryParseNetworkEvent(eventId, span, out var pkt))
+            return;
+
+        Interlocked.Increment(ref _eventCountWindow);
+        if (pkt.SizeBytes == 0) return;
+
+        var pidAcc = _pidAccum.GetOrAdd(pkt.Pid, static _ => new PidAccumulator());
+        if (pkt.IsLoopback)
+        {
+            Interlocked.Add(ref pidAcc.Loopback, pkt.SizeBytes);
+        }
+        else if (pkt.IsSend)
+        {
+            Interlocked.Add(ref pidAcc.PhysUp, pkt.SizeBytes);
+        }
+        else
+        {
+            Interlocked.Add(ref pidAcc.PhysDown, pkt.SizeBytes);
+        }
+
+        if (_trackConnections)
+        {
+            if (pkt.IsUdp)
+            {
+                var uKey = new UdpConnRateKey(pkt.Pid, pkt.LocalPort);
+                var cAcc = _udpConnAccum.GetOrAdd(uKey, static _ => new ConnAccumulator());
+                if (pkt.IsSend) Interlocked.Add(ref cAcc.Up, pkt.SizeBytes);
+                else Interlocked.Add(ref cAcc.Down, pkt.SizeBytes);
+            }
+            else
+            {
+                var tKey = new TcpConnRateKey(pkt.Pid, pkt.LocalPort, pkt.RemotePort);
+                var cAcc = _tcpConnAccum.GetOrAdd(tKey, static _ => new ConnAccumulator());
+                if (pkt.IsSend) Interlocked.Add(ref cAcc.Up, pkt.SizeBytes);
+                else Interlocked.Add(ref cAcc.Down, pkt.SizeBytes);
+            }
+        }
+    }
+
+    private static void InitTraceProperties(IntPtr propsPtr, uint totalSize, uint propsStructSize)
+    {
+        new Span<byte>((void*)propsPtr, (int)totalSize).Clear();
+        var props = (EVENT_TRACE_PROPERTIES*)propsPtr;
+        props->Wnode.BufferSize = totalSize;
+        props->Wnode.Flags = EtwApi.WNODE_FLAG_TRACED_GUID;
+        props->Wnode.ClientContext = 1; // QPC
+        props->BufferSize = 64;         // 64 KB
+        props->MinimumBuffers = 4;
+        props->MaximumBuffers = 32;
+        props->LogFileMode = EtwApi.EVENT_TRACE_REAL_TIME_MODE;
+        props->FlushTimer = 1;          // 1s kernel flush to prevent 10-60s zero-then-spike artifacts
+        props->LoggerNameOffset = propsStructSize; // 120 on x64
+    }
+
+    private void StopSessionLocked()
+    {
+        if (_sessionHandle == 0) return;
+        int propsStructSize = Marshal.SizeOf<EVENT_TRACE_PROPERTIES>();
+        int totalSize = propsStructSize + 512;
+        IntPtr propsPtr = Marshal.AllocHGlobal(totalSize);
+        try
+        {
+            InitTraceProperties(propsPtr, (uint)totalSize, (uint)propsStructSize);
+            EtwApi.ControlTraceW(_sessionHandle, _sessionName, propsPtr, EtwApi.EVENT_TRACE_CONTROL_STOP);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(propsPtr);
+            _sessionHandle = 0;
+        }
+    }
+
+    private void FreeLoggerNameLocked()
+    {
+        if (_loggerNamePtr != IntPtr.Zero)
+        {
+            Marshal.FreeHGlobal(_loggerNamePtr);
+            _loggerNamePtr = IntPtr.Zero;
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        Stop("paused_tier0");
+    }
+
+    private static readonly IReadOnlyDictionary<TcpConnRateKey, (double, double)> EmptyTcpRates =
+        new Dictionary<TcpConnRateKey, (double, double)>(0);
+    private static readonly IReadOnlyDictionary<UdpConnRateKey, (double, double)> EmptyUdpRates =
+        new Dictionary<UdpConnRateKey, (double, double)>(0);
+
+    private sealed class PidAccumulator
+    {
+        public long PhysDown;
+        public long PhysUp;
+        public long Loopback;
+        public int IdleHarvests;
+    }
+
+    private sealed class ConnAccumulator
+    {
+        public long Down;
+        public long Up;
+        public int IdleHarvests;
+    }
+}

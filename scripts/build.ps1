@@ -58,6 +58,7 @@ New-Item -ItemType Directory -Path $DistDir | Out-Null
     -c Release `
     -r win-x64 `
     -p:Platform=x64 `
+    -p:CoreSpecSingleFile=true `
     -p:SelfContained=true `
     -p:PublishSingleFile=true `
     -p:IncludeNativeLibrariesForSelfExtract=true `

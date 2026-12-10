@@ -1,0 +1,309 @@
+using System.Buffers.Binary;
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
+using CoreSpec.Native;
+using CoreSpec.Telemetry;
+using Xunit;
+using Xunit.Abstractions;
+
+namespace CoreSpec.Tests;
+
+public class TelemetryAndEtwTests
+{
+    private readonly ITestOutputHelper _output;
+
+    public TelemetryAndEtwTests(ITestOutputHelper output)
+    {
+        _output = output;
+    }
+
+    [Fact]
+    public unsafe void EtwAndDpiNativeStructSizes_MatchWindowsX64Abi()
+    {
+        Assert.Equal(48, sizeof(WNODE_HEADER));
+        Assert.Equal(120, Marshal.SizeOf<EVENT_TRACE_PROPERTIES>());
+        Assert.Equal(80, sizeof(EVENT_HEADER));
+        Assert.Equal(112, sizeof(EVENT_RECORD));
+        Assert.Equal(448, Marshal.SizeOf<EVENT_TRACE_LOGFILEW>());
+        Assert.Equal(40, sizeof(MONITORINFO));
+        Assert.Equal(unchecked((ulong)-1), EtwApi.INVALID_PROCESSTRACE_HANDLE);
+    }
+
+    [Fact]
+    public void TryParseNetworkEvent_Ipv4TcpAndUdp_SendRecvDirectionAndPorts()
+    {
+        // IPv4 TCP Send (eventId=10): local=sport(54321), remote=dport(443), non-loopback 8.8.8.8 -> 192.168.1.10
+        byte[] buf = new byte[36];
+        BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(0, 4), 4321u);   // PID
+        BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(4, 4), 1460u);   // size
+        buf[8] = 8; buf[9] = 8; buf[10] = 8; buf[11] = 8;                    // daddr = 8.8.8.8
+        buf[12] = 192; buf[13] = 168; buf[14] = 1; buf[15] = 10;             // saddr = 192.168.1.10
+        BinaryPrimitives.WriteUInt16BigEndian(buf.AsSpan(16, 2), 443);       // dport
+        BinaryPrimitives.WriteUInt16BigEndian(buf.AsSpan(18, 2), 54321);     // sport
+
+        Assert.True(EtwNetworkTraceCollector.TryParseNetworkEvent(10, buf, out var tcpSend));
+        Assert.Equal(4321u, tcpSend.Pid);
+        Assert.Equal(1460u, tcpSend.SizeBytes);
+        Assert.True(tcpSend.IsSend);
+        Assert.False(tcpSend.IsUdp);
+        Assert.False(tcpSend.IsIpv6);
+        Assert.False(tcpSend.IsLoopback);
+        Assert.Equal(54321, tcpSend.LocalPort);
+        Assert.Equal(443, tcpSend.RemotePort);
+
+        // IPv4 TCP Recv (eventId=11): direction flipped -> local=dport(443), remote=sport(54321)
+        Assert.True(EtwNetworkTraceCollector.TryParseNetworkEvent(11, buf, out var tcpRecv));
+        Assert.False(tcpRecv.IsSend);
+        Assert.False(tcpRecv.IsUdp);
+        Assert.Equal(443, tcpRecv.LocalPort);
+        Assert.Equal(54321, tcpRecv.RemotePort);
+
+        // IPv4 UDP Send (42) & Recv (43) with loopback 127.0.0.1
+        buf[8] = 127; buf[9] = 0; buf[10] = 0; buf[11] = 1;
+        Assert.True(EtwNetworkTraceCollector.TryParseNetworkEvent(42, buf, out var udpSend));
+        Assert.True(udpSend.IsSend);
+        Assert.True(udpSend.IsUdp);
+        Assert.True(udpSend.IsLoopback);
+        Assert.Equal(54321, udpSend.LocalPort);
+        Assert.Equal(443, udpSend.RemotePort);
+
+        Assert.True(EtwNetworkTraceCollector.TryParseNetworkEvent(43, buf, out var udpRecv));
+        Assert.False(udpRecv.IsSend);
+        Assert.True(udpRecv.IsUdp);
+        Assert.True(udpRecv.IsLoopback);
+        Assert.Equal(443, udpRecv.LocalPort);
+        Assert.Equal(54321, udpRecv.RemotePort);
+    }
+
+    [Fact]
+    public void TryParseNetworkEvent_Ipv6TcpAndUdp_LoopbackAndMappedV4()
+    {
+        byte[] buf = new byte[52];
+        BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(0, 4), 9876u);
+        BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(4, 4), 2048u);
+        // daddr = ::1
+        buf[8 + 15] = 1;
+        // saddr = 2001:4860::8888
+        buf[24] = 0x20; buf[25] = 0x01; buf[26] = 0x48; buf[27] = 0x60; buf[38] = 0x88; buf[39] = 0x88;
+        BinaryPrimitives.WriteUInt16BigEndian(buf.AsSpan(40, 2), 8080); // dport
+        BinaryPrimitives.WriteUInt16BigEndian(buf.AsSpan(42, 2), 60001); // sport
+
+        Assert.True(EtwNetworkTraceCollector.TryParseNetworkEvent(26, buf, out var tcp6Send));
+        Assert.True(tcp6Send.IsIpv6);
+        Assert.True(tcp6Send.IsSend);
+        Assert.False(tcp6Send.IsUdp);
+        Assert.True(tcp6Send.IsLoopback);
+        Assert.Equal(60001, tcp6Send.LocalPort);
+        Assert.Equal(8080, tcp6Send.RemotePort);
+
+        // ::ffff:127.0.0.1 mapped IPv4 loopback
+        Array.Clear(buf, 8, 16);
+        buf[8 + 10] = 0xFF; buf[8 + 11] = 0xFF; buf[8 + 12] = 127; buf[8 + 15] = 1;
+        Assert.True(EtwNetworkTraceCollector.TryParseNetworkEvent(59, buf, out var udp6Recv));
+        Assert.True(udp6Recv.IsIpv6);
+        Assert.False(udp6Recv.IsSend);
+        Assert.True(udp6Recv.IsUdp);
+        Assert.True(udp6Recv.IsLoopback);
+        Assert.Equal(8080, udp6Recv.LocalPort);
+        Assert.Equal(60001, udp6Recv.RemotePort);
+
+        // Non-loopback IPv6
+        Array.Clear(buf, 8, 16);
+        buf[8] = 0x26; buf[9] = 0x06;
+        Assert.True(EtwNetworkTraceCollector.TryParseNetworkEvent(27, buf, out var tcp6Wan));
+        Assert.False(tcp6Wan.IsLoopback);
+    }
+
+    [Fact]
+    public void TryParseNetworkEvent_RejectsShortBuffersAndNonTrafficEvents()
+    {
+        Assert.False(EtwNetworkTraceCollector.TryParseNetworkEvent(10, new byte[19], out _));
+        Assert.False(EtwNetworkTraceCollector.TryParseNetworkEvent(42, new byte[0], out _));
+        Assert.False(EtwNetworkTraceCollector.TryParseNetworkEvent(26, new byte[43], out _));
+        Assert.False(EtwNetworkTraceCollector.TryParseNetworkEvent(59, new byte[20], out _));
+        // Non-traffic event IDs (Connect=12, Disconnect=13, TcpCopy=18, FailUdp=49)
+        Assert.False(EtwNetworkTraceCollector.TryParseNetworkEvent(12, new byte[64], out _));
+        Assert.False(EtwNetworkTraceCollector.TryParseNetworkEvent(13, new byte[64], out _));
+        Assert.False(EtwNetworkTraceCollector.TryParseNetworkEvent(18, new byte[64], out _));
+        Assert.False(EtwNetworkTraceCollector.TryParseNetworkEvent(49, new byte[64], out _));
+    }
+
+    [Fact]
+    public async Task EtwCollector_RealLoopbackTcpAndUdpSelfCheck()
+    {
+        using var collector = new EtwNetworkTraceCollector("CoreSpec_NetTrace_UnitTest_v1");
+        collector.SetConnectionTrackingEnabled(true);
+        bool started = collector.Start();
+
+        if (!collector.IsElevated)
+        {
+            Assert.False(started);
+            Assert.Equal("elevation_required", collector.Status);
+            _output.WriteLine($"[HONEST SKIP] Non-elevated test runner: EtwCollector.Status={collector.Status}, Error={collector.LastError}");
+            return;
+        }
+
+        Assert.True(started, $"Elevated ETW Start failed: {collector.Status} / {collector.LastError}");
+        Assert.Equal("active", collector.Status);
+
+        uint myPid = (uint)Environment.ProcessId;
+        byte[] payload = new byte[4096];
+        new Random(42).NextBytes(payload);
+
+        // Real loopback TCP transfer
+        var tcpListener = new TcpListener(IPAddress.Loopback, 0);
+        tcpListener.Start();
+        int tcpPort = ((IPEndPoint)tcpListener.LocalEndpoint).Port;
+        var acceptTask = tcpListener.AcceptTcpClientAsync();
+        using (var client = new TcpClient())
+        {
+            client.Connect(IPAddress.Loopback, tcpPort);
+            using var server = await acceptTask;
+            for (int i = 0; i < 4; i++)
+            {
+                client.GetStream().Write(payload, 0, payload.Length);
+                byte[] rx = new byte[payload.Length];
+                int read = 0;
+                while (read < rx.Length)
+                {
+                    int n = server.GetStream().Read(rx, read, rx.Length - read);
+                    if (n <= 0) break;
+                    read += n;
+                }
+            }
+        }
+        tcpListener.Stop();
+
+        // Real loopback UDP transfer
+        using (var udpServer = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0)))
+        using (var udpClient = new UdpClient())
+        {
+            int udpPort = ((IPEndPoint)udpServer.Client.LocalEndPoint!).Port;
+            byte[] udpPayload = new byte[1024];
+            for (int i = 0; i < 4; i++)
+            {
+                udpClient.Send(udpPayload, udpPayload.Length, new IPEndPoint(IPAddress.Loopback, udpPort));
+            }
+        }
+
+        // Wait up to 2.5s for 1s ETW FlushTimer to flush events
+        double totalLoopbackObserved = 0;
+        for (int attempt = 0; attempt < 5; attempt++)
+        {
+            await Task.Delay(500);
+            var harvest = collector.HarvestRates(0.5);
+            if (harvest.PidRates.TryGetValue(myPid, out var rate))
+            {
+                totalLoopbackObserved += rate.LoopbackBytesSec * 0.5;
+                if (totalLoopbackObserved > 0) break;
+            }
+        }
+
+        collector.Stop("paused_tier0");
+        Assert.Equal("paused_tier0", collector.Status);
+        Assert.True(totalLoopbackObserved > 0, $"Expected >0 loopback bytes captured by ETW for PID {myPid}");
+        _output.WriteLine($"[ELEVATED PASS] Captured ~{totalLoopbackObserved:F0} loopback bytes for PID {myPid}");
+    }
+
+    [Fact]
+    public void ProcessMetadataCache_600Items_ZeroPermanentDropsAndCachesAffinity()
+    {
+        using var cache = new ProcessMetadataCache();
+        uint myPid = (uint)Environment.ProcessId;
+        long myCreateTime = 0;
+        IntPtr hSelf = Kernel32Api.GetCurrentProcess();
+        if (Kernel32Api.GetProcessTimes(hSelf, out var ct, out _, out _, out _))
+        {
+            myCreateTime = ct.ToInt64();
+        }
+
+        // Enqueue 600 distinct items (far exceeding old 128 DropOldest channel limit)
+        cache.GetOrSchedule(myPid, myCreateTime);
+        for (uint i = 1; i < 600; i++)
+        {
+            // Use high synthetic PIDs that safely fail OpenProcess and cache empty ProcessMeta
+            cache.GetOrSchedule(900_000u + i, 123456789L + i);
+        }
+
+        var sw = Stopwatch.StartNew();
+        while (cache.CachedCount < 600 && sw.ElapsedMilliseconds < 5000)
+        {
+            Thread.Sleep(25);
+        }
+
+        Assert.Equal(600, cache.CachedCount);
+        var selfMeta = cache.GetOrSchedule(myPid, myCreateTime);
+        Assert.NotNull(selfMeta);
+        Assert.False(string.IsNullOrEmpty(selfMeta!.ExePath));
+        Assert.True(selfMeta.AffinityMask != 0, "Expected non-zero cached AffinityMask for current process");
+    }
+
+    [Fact]
+    public void TelemetryEngine_SetTier1ActiveNonBlocking_And_NetworkConnectionsScoped()
+    {
+        using var engine = new SystemTelemetryEngine();
+        var sw = Stopwatch.StartNew();
+        engine.SetTier1Active(true);
+        engine.SetFlyoutVisible(true);
+        sw.Stop();
+        Assert.True(sw.ElapsedMilliseconds < 100, $"SetTier1Active/SetFlyoutVisible blocked for {sw.ElapsedMilliseconds}ms");
+
+        engine.SampleOnce(forceProcessScan: true);
+
+        var overviewFilter = new TelemetryViewFilterSnapshot(
+            Category: "all", Search: "", SortBy: "cpu", SortDesc: true,
+            ClusterFilter: "", CoreFilterIndex: -1, MaxRows: 40,
+            ActiveView: "overview", PinnedKeys: Array.Empty<string>(), ResetStabilizer: false);
+
+        var overviewSnap = engine.BuildSnapshot(overviewFilter, replayOffsetSec: 0, suspendedLedgerCount: 3);
+        Assert.Empty(overviewSnap.Network.Connections);
+        Assert.Equal(3, overviewSnap.SuspendedLedgerCount);
+    }
+
+    [Theory]
+    [InlineData("Teredo Tunneling Pseudo-Interface", "Microsoft Teredo Tunneling Adapter", 6u, 0u, true)]
+    [InlineData("VMware Network Adapter VMnet8", "VMware Virtual Ethernet Adapter for VMnet8", 6u, 0u, true)]
+    [InlineData("vEthernet (WSL)", "Hyper-V Virtual Ethernet Adapter", 6u, 0u, true)]
+    [InlineData("vSwitch", "Hyper-V Virtual Switch Extension Adapter", 6u, 0u, true)]
+    [InlineData("VirtualBox Host-Only Network", "VirtualBox Host-Only Ethernet Adapter", 6u, 0u, true)]
+    [InlineData("OpenVPN TAP", "TAP-Windows Adapter V9", 6u, 0u, true)]
+    [InlineData("WireGuard Tunnel", "WireGuard Tunnel", 6u, 0u, true)]
+    [InlineData("Tailscale", "Tailscale Tunnel", 6u, 0u, true)]
+    [InlineData("ZeroTier One", "ZeroTier Virtual Port", 6u, 0u, true)]
+    [InlineData("Loopback Pseudo-Interface 1", "Software Loopback Interface 1", 24u, 0u, true)]
+    [InlineData("Custom Tunnel", "Generic Tunnel", 131u, 11u, true)]
+    [InlineData("以太网", "Intel(R) Ethernet Controller I225-V", 6u, 0u, false)]
+    [InlineData("WLAN", "Intel(R) Wi-Fi 6E AX211 160MHz", 71u, 0u, false)]
+    public void NetworkTelemetryCollector_IsVirtualAdapter_DistinguishesVirtualVsPhysicalNics(
+        string alias, string desc, uint ifType, uint tunnelType, bool expectedVirtual)
+    {
+        Assert.Equal(expectedVirtual, NetworkTelemetryCollector.IsVirtualAdapter(alias, desc, ifType, tunnelType));
+    }
+
+    [Fact]
+    public void EtwCollector_ErrorsAndProcessDetail_UseNaturalMessagesWithoutSystemJargon()
+    {
+        using var collector = new EtwNetworkTraceCollector("CoreSpec_JargonCheck_v1");
+        if (!collector.IsElevated)
+        {
+            Assert.False(collector.Start());
+            Assert.DoesNotContain("StartTraceW", collector.LastError);
+            Assert.DoesNotContain("EnableTraceEx2", collector.LastError);
+            Assert.DoesNotContain("OpenTraceW", collector.LastError);
+            Assert.DoesNotContain("Win32=", collector.LastError);
+        }
+
+        using var cache = new ProcessMetadataCache();
+        var sysDetail = cache.InspectProcessDetail(4, 0, "System", "L3", false, Array.Empty<NetworkConnectionEntry>());
+        Assert.Equal("kernel_pseudo", sysDetail.CommandLineDenyReason);
+        Assert.DoesNotContain("PPL", sysDetail.CommandLine);
+        Assert.DoesNotContain("NTSTATUS", sysDetail.CommandLine);
+
+        uint selfPid = (uint)Environment.ProcessId;
+        var selfDetail = cache.InspectProcessDetail(selfPid, 0, "dotnet.exe", "L3", false, Array.Empty<NetworkConnectionEntry>());
+        Assert.Equal("none", selfDetail.CommandLineDenyReason);
+    }
+}

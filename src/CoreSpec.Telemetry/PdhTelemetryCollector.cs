@@ -46,6 +46,14 @@ public sealed unsafe class PdhTelemetryCollector : IDisposable
     private IntPtr _arrayBuf;
     private uint _arrayBufSize;
 
+    // Decoupled LogicalDisk PDH query (Windows Perfdisk.dll rescans geometry ~every 6s taking ~45ms;
+    // running it asynchronously prevents 42ms P95 latency spikes on the main sample loop)
+    private readonly object _diskLock = new();
+    private IntPtr _diskQuery;
+    private IntPtr _diskArrayBuf;
+    private uint _diskArrayBufSize;
+    private volatile IReadOnlyList<PdhLogicalDiskSample> _cachedDisks = Array.Empty<PdhLogicalDiskSample>();
+
     // On-demand GPU query + NVML
     private readonly object _gpuLock = new();
     private bool _gpuEnabled;
@@ -78,29 +86,45 @@ public sealed unsafe class PdhTelemetryCollector : IDisposable
         TryAddCounter(_query, @"\Memory\Free & Zero Page List Bytes", out _hFreeZero);
         TryAddCounter(_query, @"\Memory\Modified Page List Bytes", out _hModified);
 
-        TryAddCounter(_query, @"\LogicalDisk(*)\Disk Read Bytes/sec", out _hDiskReadBytes);
-        TryAddCounter(_query, @"\LogicalDisk(*)\Disk Write Bytes/sec", out _hDiskWriteBytes);
-        TryAddCounter(_query, @"\LogicalDisk(*)\Disk Reads/sec", out _hDiskReads);
-        TryAddCounter(_query, @"\LogicalDisk(*)\Disk Writes/sec", out _hDiskWrites);
-        TryAddCounter(_query, @"\LogicalDisk(*)\Avg. Disk sec/Transfer", out _hDiskLatency);
-        TryAddCounter(_query, @"\LogicalDisk(*)\Avg. Disk Queue Length", out _hDiskQueue);
-        TryAddCounter(_query, @"\LogicalDisk(*)\% Disk Time", out _hDiskTime);
+        if (PdhApi.PdhOpenQueryW(null, IntPtr.Zero, out _diskQuery) == 0)
+        {
+            _diskArrayBufSize = 64 * 1024;
+            _diskArrayBuf = Marshal.AllocHGlobal((int)_diskArrayBufSize);
+            TryAddCounter(_diskQuery, @"\LogicalDisk(*)\Disk Read Bytes/sec", out _hDiskReadBytes);
+            TryAddCounter(_diskQuery, @"\LogicalDisk(*)\Disk Write Bytes/sec", out _hDiskWriteBytes);
+            TryAddCounter(_diskQuery, @"\LogicalDisk(*)\Disk Reads/sec", out _hDiskReads);
+            TryAddCounter(_diskQuery, @"\LogicalDisk(*)\Disk Writes/sec", out _hDiskWrites);
+            TryAddCounter(_diskQuery, @"\LogicalDisk(*)\Avg. Disk sec/Transfer", out _hDiskLatency);
+            TryAddCounter(_diskQuery, @"\LogicalDisk(*)\Avg. Disk Queue Length", out _hDiskQueue);
+            TryAddCounter(_diskQuery, @"\LogicalDisk(*)\% Disk Time", out _hDiskTime);
+        }
+        else
+        {
+            _diskQuery = IntPtr.Zero;
+        }
 
-        // Mandatory 2-pass warmup for rate/utility counters
+        // Mandatory 2-pass warmup for rate/utility counters (both fast and disk queries)
         PdhApi.PdhCollectQueryData(_query);
+        if (_diskQuery != IntPtr.Zero) PdhApi.PdhCollectQueryData(_diskQuery);
         Thread.Sleep(50);
         PdhApi.PdhCollectQueryData(_query);
         _warmedUp = true;
+        RefreshDiskSamples();
     }
 
     public PdhSampleResult Collect()
     {
+        RefreshDiskSamples();
+        return CollectFast();
+    }
+
+    public PdhSampleResult CollectFast()
+    {
         var corePerf = new Dictionary<int, double>();
-        var diskMap = new Dictionary<string, MutableDisk>(StringComparer.OrdinalIgnoreCase);
 
         if (_disposed || _query == IntPtr.Zero)
         {
-            return new PdhSampleResult(null, corePerf, null, null, null, Array.Empty<PdhLogicalDiskSample>());
+            return new PdhSampleResult(null, corePerf, null, null, null, _cachedDisks);
         }
 
         if (!_warmedUp)
@@ -111,19 +135,20 @@ public sealed unsafe class PdhTelemetryCollector : IDisposable
 
         if (PdhApi.PdhCollectQueryData(_query) != 0)
         {
-            return new PdhSampleResult(null, corePerf, null, null, null, Array.Empty<PdhLogicalDiskSample>());
+            return new PdhSampleResult(null, corePerf, null, null, null, _cachedDisks);
         }
 
         double? cpuUtil = ReadScalar(_hCpuUtility, NativeConstants.PDH_FMT_DOUBLE | NativeConstants.PDH_FMT_NOCAP100);
         if (cpuUtil.HasValue) cpuUtil = Math.Clamp(cpuUtil.Value, 0.0, 200.0);
 
-        ReadArray(_hCpuPerfArray, NativeConstants.PDH_FMT_DOUBLE | NativeConstants.PDH_FMT_NOCAP100, (name, val) =>
-        {
-            if (TryParseProcessorInstance(name, out int idx))
+        ReadArray(_hCpuPerfArray, NativeConstants.PDH_FMT_DOUBLE | NativeConstants.PDH_FMT_NOCAP100,
+            ref _arrayBuf, ref _arrayBufSize, (name, val) =>
             {
-                corePerf[idx] = Math.Clamp(val, 5.0, 250.0);
-            }
-        });
+                if (TryParseProcessorInstance(name, out int idx))
+                {
+                    corePerf[idx] = Math.Clamp(val, 5.0, 250.0);
+                }
+            });
 
         double? sCore = ReadScalar(_hStandbyCore, NativeConstants.PDH_FMT_DOUBLE);
         double? sNorm = ReadScalar(_hStandbyNormal, NativeConstants.PDH_FMT_DOUBLE);
@@ -134,22 +159,38 @@ public sealed unsafe class PdhTelemetryCollector : IDisposable
         double? freeBytes = ReadScalar(_hFreeZero, NativeConstants.PDH_FMT_DOUBLE);
         double? modBytes = ReadScalar(_hModified, NativeConstants.PDH_FMT_DOUBLE);
 
-        ReadDiskArray(_hDiskReadBytes, diskMap, (d, v) => d.ReadBytesSec = Math.Max(0, v));
-        ReadDiskArray(_hDiskWriteBytes, diskMap, (d, v) => d.WriteBytesSec = Math.Max(0, v));
-        ReadDiskArray(_hDiskReads, diskMap, (d, v) => d.ReadIops = Math.Max(0, v));
-        ReadDiskArray(_hDiskWrites, diskMap, (d, v) => d.WriteIops = Math.Max(0, v));
-        ReadDiskArray(_hDiskLatency, diskMap, (d, v) => d.AvgSecPerTransfer = Math.Max(0, v));
-        ReadDiskArray(_hDiskQueue, diskMap, (d, v) => d.QueueLength = Math.Max(0, v));
-        ReadDiskArray(_hDiskTime, diskMap, (d, v) => d.DiskTimePct = Math.Clamp(v, 0, 100));
+        return new PdhSampleResult(cpuUtil, corePerf, standby, freeBytes, modBytes, _cachedDisks);
+    }
 
-        var disks = diskMap.Values
-            .OrderBy(d => d.Name, StringComparer.OrdinalIgnoreCase)
-            .Select(d => new PdhLogicalDiskSample(
-                d.Name, d.ReadBytesSec, d.WriteBytesSec, d.ReadIops, d.WriteIops,
-                d.AvgSecPerTransfer, d.QueueLength, d.DiskTimePct))
-            .ToList();
+    public IReadOnlyList<PdhLogicalDiskSample> RefreshDiskSamples()
+    {
+        lock (_diskLock)
+        {
+            if (_disposed || _diskQuery == IntPtr.Zero || _diskArrayBuf == IntPtr.Zero)
+                return _cachedDisks;
 
-        return new PdhSampleResult(cpuUtil, corePerf, standby, freeBytes, modBytes, disks);
+            if (PdhApi.PdhCollectQueryData(_diskQuery) != 0)
+                return _cachedDisks;
+
+            var diskMap = new Dictionary<string, MutableDisk>(StringComparer.OrdinalIgnoreCase);
+            ReadDiskArray(_hDiskReadBytes, diskMap, (d, v) => d.ReadBytesSec = Math.Max(0, v));
+            ReadDiskArray(_hDiskWriteBytes, diskMap, (d, v) => d.WriteBytesSec = Math.Max(0, v));
+            ReadDiskArray(_hDiskReads, diskMap, (d, v) => d.ReadIops = Math.Max(0, v));
+            ReadDiskArray(_hDiskWrites, diskMap, (d, v) => d.WriteIops = Math.Max(0, v));
+            ReadDiskArray(_hDiskLatency, diskMap, (d, v) => d.AvgSecPerTransfer = Math.Max(0, v));
+            ReadDiskArray(_hDiskQueue, diskMap, (d, v) => d.QueueLength = Math.Max(0, v));
+            ReadDiskArray(_hDiskTime, diskMap, (d, v) => d.DiskTimePct = Math.Clamp(v, 0, 100));
+
+            var disks = diskMap.Values
+                .OrderBy(d => d.Name, StringComparer.OrdinalIgnoreCase)
+                .Select(d => new PdhLogicalDiskSample(
+                    d.Name, d.ReadBytesSec, d.WriteBytesSec, d.ReadIops, d.WriteIops,
+                    d.AvgSecPerTransfer, d.QueueLength, d.DiskTimePct))
+                .ToList();
+
+            _cachedDisks = disks;
+            return disks;
+        }
     }
 
     public void SetGpuSamplingEnabled(bool enabled)
@@ -163,9 +204,10 @@ public sealed unsafe class PdhTelemetryCollector : IDisposable
             if (enabled)
             {
                 _nvml = new NvmlReader();
-                _nvml.TryInitialize();
+                bool nvmlReady = _nvml.TryInitialize();
 
-                if (PdhApi.PdhOpenQueryW(null, IntPtr.Zero, out _gpuQuery) == 0)
+                // Short-circuit PDH \GPU Engine(*) when NVML is available to eliminate P95 641ms spikes
+                if (!nvmlReady && PdhApi.PdhOpenQueryW(null, IntPtr.Zero, out _gpuQuery) == 0)
                 {
                     TryAddCounter(_gpuQuery, @"\GPU Engine(*)\Utilization Percentage", out _hGpuUtilArray);
                     TryAddCounter(_gpuQuery, @"\GPU Adapter Memory(*)\Dedicated Usage", out _hGpuMemArray);
@@ -213,13 +255,13 @@ public sealed unsafe class PdhTelemetryCollector : IDisposable
             if (devices.Count == 0 && _gpuQuery != IntPtr.Zero && PdhApi.PdhCollectQueryData(_gpuQuery) == 0)
             {
                 double maxEngine = 0;
-                ReadArray(_hGpuUtilArray, NativeConstants.PDH_FMT_DOUBLE, (_, v) =>
+                ReadArray(_hGpuUtilArray, NativeConstants.PDH_FMT_DOUBLE, ref _arrayBuf, ref _arrayBufSize, (_, v) =>
                 {
                     if (v > maxEngine && v <= 100.0) maxEngine = v;
                 });
 
                 double dedicatedBytes = 0;
-                ReadArray(_hGpuMemArray, NativeConstants.PDH_FMT_DOUBLE, (_, v) =>
+                ReadArray(_hGpuMemArray, NativeConstants.PDH_FMT_DOUBLE, ref _arrayBuf, ref _arrayBufSize, (_, v) =>
                 {
                     if (v > dedicatedBytes) dedicatedBytes = v;
                 });
@@ -273,7 +315,7 @@ public sealed unsafe class PdhTelemetryCollector : IDisposable
 
     private void ReadDiskArray(IntPtr hCounter, Dictionary<string, MutableDisk> map, Action<MutableDisk, double> assign)
     {
-        ReadArray(hCounter, NativeConstants.PDH_FMT_DOUBLE, (name, val) =>
+        ReadArray(hCounter, NativeConstants.PDH_FMT_DOUBLE, ref _diskArrayBuf, ref _diskArrayBufSize, (name, val) =>
         {
             if (string.IsNullOrEmpty(name) || name.Equals("_Total", StringComparison.OrdinalIgnoreCase))
                 return;
@@ -290,22 +332,27 @@ public sealed unsafe class PdhTelemetryCollector : IDisposable
         });
     }
 
-    private void ReadArray(IntPtr hCounter, uint format, Action<string, double> onItem)
+    private static void ReadArray(
+        IntPtr hCounter,
+        uint format,
+        ref IntPtr buf,
+        ref uint bufSizeLimit,
+        Action<string, double> onItem)
     {
-        if (hCounter == IntPtr.Zero || _arrayBuf == IntPtr.Zero) return;
+        if (hCounter == IntPtr.Zero || buf == IntPtr.Zero) return;
 
-        uint bufSize = _arrayBufSize;
+        uint bufSize = bufSizeLimit;
         uint itemCount = 0;
-        uint status = PdhApi.PdhGetFormattedCounterArrayW(hCounter, format, ref bufSize, ref itemCount, _arrayBuf);
+        uint status = PdhApi.PdhGetFormattedCounterArrayW(hCounter, format, ref bufSize, ref itemCount, buf);
 
-        if (status == NativeConstants.PDH_MORE_DATA && bufSize > _arrayBufSize && bufSize <= 16 * 1024 * 1024)
+        if (status == NativeConstants.PDH_MORE_DATA && bufSize > bufSizeLimit && bufSize <= 16 * 1024 * 1024)
         {
-            uint nextSize = Math.Max(bufSize + 16384, _arrayBufSize * 2);
-            _arrayBuf = Marshal.ReAllocHGlobal(_arrayBuf, (IntPtr)nextSize);
-            _arrayBufSize = nextSize;
-            bufSize = _arrayBufSize;
+            uint nextSize = Math.Max(bufSize + 16384, bufSizeLimit * 2);
+            buf = Marshal.ReAllocHGlobal(buf, (IntPtr)nextSize);
+            bufSizeLimit = nextSize;
+            bufSize = bufSizeLimit;
             itemCount = 0;
-            status = PdhApi.PdhGetFormattedCounterArrayW(hCounter, format, ref bufSize, ref itemCount, _arrayBuf);
+            status = PdhApi.PdhGetFormattedCounterArrayW(hCounter, format, ref bufSize, ref itemCount, buf);
         }
 
         if (status != 0 || itemCount == 0) return;
@@ -314,7 +361,7 @@ public sealed unsafe class PdhTelemetryCollector : IDisposable
         int stride = sizeof(PDH_FMT_COUNTERVALUE_ITEM_DOUBLE);
         if (stride != 24) return;
 
-        var items = (PDH_FMT_COUNTERVALUE_ITEM_DOUBLE*)_arrayBuf;
+        var items = (PDH_FMT_COUNTERVALUE_ITEM_DOUBLE*)buf;
         for (uint i = 0; i < itemCount; i++)
         {
             uint cs = items[i].CStatus;
@@ -369,6 +416,19 @@ public sealed unsafe class PdhTelemetryCollector : IDisposable
         {
             Marshal.FreeHGlobal(_arrayBuf);
             _arrayBuf = IntPtr.Zero;
+        }
+        lock (_diskLock)
+        {
+            if (_diskQuery != IntPtr.Zero)
+            {
+                PdhApi.PdhCloseQuery(_diskQuery);
+                _diskQuery = IntPtr.Zero;
+            }
+            if (_diskArrayBuf != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(_diskArrayBuf);
+                _diskArrayBuf = IntPtr.Zero;
+            }
         }
     }
 

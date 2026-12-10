@@ -7,6 +7,245 @@ using CoreSpec.Telemetry;
 
 namespace CoreSpec.Host;
 
+public enum TaskbarEdge
+{
+    Bottom,
+    Top,
+    Left,
+    Right
+}
+
+/// <summary>
+/// Pure-math declarative layout specification for L1 FlyoutHudForm.
+/// Guarantees zero overlap between Top-N rows and the bottom-anchored Footer across all DPI scales,
+/// multi-monitor configurations, and taskbar orientations.
+/// </summary>
+public readonly record struct FlyoutLayoutSpec(
+    int EffectiveDpi,
+    double DpiScale,
+    double FitScale,
+    float RenderScale,
+    bool IsCompact,
+    int TopCount,
+    int LogicalWidth,
+    int LogicalHeight,
+    int MarginPx,
+    TaskbarEdge DetectedTaskbarEdge,
+    Rectangle Bounds,
+    float HeaderY,
+    float HeaderH,
+    float TileRow1Y,
+    float TileRow2Y,
+    float TileH,
+    float CoreBoxY,
+    float CoreBoxH,
+    float MemBoxY,
+    float MemBoxH,
+    float ListHeaderY,
+    float ListHeaderH,
+    float ListStartY,
+    float RowH,
+    float RowGap,
+    float LastRowBottomY,
+    float FooterDividerY,
+    float FooterButtonY,
+    float FooterButtonH)
+{
+    public const int StandardLogicalWidth = 424;
+    public const int StandardLogicalHeight = 550;
+    public const int CompactLogicalHeight = 456;
+    public const int LogicalMargin = 8;
+    public const int FooterHeightFromBottom = 47;
+
+    public float LogicalClearancePx => FooterDividerY - LastRowBottomY;
+
+    public RectangleF HeaderHealthBadgeRect() => new(12f + 64f, HeaderY + 2f, 88f, 22f);
+
+    public RectangleF HeaderElevationPillRect(bool isElevated) =>
+        new(170f, HeaderY + 2f, isElevated ? 66f : 56f, 22f);
+
+    public RectangleF HeaderPinButtonRect() =>
+        new(LogicalWidth - 12f - 24f - 6f - 56f, HeaderY + 1f, 56f, 24f);
+
+    public RectangleF HeaderCloseButtonRect() =>
+        new(LogicalWidth - 12f - 24f, HeaderY + 1f, 24f, 24f);
+
+    public RectangleF ListNetUnlockPillRect() =>
+        new(306f, ListHeaderY - 1f, 106f, IsCompact ? 17f : 18f);
+
+    public RectangleF FirstListRowRect() =>
+        new(12f, ListStartY, LogicalWidth - 24f, RowH);
+
+    public static FlyoutLayoutSpec Compute(
+        int monitorDpi,
+        Rectangle workArea,
+        Rectangle monitorBounds,
+        Point anchorScreenPt)
+    {
+        int dpi = Math.Max(96, monitorDpi);
+        double dpiScale = dpi / 96.0;
+        int marginPx = (int)Math.Round(LogicalMargin * dpiScale);
+
+        double availW = Math.Max(1.0, workArea.Width - 2 * marginPx);
+        double availH = Math.Max(1.0, workArea.Height - 2 * marginPx);
+        double availLogicalH = availH / dpiScale;
+
+        bool isCompact = availLogicalH < StandardLogicalHeight;
+        int topCount = isCompact ? 3 : 5;
+        int logicalW = StandardLogicalWidth;
+        int logicalH = isCompact ? CompactLogicalHeight : StandardLogicalHeight;
+
+        double fitScale = Math.Min(1.0, Math.Min(availW / (logicalW * dpiScale), availH / (logicalH * dpiScale)));
+        fitScale = Math.Clamp(fitScale, 0.35, 1.0);
+        float renderScale = (float)(dpiScale * fitScale);
+
+        int physW = Math.Min(workArea.Width, Math.Max(1, (int)Math.Round(logicalW * renderScale)));
+        int physH = Math.Min(workArea.Height, Math.Max(1, (int)Math.Round(logicalH * renderScale)));
+
+        TaskbarEdge edge = DetectTaskbarEdge(workArea, monitorBounds, anchorScreenPt);
+
+        int effMarginX = physW + 2 * marginPx <= workArea.Width ? marginPx : Math.Max(0, (workArea.Width - physW) / 2);
+        int effMarginY = physH + 2 * marginPx <= workArea.Height ? marginPx : Math.Max(0, (workArea.Height - physH) / 2);
+
+        int minX = workArea.Left + effMarginX;
+        int maxX = Math.Max(minX, workArea.Right - physW - effMarginX);
+        int minY = workArea.Top + effMarginY;
+        int maxY = Math.Max(minY, workArea.Bottom - physH - effMarginY);
+
+        int x;
+        int y;
+        switch (edge)
+        {
+            case TaskbarEdge.Top:
+                x = Math.Clamp(anchorScreenPt.X - physW / 2, minX, maxX);
+                y = minY;
+                break;
+            case TaskbarEdge.Left:
+                x = minX;
+                y = Math.Clamp(anchorScreenPt.Y - physH / 2, minY, maxY);
+                break;
+            case TaskbarEdge.Right:
+                x = maxX;
+                y = Math.Clamp(anchorScreenPt.Y - physH / 2, minY, maxY);
+                break;
+            default: // Bottom
+                x = Math.Clamp(anchorScreenPt.X - physW / 2, minX, maxX);
+                y = maxY;
+                break;
+        }
+
+        // Declarative logical segment table (§4.1)
+        float headerY = 10f;
+        float headerH = 26f;
+        float tileRow1Y;
+        float tileRow2Y;
+        float tileH;
+        float coreBoxY;
+        float coreBoxH;
+        float memBoxY;
+        float memBoxH;
+        float listHeaderY;
+        float listHeaderH = 17f;
+        float listStartY;
+        float rowH;
+        float rowGap = 3f;
+
+        if (!isCompact)
+        {
+            // Standard (Top 5, H_0 = 550): lastRowBottom = 489, footerDividerY = 503 (+14px clearance)
+            tileH = 58f;
+            tileRow1Y = headerY + headerH + 8f;       // 44
+            tileRow2Y = tileRow1Y + tileH + 6f;       // 108
+            coreBoxY = tileRow2Y + tileH + 8f;        // 174
+            coreBoxH = 70f;
+            memBoxY = coreBoxY + coreBoxH + 6f;       // 250
+            memBoxH = 48f;
+            listHeaderY = memBoxY + memBoxH + 8f;     // 306
+            listStartY = listHeaderY + listHeaderH + 4f; // 327
+            rowH = 30f;
+        }
+        else
+        {
+            // Compact (Top 3, H_c = 456): lastRowBottom = 397, footerDividerY = 409 (+12px clearance)
+            tileH = 54f;
+            tileRow1Y = headerY + headerH + 6f;       // 42
+            tileRow2Y = tileRow1Y + tileH + 6f;       // 102
+            coreBoxY = tileRow2Y + tileH + 6f;        // 162
+            coreBoxH = 66f;
+            memBoxY = coreBoxY + coreBoxH + 6f;       // 234
+            memBoxH = 44f;
+            listHeaderY = memBoxY + memBoxH + 6f;     // 284
+            listStartY = listHeaderY + listHeaderH + 3f; // 304
+            rowH = 29f;
+        }
+
+        float lastRowBottomY = listStartY + topCount * rowH + Math.Max(0, topCount - 1) * rowGap;
+        float footerDividerY = logicalH - FooterHeightFromBottom; // 503 (std) / 409 (compact)
+        float footerButtonY = footerDividerY + 8f;
+        float footerButtonH = 28f;
+
+        return new FlyoutLayoutSpec(
+            EffectiveDpi: dpi,
+            DpiScale: dpiScale,
+            FitScale: fitScale,
+            RenderScale: renderScale,
+            IsCompact: isCompact,
+            TopCount: topCount,
+            LogicalWidth: logicalW,
+            LogicalHeight: logicalH,
+            MarginPx: marginPx,
+            DetectedTaskbarEdge: edge,
+            Bounds: new Rectangle(x, y, physW, physH),
+            HeaderY: headerY,
+            HeaderH: headerH,
+            TileRow1Y: tileRow1Y,
+            TileRow2Y: tileRow2Y,
+            TileH: tileH,
+            CoreBoxY: coreBoxY,
+            CoreBoxH: coreBoxH,
+            MemBoxY: memBoxY,
+            MemBoxH: memBoxH,
+            ListHeaderY: listHeaderY,
+            ListHeaderH: listHeaderH,
+            ListStartY: listStartY,
+            RowH: rowH,
+            RowGap: rowGap,
+            LastRowBottomY: lastRowBottomY,
+            FooterDividerY: footerDividerY,
+            FooterButtonY: footerButtonY,
+            FooterButtonH: footerButtonH);
+    }
+
+    public static TaskbarEdge DetectTaskbarEdge(Rectangle workArea, Rectangle monitorBounds, Point anchorScreenPt)
+    {
+        int diffBottom = Math.Max(0, monitorBounds.Bottom - workArea.Bottom);
+        int diffTop = Math.Max(0, workArea.Top - monitorBounds.Top);
+        int diffLeft = Math.Max(0, workArea.Left - monitorBounds.Left);
+        int diffRight = Math.Max(0, monitorBounds.Right - workArea.Right);
+
+        int maxDiff = Math.Max(Math.Max(diffBottom, diffTop), Math.Max(diffLeft, diffRight));
+        if (maxDiff > 0)
+        {
+            if (diffBottom == maxDiff) return TaskbarEdge.Bottom;
+            if (diffTop == maxDiff) return TaskbarEdge.Top;
+            if (diffLeft == maxDiff) return TaskbarEdge.Left;
+            return TaskbarEdge.Right;
+        }
+
+        // Auto-hide taskbar: choose monitor edge closest to the anchor point
+        int distBottom = Math.Abs(monitorBounds.Bottom - anchorScreenPt.Y);
+        int distTop = Math.Abs(anchorScreenPt.Y - monitorBounds.Top);
+        int distLeft = Math.Abs(anchorScreenPt.X - monitorBounds.Left);
+        int distRight = Math.Abs(monitorBounds.Right - anchorScreenPt.X);
+
+        int minDist = Math.Min(Math.Min(distBottom, distTop), Math.Min(distLeft, distRight));
+        if (distBottom == minDist) return TaskbarEdge.Bottom;
+        if (distTop == minDist) return TaskbarEdge.Top;
+        if (distLeft == minDist) return TaskbarEdge.Left;
+        return TaskbarEdge.Right;
+    }
+}
+
 /// <summary>
 /// Pure native WinForms GDI+ L1 tray flyout HUD (0 WebView2, 0 GPU).
 /// Enforces WS_EX_NOACTIVATE + SW_SHOWNOACTIVATE + WM_MOUSEACTIVATE => MA_NOACTIVATE
@@ -18,11 +257,18 @@ public sealed class FlyoutHudForm : Form
     private const int WM_APP_DISMISS = NativeConstants.WM_APP + 0x41;
 
     private NativeThemePalette _palette;
+    private readonly bool _isElevated;
     private FullCapturedFrame? _frame;
     private IReadOnlyList<ProcessEntry> _top5 = Array.Empty<ProcessEntry>();
     private string _sortBy = "cpu";
+    private string _netRateUnit = "bytes";
     private bool _pinned;
     private long _lastHiddenTick;
+
+    // Single source of truth for per-monitor DPI & layout
+    private int _effectiveDpi = 96;
+    private Point _lastAnchorPt;
+    private FlyoutLayoutSpec _layout;
 
     // Interactive hitboxes recomputed cleanly during layout/paint
     private readonly Dictionary<string, RectangleF> _tileRects = new(StringComparer.Ordinal);
@@ -30,6 +276,8 @@ public sealed class FlyoutHudForm : Form
     private RectangleF _pinRect;
     private RectangleF _closeRect;
     private RectangleF _openConsoleRect;
+    private RectangleF _headerElevateRect;
+    private RectangleF _netUnlockRect;
     private string? _hoverKey;
 
     // Dismiss hooks (only installed while visible and NOT pinned)
@@ -45,14 +293,18 @@ public sealed class FlyoutHudForm : Form
     public event Action<uint, long>? LocateProcessRequested;
     public event Action<string>? SortChanged;
     public event Action<bool>? VisibilityStateChanged;
+    public event Action<Point, bool, string>? ElevateFromFlyoutRequested;
 
     public bool IsPinned => _pinned;
     public string ActiveSort => _sortBy;
     public long LastHiddenTick => _lastHiddenTick;
+    public Point LastAnchorPoint => _lastAnchorPt;
+    public FlyoutLayoutSpec CurrentLayout => _layout;
 
-    public FlyoutHudForm(NativeThemePalette palette)
+    public FlyoutHudForm(NativeThemePalette palette, bool isElevated = false)
     {
         _palette = palette;
+        _isElevated = isElevated;
 
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
@@ -61,7 +313,13 @@ public sealed class FlyoutHudForm : Form
         DoubleBuffered = true;
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
 
-        ApplyDpiScaledSize();
+        _effectiveDpi = Math.Max(96, DeviceDpi);
+        var primary = Screen.PrimaryScreen;
+        var wa = primary?.WorkingArea ?? new Rectangle(0, 0, 1920, 1040);
+        var mb = primary?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
+        _lastAnchorPt = new Point(wa.Right - 80, wa.Bottom);
+        _layout = FlyoutLayoutSpec.Compute(_effectiveDpi, wa, mb, _lastAnchorPt);
+        Size = _layout.Bounds.Size;
 
         MouseMove += OnHudMouseMove;
         MouseLeave += (_, _) => { _hoverKey = null; Invalidate(); };
@@ -84,8 +342,39 @@ public sealed class FlyoutHudForm : Form
     {
         if (m.Msg == NativeConstants.WM_MOUSEACTIVATE)
         {
-            // Never steal focus from user's active window or background graphics app
             m.Result = (IntPtr)NativeConstants.MA_NOACTIVATE;
+            return;
+        }
+        if (m.Msg == NativeConstants.WM_DPICHANGED)
+        {
+            int newDpi = (int)(m.WParam.ToInt64() & 0xFFFF);
+            if (newDpi >= 96)
+            {
+                _effectiveDpi = newDpi;
+                if (!_offscreenVerifyMode)
+                {
+                    var (wa, mb, _) = QueryMonitorGeometry(_lastAnchorPt);
+                    _layout = FlyoutLayoutSpec.Compute(_effectiveDpi, wa, mb, _lastAnchorPt);
+                    if (IsHandleCreated)
+                    {
+                        User32Api.SetWindowPos(
+                            Handle,
+                            IntPtr.Zero,
+                            _layout.Bounds.X,
+                            _layout.Bounds.Y,
+                            _layout.Bounds.Width,
+                            _layout.Bounds.Height,
+                            NativeConstants.SWP_NOACTIVATE | NativeConstants.SWP_NOZORDER);
+                    }
+                    else
+                    {
+                        Bounds = _layout.Bounds;
+                    }
+                    UpdateCachedBounds();
+                    Invalidate();
+                }
+            }
+            m.Result = IntPtr.Zero;
             return;
         }
         if (m.Msg == WM_APP_DISMISS)
@@ -105,6 +394,29 @@ public sealed class FlyoutHudForm : Form
         if (Visible) Invalidate();
     }
 
+    public void SetNetRateUnit(string unit)
+    {
+        _netRateUnit = string.Equals(unit, "bits", StringComparison.OrdinalIgnoreCase) ? "bits" : "bytes";
+        if (Visible) Invalidate();
+    }
+
+    public void SetPinned(bool pinned)
+    {
+        if (_pinned == pinned) return;
+        _pinned = pinned;
+        if (_pinned) UninstallDismissHooks();
+        else if (Visible && !_offscreenVerifyMode) InstallDismissHooks();
+        if (Visible) Invalidate();
+    }
+
+    public void SetSortBy(string? sortBy)
+    {
+        string norm = (sortBy ?? "cpu").Trim().ToLowerInvariant();
+        if (norm is not ("cpu" or "mem" or "disk" or "net")) norm = "cpu";
+        _sortBy = norm;
+        if (Visible) Invalidate();
+    }
+
     public void UpdateTelemetry(FullCapturedFrame frame, IReadOnlyList<ProcessEntry> top5)
     {
         _frame = frame;
@@ -115,23 +427,22 @@ public sealed class FlyoutHudForm : Form
     public void ShowNearTray(Point? anchor = null)
     {
         _offscreenVerifyMode = false;
-        ApplyDpiScaledSize();
-
         Point pt = anchor ?? Cursor.Position;
-        Rectangle work = Screen.FromPoint(pt).WorkingArea;
+        _lastAnchorPt = pt;
 
-        int margin = ScaleInt(10);
-        int x = Math.Clamp(pt.X - Width / 2, work.Left + margin, Math.Max(work.Left + margin, work.Right - Width - margin));
-        int y;
+        var (workArea, monitorBounds, monitorDpi) = QueryMonitorGeometry(pt);
+        _effectiveDpi = monitorDpi;
+        _layout = FlyoutLayoutSpec.Compute(_effectiveDpi, workArea, monitorBounds, pt);
 
-        // Place near bottom taskbar if cursor in lower half, otherwise near top edge
-        if (pt.Y >= work.Top + work.Height / 2)
-            y = Math.Max(work.Top + margin, work.Bottom - Height - margin);
-        else
-            y = Math.Min(work.Bottom - Height - margin, work.Top + margin);
-
-        Location = new Point(x, y);
         EnsureHandleCreated();
+        User32Api.SetWindowPos(
+            Handle,
+            IntPtr.Zero,
+            _layout.Bounds.X,
+            _layout.Bounds.Y,
+            _layout.Bounds.Width,
+            _layout.Bounds.Height,
+            NativeConstants.SWP_NOACTIVATE | NativeConstants.SWP_NOZORDER);
         User32Api.ShowWindow(Handle, NativeConstants.SW_SHOWNOACTIVATE);
         UpdateCachedBounds();
         if (!_pinned) InstallDismissHooks();
@@ -143,9 +454,23 @@ public sealed class FlyoutHudForm : Form
     {
         _offscreenVerifyMode = true;
         UninstallDismissHooks();
-        ApplyDpiScaledSize();
-        Location = offscreenOrigin;
+
+        var primary = Screen.PrimaryScreen;
+        var wa = primary?.WorkingArea ?? new Rectangle(0, 0, 1920, 1040);
+        var mb = primary?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
+        int dpi = Math.Max(96, (int)User32Api.GetDpiForSystem());
+        _effectiveDpi = dpi;
+        _layout = FlyoutLayoutSpec.Compute(_effectiveDpi, wa, mb, new Point(wa.Right - 40, wa.Bottom));
+
         EnsureHandleCreated();
+        User32Api.SetWindowPos(
+            Handle,
+            IntPtr.Zero,
+            offscreenOrigin.X,
+            offscreenOrigin.Y,
+            _layout.Bounds.Width,
+            _layout.Bounds.Height,
+            NativeConstants.SWP_NOACTIVATE | NativeConstants.SWP_NOZORDER);
         User32Api.ShowWindow(Handle, NativeConstants.SW_SHOWNOACTIVATE);
         Invalidate();
         Update();
@@ -153,12 +478,12 @@ public sealed class FlyoutHudForm : Form
 
     public Bitmap CaptureToBitmap()
     {
-        // Pure GDI+ custom-drawn window: render directly via the exact same DrawHud() pipeline as OnPaint.
-        // Avoids DWM offscreen black-surface behavior when verifying outside physical monitors.
-        var bmp = new Bitmap(Width, Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        int w = Math.Max(1, _layout.Bounds.Width);
+        int h = Math.Max(1, _layout.Bounds.Height);
+        var bmp = new Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
         using (var g = Graphics.FromImage(bmp))
         {
-            DrawHud(g, Width, Height);
+            DrawHud(g, w, h);
         }
         return bmp;
     }
@@ -177,12 +502,55 @@ public sealed class FlyoutHudForm : Form
     public void RepositionOnDisplayChange()
     {
         if (!Visible || _offscreenVerifyMode) return;
-        Rectangle work = Screen.FromControl(this).WorkingArea;
-        int margin = ScaleInt(10);
-        int x = Math.Clamp(Left, work.Left + margin, Math.Max(work.Left + margin, work.Right - Width - margin));
-        int y = Math.Clamp(Top, work.Top + margin, Math.Max(work.Top + margin, work.Bottom - Height - margin));
-        Location = new Point(x, y);
+        var (wa, mb, dpi) = QueryMonitorGeometry(_lastAnchorPt);
+        _effectiveDpi = dpi;
+        _layout = FlyoutLayoutSpec.Compute(_effectiveDpi, wa, mb, _lastAnchorPt);
+        if (IsHandleCreated)
+        {
+            User32Api.SetWindowPos(
+                Handle,
+                IntPtr.Zero,
+                _layout.Bounds.X,
+                _layout.Bounds.Y,
+                _layout.Bounds.Width,
+                _layout.Bounds.Height,
+                NativeConstants.SWP_NOACTIVATE | NativeConstants.SWP_NOZORDER);
+        }
+        else
+        {
+            Bounds = _layout.Bounds;
+        }
         UpdateCachedBounds();
+        Invalidate();
+    }
+
+    private (Rectangle WorkArea, Rectangle MonitorBounds, int Dpi) QueryMonitorGeometry(Point pt)
+    {
+        try
+        {
+            IntPtr hMon = User32Api.MonitorFromPoint(new POINT { X = pt.X, Y = pt.Y }, NativeConstants.MONITOR_DEFAULTTONEAREST);
+            if (hMon != IntPtr.Zero)
+            {
+                var mi = new MONITORINFO { cbSize = (uint)Marshal.SizeOf<MONITORINFO>() };
+                if (User32Api.GetMonitorInfoW(hMon, ref mi))
+                {
+                    var wa = Rectangle.FromLTRB(mi.rcWork.Left, mi.rcWork.Top, mi.rcWork.Right, mi.rcWork.Bottom);
+                    var mb = Rectangle.FromLTRB(mi.rcMonitor.Left, mi.rcMonitor.Top, mi.rcMonitor.Right, mi.rcMonitor.Bottom);
+                    int dpi = Math.Max(96, DeviceDpi);
+                    if (ShcoreApi.GetDpiForMonitor(hMon, NativeConstants.MDT_EFFECTIVE_DPI, out uint dpiX, out _) == 0 && dpiX >= 96)
+                    {
+                        dpi = (int)dpiX;
+                    }
+                    return (wa, mb, dpi);
+                }
+            }
+        }
+        catch
+        {
+        }
+
+        var scr = Screen.FromPoint(pt);
+        return (scr.WorkingArea, scr.Bounds, Math.Max(96, DeviceDpi));
     }
 
     private void EnsureHandleCreated()
@@ -253,7 +621,6 @@ public sealed class FlyoutHudForm : Form
 
     private unsafe IntPtr OnLowLevelMouse(int nCode, IntPtr wParam, IntPtr lParam)
     {
-        // Zero managed allocations inside WH_MOUSE_LL callback; strictly compare bounds and PostMessage asynchronously
         if (nCode >= 0 && !_pinned && _cachedHwnd != IntPtr.Zero)
         {
             int msg = unchecked((int)wParam.ToInt64());
@@ -274,16 +641,7 @@ public sealed class FlyoutHudForm : Form
         return User32Api.CallNextHookEx(_mouseHook, nCode, wParam, lParam);
     }
 
-    private void ApplyDpiScaledSize()
-    {
-        int w = ScaleInt(412);
-        int h = ScaleInt(566);
-        if (Width != w || Height != h) Size = new Size(w, h);
-    }
-
-    private float DpiScale => Math.Max(1.0f, DeviceDpi / 96f);
-    private int ScaleInt(int px) => (int)Math.Round(px * DpiScale);
-    private float S(float px) => px * DpiScale;
+    private float S(float logicalPx) => logicalPx * _layout.RenderScale;
 
     private void OnHudMouseMove(object? sender, MouseEventArgs e)
     {
@@ -308,10 +666,19 @@ public sealed class FlyoutHudForm : Form
         }
         if (_pinRect.Contains(pt))
         {
-            _pinned = !_pinned;
-            if (_pinned) UninstallDismissHooks();
-            else if (Visible) InstallDismissHooks();
-            Invalidate();
+            SetPinned(!_pinned);
+            return;
+        }
+        if (!_isElevated && _headerElevateRect.Contains(pt))
+        {
+            if (!_pinned) HideHud();
+            ElevateFromFlyoutRequested?.Invoke(_lastAnchorPt, _pinned, _sortBy);
+            return;
+        }
+        if (!_isElevated && _netUnlockRect.Contains(pt))
+        {
+            if (!_pinned) HideHud();
+            ElevateFromFlyoutRequested?.Invoke(_lastAnchorPt, _pinned, "net");
             return;
         }
         if (_openConsoleRect.Contains(pt))
@@ -345,6 +712,8 @@ public sealed class FlyoutHudForm : Form
     {
         if (_closeRect.Contains(pt)) return "close";
         if (_pinRect.Contains(pt)) return "pin";
+        if (!_isElevated && _headerElevateRect.Contains(pt)) return "elevate_header";
+        if (!_isElevated && _netUnlockRect.Contains(pt)) return "elevate_net";
         if (_openConsoleRect.Contains(pt)) return "open_console";
         foreach (var kv in _tileRects)
             if (kv.Value.Contains(pt)) return "tile:" + kv.Key;
@@ -359,120 +728,161 @@ public sealed class FlyoutHudForm : Form
         DrawHud(e.Graphics, Width, Height);
     }
 
+    /// <summary>
+    /// Returns the 5 discrete heat-map cell fill colors for P-core or E-core loads
+    /// (Tier 0: &lt;20%, Tier 1: 20-44%, Tier 2: 45-69%, Tier 3: 70-84%, Tier 4: &gt;=85%).
+    /// </summary>
+    public static Color[] GetCoreHeatTierColors(NativeThemePalette pal, bool isPCore)
+    {
+        Color baseHue = isPCore ? pal.VizCpuP : pal.VizCpuE;
+        return new[]
+        {
+            pal.DataTrack,
+            LerpColor(pal.DataTrack, baseHue, 0.45f),
+            baseHue,
+            pal.Warning,
+            pal.Danger
+        };
+    }
+
+    private static Color PickCoreCellFill(NativeThemePalette pal, double totalPct, string cluster)
+    {
+        var tiers = GetCoreHeatTierColors(pal, cluster == "P");
+        if (totalPct >= 85.0) return tiers[4];
+        if (totalPct >= 70.0) return tiers[3];
+        if (totalPct >= 45.0) return tiers[2];
+        if (totalPct >= 20.0) return tiers[1];
+        return tiers[0];
+    }
+
     private void DrawHud(Graphics g, int w, int h)
     {
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
 
         var pal = _palette;
-        float pad = S(14);
+        var lay = _layout;
+        float pad = S(12f);
 
-        // Background canvas + precision border + top optical accent line
+        // Background canvas + solid border (strictly pal.Border, never alpha-mutated) + top optical line
         using (var bg = new SolidBrush(pal.Canvas))
             g.FillRectangle(bg, 0, 0, w, h);
-        using (var border = new Pen(pal.Border, S(1.2f)))
-            g.DrawRectangle(border, S(0.6f), S(0.6f), w - S(1.2f), h - S(1.2f));
-        using (var topGlow = new LinearGradientBrush(new RectangleF(0, 0, w, S(3)), pal.Accent, pal.Chart2, 0f))
+        using (var border = new Pen(pal.Border, S(1f)))
+            g.DrawRectangle(border, S(0.5f), S(0.5f), w - S(1f), h - S(1f));
+        using (var topGlow = new LinearGradientBrush(new RectangleF(0, 0, w, S(3f)), pal.Accent, pal.VizCpuE, 0f))
             g.FillRectangle(topGlow, 0, 0, w, S(2.5f));
 
-        using var fTitle = new Font("Microsoft YaHei UI", S(10.5f), FontStyle.Bold, GraphicsUnit.Pixel);
-        using var fSub = new Font("Microsoft YaHei UI", S(9f), FontStyle.Regular, GraphicsUnit.Pixel);
-        using var fSmall = new Font("Microsoft YaHei UI", S(8.5f), FontStyle.Regular, GraphicsUnit.Pixel);
-        using var fMonoLg = new Font("Consolas", S(14.5f), FontStyle.Bold, GraphicsUnit.Pixel);
-        using var fMonoSm = new Font("Consolas", S(9.5f), FontStyle.Bold, GraphicsUnit.Pixel);
-        using var fMonoXs = new Font("Consolas", S(8.5f), FontStyle.Regular, GraphicsUnit.Pixel);
+        // Clear pixel typography (§4.1: title 13px, body 12px, sub/mono 10.5px, KPI 18px)
+        using var fTitle = new Font("Microsoft YaHei UI", S(13f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var fBody = new Font("Microsoft YaHei UI", S(12f), FontStyle.Regular, GraphicsUnit.Pixel);
+        using var fSmall = new Font("Microsoft YaHei UI", S(10.5f), FontStyle.Regular, GraphicsUnit.Pixel);
+        using var fKpi = new Font("Consolas", S(18f), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var fMono = new Font("Consolas", S(10.5f), FontStyle.Regular, GraphicsUnit.Pixel);
+        using var fMonoBold = new Font("Consolas", S(10.5f), FontStyle.Bold, GraphicsUnit.Pixel);
 
         using var bText = new SolidBrush(pal.Text);
         using var bMuted = new SolidBrush(pal.TextMuted);
         using var bAccent = new SolidBrush(pal.Accent);
         using var bWarning = new SolidBrush(pal.Warning);
-        using var bSurface = new SolidBrush(pal.Surface);
-        using var bRaised = new SolidBrush(pal.SurfaceRaised);
-        using var pBorder = new Pen(Color.FromArgb(140, pal.Border), S(1f));
-        using var pAccent = new Pen(pal.Accent, S(1.5f));
-
-        float y = S(12);
 
         // 1. Header Bar
-        DrawMiniHexLogo(g, pad, y + S(2), S(18), pal);
-        g.DrawString("核鉴 · CoreSpec", fTitle, bText, pad + S(24), y + S(3));
+        float headerY = S(lay.HeaderY);
+        float headerH = S(lay.HeaderH);
+        DrawMiniHexLogo(g, pad, headerY + S(3f), S(20f), pal);
+        g.DrawString("核鉴", fTitle, bText, pad + S(26f), headerY + S(4f));
 
-        // Health badge pill
+        // Opaque high-contrast health pill (§2.3.6)
         string health = _frame?.HealthLevel ?? "healthy";
         Color healthColor = health == "crit" ? pal.Danger : (health == "warn" ? pal.Warning : pal.Success);
-        string healthLabel = health == "crit" ? "● 负载危急" : (health == "warn" ? "▲ 压力偏高" : "◆ 运行平稳");
-        var badgeRect = new RectangleF(pad + S(132), y + S(2), S(86), S(20));
-        FillRoundRect(g, badgeRect, S(10), Color.FromArgb(40, healthColor), healthColor, S(1));
+        string healthLabel = health == "crit" ? "● 负载偏高" : (health == "warn" ? "▲ 压力上升" : "◆ 运行平稳");
+        Color pillFill = pal.IsLight ? pal.Surface : pal.SurfaceRaised;
+        var hbLog = lay.HeaderHealthBadgeRect();
+        var badgeRect = new RectangleF(S(hbLog.X), S(hbLog.Y), S(hbLog.Width), S(hbLog.Height));
+        FillRoundRect(g, badgeRect, S(11f), pillFill, healthColor, S(1f));
         DrawCenteredText(g, healthLabel, fSmall, healthColor, badgeRect);
 
-        // Pin & Close buttons
-        float btnSz = S(24);
-        _closeRect = new RectangleF(w - pad - btnSz, y, btnSz, btnSz);
-        _pinRect = new RectangleF(_closeRect.Left - S(6) - S(52), y, S(52), btnSz);
+        // Compact header elevation pill (§5.1.3: x=170, h=22px, "提权" 56px / "管理员" 66px)
+        var elevLog = lay.HeaderElevationPillRect(_isElevated);
+        var elevRect = new RectangleF(S(elevLog.X), S(elevLog.Y), S(elevLog.Width), S(elevLog.Height));
+        if (_isElevated)
+        {
+            _headerElevateRect = RectangleF.Empty;
+            FillRoundRect(g, elevRect, S(11f), pillFill, pal.Accent, S(1f));
+            DrawCenteredText(g, "管理员", fSmall, pal.Accent, elevRect);
+        }
+        else
+        {
+            _headerElevateRect = elevRect;
+            FillRoundRect(g, elevRect, S(11f), _hoverKey == "elevate_header" ? pal.ControlHover : pal.Surface, pal.Accent, S(1f));
+            DrawCenteredText(g, "提权", fSmall, pal.Accent, elevRect);
+        }
 
-        FillRoundRect(g, _pinRect, S(6),
-            _pinned ? pal.AccentFill : (_hoverKey == "pin" ? pal.SurfaceRaised : pal.Surface),
-            _pinned ? pal.Accent : pal.Border, S(1));
+        // Pin & Close buttons
+        var pinLog = lay.HeaderPinButtonRect();
+        var closeLog = lay.HeaderCloseButtonRect();
+        _closeRect = new RectangleF(S(closeLog.X), S(closeLog.Y), S(closeLog.Width), S(closeLog.Height));
+        _pinRect = new RectangleF(S(pinLog.X), S(pinLog.Y), S(pinLog.Width), S(pinLog.Height));
+
+        FillRoundRect(g, _pinRect, S(6f),
+            _pinned ? pal.AccentFill : (_hoverKey == "pin" ? pal.ControlHover : pal.Surface),
+            _pinned ? pal.Accent : pal.Border, S(1f));
         DrawCenteredText(g, _pinned ? "已置顶" : "置顶", fSmall, _pinned ? pal.OnAccentFill : pal.TextMuted, _pinRect);
 
-        FillRoundRect(g, _closeRect, S(6), _hoverKey == "close" ? pal.SurfaceRaised : pal.Surface, pal.Border, S(1));
+        FillRoundRect(g, _closeRect, S(6f), _hoverKey == "close" ? pal.ControlHover : pal.Surface, pal.Border, S(1f));
         DrawCenteredText(g, "×", fTitle, pal.TextMuted, _closeRect);
 
-        y += S(34);
-
-        // 2. 2x2 Interactive Metric Tiles (Click to switch Top-5 sort)
+        // 2. 2x2 Interactive Metric Tiles
         _tileRects.Clear();
-        float gap = S(8);
-        float tileW = (w - pad * 2 - gap) / 2f;
-        float tileH = S(68);
+        float gap = S(6f);
+        float tileW = (w - pad * 2f - gap) / 2f;
+        float tileH = S(lay.TileH);
+        float r1Y = S(lay.TileRow1Y);
+        float r2Y = S(lay.TileRow2Y);
 
         var cpu = _frame?.Cpu;
         var mem = _frame?.Memory;
         var disk = _frame?.Disk;
         var net = _frame?.Network;
 
-        DrawMetricTile(g, "cpu", new RectangleF(pad, y, tileW, tileH),
-            "CPU 算力",
+        DrawMetricTile(g, "cpu", new RectangleF(pad, r1Y, tileW, tileH),
+            "处理器",
             cpu != null ? $"{cpu.TimePct:0.0}%" : "--",
-            cpu != null ? $"{cpu.EquivCores:0.0}/{cpu.LogicalCores}核 · 效用 {cpu.UtilityPct:0}%" : "采样中...",
-            pal.Chart1, fSmall, fMonoLg, fMonoXs, pal);
+            cpu != null ? $"{cpu.EquivCores:0.0}/{cpu.LogicalCores} 核 · 效用 {cpu.UtilityPct:0}%" : "采样中...",
+            pal.VizCpuP, fSmall, fKpi, fMono, pal);
 
-        DrawMetricTile(g, "mem", new RectangleF(pad + tileW + gap, y, tileW, tileH),
-            mem != null && mem.InversionCount > 0 ? $"内存 · {mem.InversionCount}倒挂" : "物理 / 提交内存",
+        DrawMetricTile(g, "mem", new RectangleF(pad + tileW + gap, r1Y, tileW, tileH),
+            mem != null && mem.InversionCount > 0 ? $"内存 · {mem.InversionCount}项高提交" : "内存",
             mem != null ? $"{mem.PhysicalUsedPct:0.0}%" : "--",
-            mem != null ? $"物 {mem.PhysicalUsedGb:F1}G · 提 {mem.CommitChargeGb:F1}G" : "采样中...",
-            mem != null && mem.InversionCount > 0 ? pal.Warning : pal.Chart2, fSmall, fMonoLg, fMonoXs, pal);
+            mem != null ? $"物理 {mem.PhysicalUsedGb:F1}G · 提交 {mem.CommitChargeGb:F1}G" : "采样中...",
+            mem != null && mem.InversionCount > 0 ? pal.Warning : pal.VizMemPhys, fSmall, fKpi, fMono, pal);
 
-        y += tileH + gap;
-
-        DrawMetricTile(g, "disk", new RectangleF(pad, y, tileW, tileH),
-            "磁盘吞吐",
+        DrawMetricTile(g, "disk", new RectangleF(pad, r2Y, tileW, tileH),
+            disk != null ? $"磁盘 · {disk.MaxLatencyMs:F1}ms" : "磁盘",
             disk != null ? $"{disk.TotalReadMbSec + disk.TotalWriteMbSec:F1} MB/s" : "--",
-            disk != null ? $"读 {disk.TotalReadMbSec:F1} · 写 {disk.TotalWriteMbSec:F1} · {disk.MaxLatencyMs:F1}ms" : "采样中...",
-            pal.Chart3, fSmall, fMonoLg, fMonoXs, pal);
+            disk != null ? $"读 {disk.TotalReadMbSec:F1} · 写 {disk.TotalWriteMbSec:F1} MB/s" : "采样中...",
+            pal.VizDiskRead, fSmall, fKpi, fMono, pal);
 
-        DrawMetricTile(g, "net", new RectangleF(pad + tileW + gap, y, tileW, tileH),
-            "网络物理 / 环回",
-            net != null ? $"{net.PhysicalDownMbps + net.PhysicalUpMbps:F1} Mbps" : "--",
-            net != null ? $"↓{net.PhysicalDownMbps:F1} ↑{net.PhysicalUpMbps:F1} · 环回 {net.LoopbackDownMbps + net.LoopbackUpMbps:F1}M" : "采样中...",
-            pal.Chart4, fSmall, fMonoLg, fMonoXs, pal);
+        DrawMetricTile(g, "net", new RectangleF(pad + tileW + gap, r2Y, tileW, tileH),
+            "网络",
+            net != null ? FormatNetMbps(net.PhysicalDownMbps + net.PhysicalUpMbps, _netRateUnit) : "--",
+            net != null ? FormatNetCardSubline(net, _netRateUnit) : "采样中...",
+            pal.VizNetDown, fSmall, fKpi, fMono, pal);
 
-        y += tileH + S(12);
-
-        // 3. All-Core Micro Thermal Matrix
-        float coreBoxH = S(68);
-        var coreBox = new RectangleF(pad, y, w - pad * 2, coreBoxH);
-        FillRoundRect(g, coreBox, S(8), pal.Surface, Color.FromArgb(120, pal.Border), S(1));
+        // 3. All-Core Micro Thermal Matrix (5 discrete tiers + WCAG PickReadableText)
+        float coreBoxY = S(lay.CoreBoxY);
+        float coreBoxH = S(lay.CoreBoxH);
+        var coreBox = new RectangleF(pad, coreBoxY, w - pad * 2f, coreBoxH);
+        FillRoundRect(g, coreBox, S(8f), pal.Surface, pal.Border, S(1f));
 
         string coreTitle = cpu != null && cpu.IsHeterogeneous
-            ? $"全核微阵 ({cpu.PCoreCount}P + {cpu.ECoreCount}E · {cpu.CurrentFreqGhz:0.00} GHz)"
-            : $"全核微阵 ({cpu?.LogicalCores ?? Environment.ProcessorCount} 核)";
-        g.DrawString(coreTitle, fSmall, bMuted, coreBox.Left + S(10), coreBox.Top + S(6));
+            ? $"核心负载 ({cpu.PCoreCount}P + {cpu.ECoreCount}E · {cpu.CurrentFreqGhz:0.00} GHz)"
+            : $"核心负载 ({cpu?.LogicalCores ?? Environment.ProcessorCount} 核)";
+        g.DrawString(coreTitle, fSmall, bMuted, coreBox.Left + S(9f), coreBox.Top + S(5f));
         if (cpu != null)
         {
             string dpcLabel = $"用户 {cpu.UserPct:0}% · 内核 {cpu.KernelPurePct:0}% · DPC {cpu.DpcPct:F1}%";
-            var sz = g.MeasureString(dpcLabel, fMonoXs);
-            g.DrawString(dpcLabel, fMonoXs, bMuted, coreBox.Right - S(10) - sz.Width, coreBox.Top + S(7));
+            var sz = g.MeasureString(dpcLabel, fMono);
+            g.DrawString(dpcLabel, fMono, bMuted, coreBox.Right - S(9f) - sz.Width, coreBox.Top + S(5f));
         }
 
         if (cpu != null && cpu.Cores.Count > 0)
@@ -480,11 +890,11 @@ public sealed class FlyoutHudForm : Form
             int n = cpu.Cores.Count;
             int rows = n > 12 ? 2 : 1;
             int cols = (int)Math.Ceiling(n / (double)rows);
-            float gx = coreBox.Left + S(10);
-            float gy = coreBox.Top + S(24);
-            float gw = coreBox.Width - S(20);
-            float gh = coreBoxH - S(32);
-            float cg = S(3);
+            float gx = coreBox.Left + S(9f);
+            float gy = coreBox.Top + S(23f);
+            float gw = coreBox.Width - S(18f);
+            float gh = coreBoxH - S(29f);
+            float cg = S(3f);
             float cw = (gw - cg * (cols - 1)) / cols;
             float ch = (gh - cg * (rows - 1)) / rows;
 
@@ -495,99 +905,247 @@ public sealed class FlyoutHudForm : Form
                 int col = i % cols;
                 var cell = new RectangleF(gx + col * (cw + cg), gy + r * (ch + cg), cw, ch);
 
-                Color fillCol = c.TotalPct >= 80 ? pal.Danger
-                    : c.TotalPct >= 45 ? pal.Warning
-                    : c.Cluster == "P" ? LerpColor(pal.DataTrack, pal.Chart1, (float)Math.Clamp(c.TotalPct / 80.0 + 0.18, 0.18, 1.0))
-                    : LerpColor(pal.DataTrack, pal.Chart2, (float)Math.Clamp(c.TotalPct / 80.0 + 0.15, 0.15, 1.0));
+                Color fillCol = PickCoreCellFill(pal, c.TotalPct, c.Cluster);
+                Color textCol = DesignTokenPaletteLoader.PickReadableText(fillCol);
 
-                FillRoundRect(g, cell, S(3), fillCol, Color.FromArgb(80, pal.Border), S(0.6f));
-                DrawCenteredText(g, c.Label, fMonoXs, c.TotalPct >= 50 ? pal.OnAccent : pal.Text, cell);
+                FillRoundRect(g, cell, S(3f), fillCol, pal.Border, S(0.6f));
+                DrawCenteredText(g, c.Label, fMonoBold, textCol, cell);
             }
         }
 
-        y += coreBoxH + S(10);
-
-        // 4. Physical vs Commit Dual-Track Ledger Bar
-        float memBoxH = S(58);
-        var memBox = new RectangleF(pad, y, w - pad * 2, memBoxH);
-        FillRoundRect(g, memBox, S(8), pal.Surface, Color.FromArgb(120, pal.Border), S(1));
+        // 4. Physical vs Commit Dual-Track Bar
+        float memBoxY = S(lay.MemBoxY);
+        float memBoxH = S(lay.MemBoxH);
+        var memBox = new RectangleF(pad, memBoxY, w - pad * 2f, memBoxH);
+        FillRoundRect(g, memBox, S(8f), pal.Surface, pal.Border, S(1f));
 
         if (mem != null)
         {
-            DrawProgressTrack(g, memBox.Left + S(10), memBox.Top + S(9), memBox.Width - S(20),
-                $"物理常驻 {mem.PhysicalUsedGb:F1} / {mem.PhysicalTotalGb:F1} GB ({mem.PhysicalUsedPct:0}%)",
-                mem.PhysicalUsedPct / 100.0, mem.PhysicalUsedPct >= 85 ? pal.Danger : pal.Chart2, fMonoXs, pal);
+            float trackSpacing = lay.IsCompact ? S(20f) : S(22f);
+            DrawProgressTrack(g, memBox.Left + S(9f), memBox.Top + S(5f), memBox.Width - S(18f),
+                $"物理内存 {mem.PhysicalUsedGb:F1} / {mem.PhysicalTotalGb:F1} GB ({mem.PhysicalUsedPct:0}%)",
+                mem.PhysicalUsedPct / 100.0, mem.PhysicalUsedPct >= 85 ? pal.Danger : pal.VizMemPhys, fMono, pal);
 
-            DrawProgressTrack(g, memBox.Left + S(10), memBox.Top + S(33), memBox.Width - S(20),
+            DrawProgressTrack(g, memBox.Left + S(9f), memBox.Top + S(5f) + trackSpacing, memBox.Width - S(18f),
                 $"虚拟提交 {mem.CommitChargeGb:F1} / {mem.CommitLimitGb:F1} GB ({mem.CommitPct:0}%)",
-                mem.CommitPct / 100.0, mem.CommitPct >= 80 ? pal.Warning : pal.Chart1, fMonoXs, pal);
+                mem.CommitPct / 100.0, mem.CommitPct >= 80 ? pal.Warning : pal.VizMemCommit, fMono, pal);
         }
 
-        y += memBoxH + S(10);
-
-        // 5. Top 5 Culprits (Read-only "定位 →" button — no dangerous 1-click suspend in flyout)
-        string sortTitle = _sortBy switch
+        // 5. Top-N Culprits (Top 5 standard / Top 3 compact)
+        string sortLabel = _sortBy switch
         {
-            "mem" => "Top 5 物理内存大户",
-            "disk" => "Top 5 磁盘 IO 大户",
-            "net" => "Top 5 活跃连接大户",
-            _ => "Top 5 CPU 核心占用"
+            "mem" => "内存",
+            "disk" => "磁盘",
+            "net" => "网络",
+            _ => "处理器"
         };
-        g.DrawString(sortTitle, fSmall, bAccent, pad, y);
-        g.DrawString("点卡片切换排序 · 仅提供安全只读定位", fSmall, bMuted, w - pad - g.MeasureString("点卡片切换排序 · 仅提供安全只读定位", fSmall).Width, y);
-        y += S(18);
+        float listHeaderY = S(lay.ListHeaderY);
+        g.DrawString($"按 {sortLabel} 排行 Top {lay.TopCount}", fSmall, bAccent, pad, listHeaderY);
+
+        bool etwActive = string.Equals(net?.PerProcessNetStatus, "active", StringComparison.OrdinalIgnoreCase);
+        if (_sortBy == "net" && !etwActive && !_isElevated)
+        {
+            var actLog = lay.ListNetUnlockPillRect();
+            _netUnlockRect = new RectangleF(S(actLog.X), S(actLog.Y), S(actLog.Width), S(actLog.Height));
+            FillRoundRect(
+                g,
+                _netUnlockRect,
+                S(5f),
+                _hoverKey == "elevate_net" ? pal.ControlHover : pal.SurfaceRaised,
+                pal.Accent,
+                S(1f));
+            DrawCenteredText(g, "开启单进程网速 ↗", fSmall, pal.Accent, _netUnlockRect);
+        }
+        else
+        {
+            _netUnlockRect = RectangleF.Empty;
+            const string hint = "点击卡片切换排行";
+            var hintSz = g.MeasureString(hint, fSmall);
+            g.DrawString(hint, fSmall, bMuted, w - pad - hintSz.Width, listHeaderY);
+        }
 
         _locateRects.Clear();
-        float rowH = S(30);
-        for (int i = 0; i < 5; i++)
+        float listStartY = S(lay.ListStartY);
+        float rowH = S(lay.RowH);
+        float rowGap = S(lay.RowGap);
+
+        for (int i = 0; i < lay.TopCount; i++)
         {
-            var rowRect = new RectangleF(pad, y + i * (rowH + S(4)), w - pad * 2, rowH);
-            FillRoundRect(g, rowRect, S(6), pal.Surface, Color.FromArgb(90, pal.Border), S(0.8f));
+            var rowRect = new RectangleF(pad, listStartY + i * (rowH + rowGap), w - pad * 2f, rowH);
+            FillRoundRect(g, rowRect, S(6f), pal.Surface, pal.Border, S(1f));
 
             if (i < _top5.Count)
             {
                 var p = _top5[i];
-                Color riskDot = p.RiskLevel == "L3" ? pal.Danger : (p.RiskLevel == "L2" ? pal.Warning : pal.Success);
-                using (var dotB = new SolidBrush(riskDot))
-                    g.FillEllipse(dotB, rowRect.Left + S(9), rowRect.Top + rowH / 2 - S(3.5f), S(7), S(7));
+                // 4-state geometric risk dual-encoding (§2.3.5: L0 diamond, L1 square, L2 triangle, L3 circle)
+                DrawRiskShape(g, p.RiskLevel, rowRect.Left + S(8f), rowRect.Top + (rowH - S(8f)) / 2f, S(8f), pal);
 
-                string nameText = p.Name.Length > 20 ? p.Name[..19] + "…" : p.Name;
-                g.DrawString(nameText, fSub, bText, rowRect.Left + S(22), rowRect.Top + S(7));
+                string nameText = p.Name.Length > 19 ? p.Name[..18] + "…" : p.Name;
+                g.DrawString(nameText, fBody, bText, rowRect.Left + S(21f), rowRect.Top + (rowH - S(15f)) / 2f);
 
                 string metricText = _sortBy switch
                 {
-                    "mem" => $"物 {p.PrivateWsMb:0}M · 提 {p.CommitMb:0}M",
+                    "mem" => $"物理 {p.PrivateWsMb:0}MB · 提交 {p.CommitMb:0}MB",
                     "disk" => $"{p.IoReadMbSec + p.IoWriteMbSec:F1} MB/s",
-                    "net" => $"{p.ActiveConnections} 连接 ({p.PrimaryNetDomain})",
+                    "net" => etwActive
+                        ? FormatNetRowRate(p.NetDownBytesSec, p.NetUpBytesSec, _netRateUnit)
+                        : $"{p.ActiveConnections} 连接",
                     _ => $"{p.EquivCores:F2}核 · {p.CpuPct:F1}%"
                 };
 
-                var btnRect = new RectangleF(rowRect.Right - S(56), rowRect.Top + S(4), S(50), rowH - S(8));
+                var btnRect = new RectangleF(rowRect.Right - S(52f), rowRect.Top + S(4f), S(46f), rowH - S(8f));
                 _locateRects.Add((btnRect, p.Pid, p.CreateTime));
                 bool hovered = _hoverKey == "locate:" + i;
-                FillRoundRect(g, btnRect, S(5), hovered ? pal.AccentFill : pal.SurfaceRaised, hovered ? pal.Accent : pal.Border, S(0.9f));
+                FillRoundRect(g, btnRect, S(5f), hovered ? pal.AccentFill : pal.SurfaceRaised, hovered ? pal.Accent : pal.Border, S(1f));
                 DrawCenteredText(g, "定位→", fSmall, hovered ? pal.OnAccentFill : pal.Text, btnRect);
 
-                var mSz = g.MeasureString(metricText, fMonoXs);
-                g.DrawString(metricText, fMonoXs, p.IsCommitInversion ? bWarning : bMuted,
-                    btnRect.Left - S(8) - mSz.Width, rowRect.Top + S(9));
+                var mSz = g.MeasureString(metricText, fMono);
+                g.DrawString(metricText, fMono, p.IsCommitInversion ? bWarning : bMuted,
+                    btnRect.Left - S(7f) - mSz.Width, rowRect.Top + (rowH - S(13f)) / 2f);
             }
         }
 
-        // 6. Footer: Self-overhead guard + Open Full Console CTA
-        float footY = h - S(42);
-        using (var div = new Pen(Color.FromArgb(110, pal.Border), S(1)))
-            g.DrawLine(div, pad, footY - S(6), w - pad, footY - S(6));
+        // 6. Footer (Bottom-up anchored: footerDividerY = H - 47)
+        float footerDividerY = S(lay.FooterDividerY);
+        using (var div = new Pen(pal.Border, S(1f)))
+            g.DrawLine(div, pad, footerDividerY, w - pad, footerDividerY);
+
+        float footerBtnY = S(lay.FooterButtonY);
+        float footerBtnH = S(lay.FooterButtonH);
 
         string selfText = _frame != null
-            ? $"自耗 CPU {_frame.Self.SelfCpuPct:0.00}% · 物理 {_frame.Self.HostPrivateWsMb:0.0}MB · WV2:{_frame.Self.WebViewProcessCount}"
-            : "自耗监测中...";
-        g.DrawString(selfText, fMonoXs, bMuted, pad, footY + S(9));
+            ? $"自身 {_frame.Self.SelfCpuPct:0.0}% · {_frame.Self.HostPrivateWsMb:0} MB"
+            : "正在采集...";
+        g.DrawString(selfText, fMono, bMuted, pad, footerBtnY + S(7f));
 
-        _openConsoleRect = new RectangleF(w - pad - S(136), footY + S(2), S(136), S(28));
+        _openConsoleRect = new RectangleF(w - pad - S(128f), footerBtnY, S(128f), footerBtnH);
         bool ctaHover = _hoverKey == "open_console";
-        FillRoundRect(g, _openConsoleRect, S(6), ctaHover ? pal.Accent : pal.AccentFill, pal.Accent, S(1));
-        DrawCenteredText(g, "展开完整主控台 →", fSub, pal.OnAccentFill, _openConsoleRect);
+        FillRoundRect(g, _openConsoleRect, S(6f), ctaHover ? pal.PrimaryHover : pal.AccentFill, pal.Accent, S(1f));
+        DrawCenteredText(g, "打开主控台 →", fBody, pal.OnAccentFill, _openConsoleRect);
+    }
+
+    public static string FormatNetMbps(double mbps, string netRateUnit = "bytes")
+    {
+        double v = Math.Max(0, mbps);
+        if (string.Equals(netRateUnit, "bits", StringComparison.OrdinalIgnoreCase))
+        {
+            if (v >= 1000.0) return $"{v / 1000.0:F2} Gbps";
+            if (v >= 1.0) return $"{v:F1} Mbps";
+            return $"{Math.Round(v * 1000.0):0} Kbps";
+        }
+
+        double mbs = v / 8.0;
+        if (mbs >= 1024.0) return $"{mbs / 1024.0:F2} GB/s";
+        if (mbs >= 1.0) return $"{mbs:F1} MB/s";
+        if (mbs * 1024.0 >= 1.0) return $"{Math.Round(mbs * 1024.0):0} KB/s";
+        return $"{Math.Round(mbs * 1024.0 * 1024.0):0} B/s";
+    }
+
+    public static string FormatNetCardSubline(NetworkTelemetry net, string netRateUnit = "bytes")
+    {
+        if (string.Equals(netRateUnit, "bits", StringComparison.OrdinalIgnoreCase))
+        {
+            double down = Math.Max(0, net.PhysicalDownMbps);
+            double up = Math.Max(0, net.PhysicalUpMbps);
+            double lb = Math.Max(0, net.LoopbackDownMbps + net.LoopbackUpMbps);
+
+            string physStr = Math.Max(down, up) >= 1.0
+                ? $"↓{down:F1} ↑{up:F1} Mbps"
+                : $"↓{Math.Round(down * 1000.0):0} ↑{Math.Round(up * 1000.0):0} Kbps";
+
+            string lbStr = lb >= 1.0
+                ? $"{lb:F1} Mbps"
+                : $"{Math.Round(lb * 1000.0):0} Kbps";
+
+            return $"{physStr} · 环回 {lbStr}";
+        }
+
+        double dMbs = Math.Max(0, net.PhysicalDownMbps) / 8.0;
+        double uMbs = Math.Max(0, net.PhysicalUpMbps) / 8.0;
+        double maxMbs = Math.Max(dMbs, uMbs);
+
+        string physBytesStr;
+        if (maxMbs >= 1.0)
+            physBytesStr = $"↓{dMbs:F2} ↑{uMbs:F2} MB/s";
+        else if (maxMbs * 1024.0 >= 1.0)
+            physBytesStr = $"↓{dMbs * 1024.0:F0} ↑{uMbs * 1024.0:F0} KB/s";
+        else
+            physBytesStr = $"↓{dMbs * 1024.0 * 1024.0:F0} ↑{uMbs * 1024.0 * 1024.0:F0} B/s";
+
+        double lbMbs = Math.Max(0, net.LoopbackDownMbps + net.LoopbackUpMbps) / 8.0;
+        string lbBytesStr = lbMbs >= 1.0
+            ? $"{lbMbs:F1} MB/s"
+            : (lbMbs * 1024.0 >= 1.0 ? $"{lbMbs * 1024.0:F0} KB/s" : $"{lbMbs * 1024.0 * 1024.0:F0} B/s");
+
+        return $"{physBytesStr} · 环回 {lbBytesStr}";
+    }
+
+    public static string FormatNetRowRate(double downBytesSec, double upBytesSec, string netRateUnit = "bytes")
+    {
+        double d = Math.Max(0, downBytesSec);
+        double u = Math.Max(0, upBytesSec);
+        if (string.Equals(netRateUnit, "bits", StringComparison.OrdinalIgnoreCase))
+        {
+            double maxKbps = Math.Max(d, u) * 8.0 / 1000.0;
+            if (maxKbps >= 1000.0)
+                return $"↓{d * 8.0 / 1_000_000.0:F1} ↑{u * 8.0 / 1_000_000.0:F1} Mbps";
+            return $"↓{d * 8.0 / 1000.0:F0} ↑{u * 8.0 / 1000.0:F0} Kbps";
+        }
+
+        double maxKb = Math.Max(d, u) / 1024.0;
+        if (maxKb >= 1024.0)
+            return $"↓{d / (1024.0 * 1024.0):F1} ↑{u / (1024.0 * 1024.0):F1} MB/s";
+        if (maxKb >= 1.0)
+            return $"↓{d / 1024.0:F0} ↑{u / 1024.0:F0} KB/s";
+        return $"↓{d:F0} ↑{u:F0} B/s";
+    }
+
+    private static void DrawRiskShape(Graphics g, string riskLevel, float x, float y, float size, NativeThemePalette pal)
+    {
+        switch (riskLevel)
+        {
+            case "L3":
+            {
+                // L3 Critical Lock: Solid circle
+                using var b = new SolidBrush(pal.Danger);
+                g.FillEllipse(b, x, y, size, size);
+                break;
+            }
+            case "L2":
+            {
+                // L2 Warning: Upward triangle
+                using var b = new SolidBrush(pal.Warning);
+                var pts = new[]
+                {
+                    new PointF(x + size / 2f, y),
+                    new PointF(x + size, y + size),
+                    new PointF(x, y + size)
+                };
+                g.FillPolygon(b, pts);
+                break;
+            }
+            case "L1":
+            {
+                // L1 Info / Suspended: Solid square
+                using var b = new SolidBrush(pal.Info);
+                g.FillRectangle(b, x + size * 0.1f, y + size * 0.1f, size * 0.8f, size * 0.8f);
+                break;
+            }
+            default:
+            {
+                // L0 Normal: Solid diamond
+                using var b = new SolidBrush(pal.Success);
+                var pts = new[]
+                {
+                    new PointF(x + size / 2f, y),
+                    new PointF(x + size, y + size / 2f),
+                    new PointF(x + size / 2f, y + size),
+                    new PointF(x, y + size / 2f)
+                };
+                g.FillPolygon(b, pts);
+                break;
+            }
+        }
     }
 
     private void DrawMetricTile(
@@ -607,29 +1165,29 @@ public sealed class FlyoutHudForm : Form
         bool active = _sortBy == id;
         bool hovered = _hoverKey == "tile:" + id;
 
-        Color bg = active ? pal.SurfaceRaised : (hovered ? Color.FromArgb(220, pal.SurfaceRaised) : pal.Surface);
-        Color bd = active ? accent : Color.FromArgb(120, pal.Border);
-        FillRoundRect(g, rect, S(8), bg, bd, active ? S(1.6f) : S(1f));
+        Color bg = active ? pal.SurfaceRaised : (hovered ? pal.ControlHover : pal.Surface);
+        Color bd = active ? accent : pal.Border;
+        FillRoundRect(g, rect, S(8f), bg, bd, active ? S(1.5f) : S(1f));
 
         // Left vertical accent bar
         using (var bar = new SolidBrush(accent))
-            g.FillRectangle(bar, rect.Left + S(1), rect.Top + S(10), S(3), rect.Height - S(20));
+            g.FillRectangle(bar, rect.Left + S(1.5f), rect.Top + S(8f), S(3f), rect.Height - S(16f));
 
         using var bMuted = new SolidBrush(pal.TextMuted);
         using var bText = new SolidBrush(pal.Text);
-        g.DrawString(title, fSmall, bMuted, rect.Left + S(11), rect.Top + S(7));
-        g.DrawString(primary, fVal, bText, rect.Left + S(10), rect.Top + S(23));
-        g.DrawString(sub, fSub, bMuted, rect.Left + S(10), rect.Top + S(46));
+        g.DrawString(title, fSmall, bMuted, rect.Left + S(10f), rect.Top + S(5f));
+        g.DrawString(primary, fVal, bText, rect.Left + S(9f), rect.Top + S(19f));
+        g.DrawString(sub, fSub, bMuted, rect.Left + S(9f), rect.Bottom - S(15f));
     }
 
     private void DrawProgressTrack(Graphics g, float x, float y, float w, string label, double ratio, Color fill, Font f, NativeThemePalette pal)
     {
         using var bMuted = new SolidBrush(pal.TextMuted);
         g.DrawString(label, f, bMuted, x, y);
-        var track = new RectangleF(x, y + S(13), w, S(6));
-        FillRoundRect(g, track, S(3), pal.DataTrack, Color.Transparent, 0);
+        var track = new RectangleF(x, y + S(12f), w, S(5f));
+        FillRoundRect(g, track, S(2.5f), pal.DataTrack, Color.Transparent, 0);
         float fw = (float)(w * Math.Clamp(ratio, 0.02, 1.0));
-        FillRoundRect(g, new RectangleF(x, y + S(13), fw, S(6)), S(3), fill, Color.Transparent, 0);
+        FillRoundRect(g, new RectangleF(x, y + S(12f), fw, S(5f)), S(2.5f), fill, Color.Transparent, 0);
     }
 
     private static void DrawMiniHexLogo(Graphics g, float x, float y, float size, NativeThemePalette pal)

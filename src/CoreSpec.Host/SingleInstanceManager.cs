@@ -1,33 +1,85 @@
 using System.IO.Pipes;
+using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
+using CoreSpec.Control;
+using CoreSpec.Native;
 
 namespace CoreSpec.Host;
 
 /// <summary>
 /// Single-instance guard using Local\CoreSpec_SingleInstance_v1 Mutex and current-user-only NamedPipe.
-/// Supports waking L2 main console on second launch and cleanly shutting down primary instance on --uninstall.
+/// Supports cross-IL (Medium IL <-> High IL) communication by lowering the server pipe's Mandatory Label
+/// to Medium IL (S:(ML;;NW;;;ME)) while keeping the DACL strictly scoped to the current user SID (never Everyone).
+/// Enforces a strict command whitelist: SHOW_L2, QUIT, QUIT_HANDOFF, QUIT_HANDOFF_AUTOSTART.
 /// </summary>
 public sealed class SingleInstanceManager : IDisposable
 {
+    public const string CmdShowL2 = "SHOW_L2";
+    public const string CmdQuit = "QUIT";
+    public const string CmdQuitHandoff = "QUIT_HANDOFF";
+    public const string CmdQuitHandoffAutostart = "QUIT_HANDOFF_AUTOSTART";
+
     private const string MutexName = @"Local\CoreSpec_SingleInstance_v1";
+    private const string MediumIntegritySddl = "S:(ML;;NW;;;ME)";
+
+    private static readonly HashSet<string> AllowedCommands = new(StringComparer.Ordinal)
+    {
+        CmdShowL2,
+        CmdQuit,
+        CmdQuitHandoff,
+        CmdQuitHandoffAutostart
+    };
+
     private readonly string _pipeName;
-    private readonly Mutex _mutex;
+    private readonly BoundedLogger? _logger;
+    private Mutex? _mutex;
     private readonly bool _isPrimary;
     private readonly CancellationTokenSource _cts = new();
     private Task? _serverTask;
     private bool _disposed;
 
     public bool IsPrimary => _isPrimary;
+    public uint LastLabelSecurityWin32Error { get; private set; }
 
-    public SingleInstanceManager()
+    public SingleInstanceManager(BoundedLogger? logger = null)
+    {
+        _logger = logger;
+        _pipeName = GetCurrentUserPipeName();
+        try
+        {
+            var userSid = WindowsIdentity.GetCurrent().User;
+            if (userSid != null)
+            {
+                var mutexSec = new MutexSecurity();
+                mutexSec.AddAccessRule(new MutexAccessRule(userSid, MutexRights.FullControl, AccessControlType.Allow));
+                _mutex = MutexAcl.Create(initiallyOwned: true, MutexName, out bool createdNew, mutexSec);
+                _isPrimary = createdNew;
+            }
+            else
+            {
+                _mutex = new Mutex(true, MutexName, out bool createdNew);
+                _isPrimary = createdNew;
+            }
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // Existing primary instance is likely running at High IL (elevated).
+            // Safely treat this instance as secondary and let caller wake primary via NamedPipe.
+            _mutex = null;
+            _isPrimary = false;
+        }
+    }
+
+    public static string GetCurrentUserPipeName()
     {
         string sid = WindowsIdentity.GetCurrent().User?.Value ?? Environment.UserName;
-        _pipeName = $"CoreSpec_Wakeup_v1_{sid}";
-        _mutex = new Mutex(true, MutexName, out bool createdNew);
-        _isPrimary = createdNew;
+        return $"CoreSpec_Wakeup_v1_{sid}";
     }
+
+    public static bool IsAllowedCommand(string? command) =>
+        !string.IsNullOrWhiteSpace(command) && AllowedCommands.Contains(command.Trim());
 
     public void StartListening(Action<string> onCommand)
     {
@@ -35,13 +87,28 @@ public sealed class SingleInstanceManager : IDisposable
         _serverTask = Task.Run(() => ListenLoopAsync(onCommand, _cts.Token));
     }
 
-    public bool SendCommandToPrimary(string command, int timeoutMs = 1500)
+    public bool SendCommandToPrimary(string command, int timeoutMs = 1500) =>
+        SendCommandToRunningPrimary(command, timeoutMs);
+
+    /// <summary>
+    /// Sends a whitelisted command directly to the running primary instance's NamedPipe
+    /// without acquiring the single-instance Mutex first (required for --elevated-handoff).
+    /// </summary>
+    public static bool SendCommandToRunningPrimary(string command, int timeoutMs = 1500)
     {
+        if (!IsAllowedCommand(command)) return false;
+
         try
         {
-            using var client = new NamedPipeClientStream(".", _pipeName, PipeDirection.Out, PipeOptions.None);
+            if (string.Equals(command.Trim(), CmdShowL2, StringComparison.Ordinal))
+            {
+                try { User32Api.AllowSetForegroundWindow(NativeConstants.ASFW_ANY); } catch { }
+            }
+
+            string pipeName = GetCurrentUserPipeName();
+            using var client = new NamedPipeClientStream(".", pipeName, PipeDirection.Out, PipeOptions.None);
             client.Connect(timeoutMs);
-            byte[] bytes = Encoding.UTF8.GetBytes(command + "\n");
+            byte[] bytes = Encoding.UTF8.GetBytes(command.Trim() + "\n");
             client.Write(bytes, 0, bytes.Length);
             client.Flush();
             return true;
@@ -62,9 +129,10 @@ public sealed class SingleInstanceManager : IDisposable
                 await server.WaitForConnectionAsync(ct).ConfigureAwait(false);
                 using var reader = new StreamReader(server, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, bufferSize: 256, leaveOpen: true);
                 string? line = await reader.ReadLineAsync().ConfigureAwait(false);
-                if (!string.IsNullOrWhiteSpace(line))
+                string cmd = line?.Trim() ?? "";
+                if (IsAllowedCommand(cmd))
                 {
-                    onCommand(line.Trim());
+                    onCommand(cmd);
                 }
             }
             catch (OperationCanceledException)
@@ -73,29 +141,121 @@ public sealed class SingleInstanceManager : IDisposable
             }
             catch
             {
-                await Task.Delay(150, ct).ConfigureAwait(false);
+                try
+                {
+                    await Task.Delay(150, ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
             }
         }
     }
 
     private NamedPipeServerStream CreateUserOnlyServerStream()
     {
+        var server = CreateUserOnlyServerStream(_pipeName, out uint labelWin32Error, _logger);
+        LastLabelSecurityWin32Error = labelWin32Error;
+        return server;
+    }
+
+    public static NamedPipeServerStream CreateUserOnlyServerStream(
+        string pipeName,
+        out uint labelWin32Error,
+        BoundedLogger? logger = null)
+    {
         var security = new PipeSecurity();
         var userSid = WindowsIdentity.GetCurrent().User;
         if (userSid != null)
         {
+            // Strictly current user SID only — NEVER Everyone.
+            // Server needs FullControl (including WRITE_OWNER/SACL adjustment); clients connect with PipeDirection.Out.
             security.AddAccessRule(new PipeAccessRule(userSid, PipeAccessRights.FullControl, AccessControlType.Allow));
         }
 
-        return NamedPipeServerStreamAcl.Create(
-            _pipeName,
+        // Explicitly pass PipeAccessRights.TakeOwnership (WRITE_OWNER) so SetSecurityInfo(LABEL_SECURITY_INFORMATION)
+        // succeeds on the server pipe handle without ERROR_ACCESS_DENIED (5).
+        var server = NamedPipeServerStreamAcl.Create(
+            pipeName,
             PipeDirection.In,
             maxNumberOfServerInstances: 1,
             PipeTransmissionMode.Byte,
             PipeOptions.Asynchronous,
             inBufferSize: 512,
             outBufferSize: 512,
-            security);
+            security,
+            HandleInheritability.None,
+            PipeAccessRights.TakeOwnership);
+
+        labelWin32Error = TryApplyMediumIntegrityLabel(server, logger);
+        return server;
+    }
+
+    public static uint TryApplyMediumIntegrityLabel(NamedPipeServerStream server, BoundedLogger? logger = null)
+    {
+        IntPtr pSecurityDescriptor = IntPtr.Zero;
+        bool addedRef = false;
+        try
+        {
+            if (!Advapi32Api.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    MediumIntegritySddl,
+                    NativeConstants.SDDL_REVISION_1,
+                    out pSecurityDescriptor,
+                    out _))
+            {
+                uint err = (uint)Marshal.GetLastWin32Error();
+                (logger ?? new BoundedLogger()).Warn("IPC", $"ConvertStringSecurityDescriptorToSecurityDescriptorW failed win32={err}");
+                return err != 0 ? err : 1u;
+            }
+
+            if (!Advapi32Api.GetSecurityDescriptorSacl(
+                    pSecurityDescriptor,
+                    out bool saclPresent,
+                    out IntPtr pSacl,
+                    out _) ||
+                !saclPresent ||
+                pSacl == IntPtr.Zero)
+            {
+                uint err = (uint)Marshal.GetLastWin32Error();
+                (logger ?? new BoundedLogger()).Warn("IPC", $"GetSecurityDescriptorSacl failed win32={err} saclPresent={saclPresent}");
+                return err != 0 ? err : 1u;
+            }
+
+            var safeHandle = server.SafePipeHandle;
+            safeHandle.DangerousAddRef(ref addedRef);
+            IntPtr rawHandle = safeHandle.DangerousGetHandle();
+            uint win32Err = Advapi32Api.SetSecurityInfo(
+                rawHandle,
+                NativeConstants.SE_KERNEL_OBJECT,
+                NativeConstants.LABEL_SECURITY_INFORMATION,
+                IntPtr.Zero,
+                IntPtr.Zero,
+                IntPtr.Zero,
+                pSacl);
+            if (win32Err != 0)
+            {
+                (logger ?? new BoundedLogger()).Warn("IPC", $"SetSecurityInfo(LABEL_SECURITY_INFORMATION) failed with Win32 error {win32Err}.");
+            }
+            return win32Err;
+        }
+        catch (Exception ex)
+        {
+            // Best-effort mandatory label lowering; pipe still functions at current IL.
+            (logger ?? new BoundedLogger()).Warn("IPC", $"TryApplyMediumIntegrityLabel exception: {ex.Message}");
+            return 1u;
+        }
+        finally
+        {
+            if (addedRef)
+            {
+                try { server.SafePipeHandle.DangerousRelease(); } catch { }
+            }
+            if (pSecurityDescriptor != IntPtr.Zero)
+            {
+                Kernel32Api.LocalFree(pSecurityDescriptor);
+            }
+        }
     }
 
     public void Dispose()
@@ -105,10 +265,14 @@ public sealed class SingleInstanceManager : IDisposable
         _cts.Cancel();
         try { _serverTask?.Wait(400); } catch { }
         _cts.Dispose();
-        if (_isPrimary)
+        if (_mutex != null)
         {
-            try { _mutex.ReleaseMutex(); } catch { }
+            if (_isPrimary)
+            {
+                try { _mutex.ReleaseMutex(); } catch { }
+            }
+            try { _mutex.Dispose(); } catch { }
+            _mutex = null;
         }
-        _mutex.Dispose();
     }
 }
