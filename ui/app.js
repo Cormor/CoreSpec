@@ -8273,6 +8273,10 @@
       testCanvas.width = 480;
       testCanvas.height = 240;
       const testLattice = new Viz.CoreMatrix3D(testCanvas, {});
+      // Provide concrete 3D viewport size to detached test canvas so setupCanvas does not fall back to 20x20 (which forces 2D)
+      testLattice._sizeTracker.w = 480;
+      testLattice._sizeTracker.h = 240;
+      testLattice._sizeTracker.ready = true;
       const highCores = Array.from({ length: 4 }, (_, i) => ({
         index: i, label: `C${i}`, cluster: i < 2 ? 'P' : 'E',
         totalPct: 92, userPct: 72, kernelPurePct: 20, dpcPct: 0, isrPct: 0, freqGhz: 4.2, tempC: null
@@ -8285,7 +8289,23 @@
         stillNeedsAfter10 = testLattice.render(lowCores, pal, 0.016, false, { dt: 0.016, sync: false, reducedMotion: false, sampleIntervalMs: 100 });
       }
       const sc0 = testLattice.smoothCores[0];
-      checks.latticePeakRetained10Frames = Boolean(sc0 && sc0.peak > sc0.total + 3 && sc0.peak > 45 && stillNeedsAfter10);
+      checks.latticePeakRetained10Frames = Boolean(testLattice._lastRendered2D === false && sc0 && sc0.peak > sc0.total + 3 && sc0.peak > 45 && stillNeedsAfter10);
+
+      // 1b. Peak hold must keep rAF alive smoothly after core bars converged, and converge cleanly to false below threshold (both 3D & 2D)
+      testLattice.smoothCores.forEach(s => { s.user = 10; s.kernel = 2; s.total = 12; s.peak = 40; s.lift = 0; });
+      const needs3DPeakDecay = testLattice.render(lowCores, pal, 0.016, false, { dt: 0.016, sync: false, reducedMotion: false, sampleIntervalMs: 500 });
+      const ran3D = testLattice._lastRendered2D === false;
+      testLattice.smoothCores.forEach(s => { s.user = 10; s.kernel = 2; s.total = 12; s.peak = 15.0; s.lift = 0; });
+      const stops3DSettled = testLattice.render(lowCores, pal, 0.016, false, { dt: 0.016, sync: false, reducedMotion: false, sampleIntervalMs: 500 }) === false
+        && Math.abs(testLattice.smoothCores[0].peak - 12) < 0.01;
+
+      testLattice.smoothCores.forEach(s => { s.user = 10; s.kernel = 2; s.total = 12; s.peak = 40; s.lift = 0; });
+      const needs2DPeakDecay = testLattice.render(lowCores, pal, 0.016, false, { dt: 0.016, sync: false, reducedMotion: false, compact: true, sampleIntervalMs: 500 });
+      const ran2D = testLattice._lastRendered2D === true;
+      testLattice.smoothCores.forEach(s => { s.user = 10; s.kernel = 2; s.total = 12; s.peak = 14.0; s.lift = 0; });
+      const stops2DSettled = testLattice.render(lowCores, pal, 0.016, false, { dt: 0.016, sync: false, reducedMotion: false, compact: true, sampleIntervalMs: 500 }) === false
+        && Math.abs(testLattice.smoothCores[0].peak - 12) < 0.01;
+      checks.peakDecayKeepsRafAlive3DAnd2D = Boolean(ran3D && needs3DPeakDecay && stops3DSettled && ran2D && needs2DPeakDecay && stops2DSettled);
 
       const needsAfterReduced = testLattice.render(lowCores, pal, 0.016, true, { dt: 0.016, sync: false, reducedMotion: true, sampleIntervalMs: 100 });
       const scReduced = testLattice.smoothCores[0];
@@ -8665,6 +8685,57 @@
           syncLocalSuspendedLedger(mockProc, false);
           const clearedLocal = !state.suspendedLedger.some(x => Number(x.pid) === 99901);
           recordCheck('D-02&G-04:PausedSuspendLedgerAndResumeWriteback', hasLocal && clearedLocal);
+        }
+
+        // Sticky Table Header on Scroll (must not be overridden to position:relative by .lx-table th:has(> .lx-col-resizer))
+        // Restore full process list & clear filters first so scrollHeight is genuinely scrollable (never silently skipped!)
+        state.clusterFilter = null;
+        state.coreFilterIndex = null;
+        state.search = '';
+        state.category = 'all';
+        if (prevSnap) {
+          state.snapshot = prevSnap;
+          patchProcessTable(prevSnap, true);
+        }
+        switchView('overview', { skipSave: true });
+        const procScroll = document.getElementById('procTableScroll');
+        const procThs = Array.from(document.querySelectorAll('#procTable thead th:not(.col-filler)'));
+        const netThs = Array.from(document.querySelectorAll('#netConnTable thead th:not(.col-filler)'));
+        if (procScroll && procThs.length > 0) {
+          const prevTop = procScroll.scrollTop;
+          const syntheticRows = [];
+          try {
+            if (procScroll.scrollHeight <= procScroll.clientHeight + 40) {
+              const tbody = document.querySelector('#procTable tbody');
+              const colCount = procThs.length + 1;
+              for (let r = 0; r < 30 && tbody; r++) {
+                const tr = document.createElement('tr');
+                tr.style.height = '36px';
+                const td = document.createElement('td');
+                td.colSpan = colCount;
+                td.textContent = `scroll_probe_${r}`;
+                tr.appendChild(td);
+                tbody.appendChild(tr);
+                syntheticRows.push(tr);
+              }
+            }
+            const allSticky = procThs.every(th => getComputedStyle(th).position === 'sticky')
+              && netThs.every(th => getComputedStyle(th).position === 'sticky');
+            const scrollable = procScroll.scrollHeight > procScroll.clientHeight + 40;
+            let scrolledAndPinned = false;
+            if (scrollable) {
+              procScroll.scrollTop = Math.min(240, procScroll.scrollHeight - procScroll.clientHeight);
+              const scrollRect = procScroll.getBoundingClientRect();
+              scrolledAndPinned = procScroll.scrollTop > 0
+                && procThs.every(th => Math.abs(th.getBoundingClientRect().top - scrollRect.top) <= 2.5);
+            }
+            recordCheck('StickyHeaderPinnedOnScroll', allSticky && scrollable && scrolledAndPinned);
+          } finally {
+            syntheticRows.forEach(tr => tr.remove());
+            procScroll.scrollTop = prevTop;
+          }
+        } else {
+          recordCheck('StickyHeaderPinnedOnScroll', false);
         }
       } finally {
         Portal.closeAllPopups({ restoreFocus: false });

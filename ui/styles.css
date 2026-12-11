@@ -1463,6 +1463,15 @@ table.proc-table thead th.is-last-data-col :is(.col-resizer, .lx-col-resizer) {
   inline-size: 6px;
 }
 
+/* Override vendor .lx-table th:has(> .lx-col-resizer) { position: relative; } (0,2,1) with position-only rule (0,2,3)
+   so sticky headers remain pinned without clobbering .is-last-data-col or responsive padding/font-size rules. */
+table.proc-table.lx-table thead th,
+table.proc-table thead th:has(> .lx-col-resizer) {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+
 table.proc-table thead th {
   position: sticky;
   top: 0;
@@ -1474,6 +1483,7 @@ table.proc-table thead th {
   text-align: left;
   padding: 7px 10px;
   border-bottom: 1px solid var(--border);
+  box-shadow: inset 0 -1px 0 var(--border);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1497,12 +1507,14 @@ table.proc-table thead th.sorted {
   background: color-mix(in srgb, var(--accent) 12%, var(--surface-raised));
   color: var(--accent);
   border-bottom: 2px solid var(--accent);
+  box-shadow: inset 0 -2px 0 var(--accent);
 }
 
 [data-theme="light"] table.proc-table thead th.sorted {
   background: var(--surface);
   color: var(--accent);
   border-bottom: 2px solid var(--accent);
+  box-shadow: inset 0 -2px 0 var(--accent);
 }
 
 /* Column Resizer Handle (8px hit area) */
@@ -2273,7 +2285,17 @@ table.proc-table tbody td.num-col {
 
 #view-network.active {
   flex: 1 1 auto;
-  min-height: calc(100vh - 72px);
+  height: calc(100vh - 72px);
+  min-height: 460px;
+}
+
+#view-network.active > .card:first-child {
+  flex: 0 0 auto;
+}
+
+#view-network.active > .card:last-child {
+  flex: 1 1 auto;
+  min-height: 0;
 }
 
 #view-startup.active {
@@ -2901,7 +2923,8 @@ details.lx-disclosure:not([open]) > summary .lx-chevron {
   .two-col-grid {
     grid-template-columns: minmax(0, 1fr);
   }
-  #view-startup.active {
+  #view-startup.active,
+  #view-network.active {
     height: auto;
     overflow: visible;
   }
@@ -2911,6 +2934,10 @@ details.lx-disclosure:not([open]) > summary .lx-chevron {
   #view-startup .sec-table-scroll-tall {
     min-height: 260px;
     max-height: 420px;
+  }
+  #view-network .sec-table-scroll-tall {
+    min-height: 260px;
+    max-height: 460px;
   }
 }
 

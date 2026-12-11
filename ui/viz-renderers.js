@@ -10,6 +10,11 @@
     return Math.max(min, Math.min(max, v));
   }
 
+  function smoothstep(edge0, edge1, x) {
+    const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
+    return t * t * (3 - 2 * t);
+  }
+
   function sanitizeDt(rawDt) {
     if (!Number.isFinite(rawDt) || rawDt <= 0) return 0.016;
     return clamp(rawDt, 0.001, 0.05);
@@ -492,6 +497,8 @@
           peak: c.totalPct || 0,
           lift: 0,
           displayTotal: c.totalPct || 0,
+          displayUser: c.userPct || 0,
+          displayKernel: (c.kernelPurePct || 0) + (c.dpcPct || 0) + (c.isrPct || 0),
           _textInit: false
         }));
       }
@@ -564,6 +571,7 @@
       this.hitItems = [];
 
       let maxCoreDelta = 0;
+      let maxPeakGapPct = 0;
       for (let i = 0; i < cores.length; i++) {
         const c = cores[i];
         const sc = this.smoothCores[i];
@@ -585,8 +593,11 @@
         } else {
           sc.peak += (targetT - sc.peak) * peakDecayAlpha;
         }
+        maxPeakGapPct = Math.max(maxPeakGapPct, Math.max(0, sc.peak - sc.total));
         if (updateText || !sc._textInit) {
           sc.displayTotal = sc.total;
+          sc.displayUser = sc.user;
+          sc.displayKernel = sc.kernel;
           sc._textInit = true;
         }
       }
@@ -695,10 +706,12 @@
           ctx.fill();
         }
 
-        if (sc.peak > sc.total + 3 && !dimmed) {
+        const peakGapPct = sc.peak - sc.total;
+        const peakVis2D = smoothstep(3.0, 9.0, peakGapPct);
+        if (peakVis2D > 0.005 && !dimmed) {
           const peakRatio = clamp(sc.peak / 100, 0, 1);
           const peakX = Math.floor(clamp(trackX + peakRatio * trackW, trackX + 1, trackX + trackW - 1)) + 0.5;
-          ctx.strokeStyle = palette.accent;
+          ctx.strokeStyle = rgba(palette.accent, 0.88 * peakVis2D, palette);
           ctx.lineWidth = 1.5;
           ctx.beginPath();
           ctx.moveTo(peakX, barY - 1);
@@ -713,7 +726,7 @@
       }
       ctx.textAlign = 'left';
 
-      const stillNeeds = !snapImmediate && maxCoreDelta > 0.25;
+      const stillNeeds = !snapImmediate && (maxCoreDelta > 0.25 || maxPeakGapPct > 2.6);
       if (!stillNeeds && !snapImmediate) {
         for (let i = 0; i < n; i++) {
           const c = cores[i];
@@ -721,6 +734,7 @@
           sc.user = c.userPct || 0;
           sc.kernel = (c.kernelPurePct || 0) + (c.dpcPct || 0) + (c.isrPct || 0);
           sc.total = c.totalPct || 0;
+          if (sc.peak - sc.total <= 2.6) sc.peak = sc.total;
         }
       }
       return stillNeeds;
@@ -756,7 +770,7 @@
       const coreAlpha = snapImmediate ? 1 : expSmoothingAlpha(safeDt, tauCoreSec);
       const camAlpha = snapImmediate ? 1 : expSmoothingAlpha(safeDt, 0.055);
       const liftAlpha = snapImmediate ? 1 : expSmoothingAlpha(safeDt, 0.045);
-      const peakDecayAlpha = snapImmediate ? 1 : expSmoothingAlpha(safeDt, 1.5);
+      const peakDecayAlpha = snapImmediate ? 1 : expSmoothingAlpha(safeDt, 1.2);
 
       const use2D = this.compactMode || Boolean(opts.compact) || h < 130 || w < 220;
       if (use2D) {
@@ -874,6 +888,7 @@
       const items = [];
       let maxCoreDelta = 0;
       let maxLiftDelta = 0;
+      let maxPeakGapPct = 0;
       for (let i = 0; i < cores.length; i++) {
         const c = cores[i];
         const sc = this.smoothCores[i];
@@ -903,8 +918,11 @@
         } else {
           sc.peak += (targetT - sc.peak) * peakDecayAlpha;
         }
+        maxPeakGapPct = Math.max(maxPeakGapPct, Math.max(0, sc.peak - sc.total));
         if (updateText || !sc._textInit) {
           sc.displayTotal = sc.total;
+          sc.displayUser = sc.user;
+          sc.displayKernel = sc.kernel;
           sc._textInit = true;
         }
 
@@ -960,8 +978,10 @@
 
         const kH = (clamp(sc.kernel, 0, 100) / 100) * availH;
         const uH = (clamp(sc.user, 0, 100) / 100) * availH;
-        const kDraw = kH > 0.012 ? Math.min(availH, kH) : 0;
-        const uDraw = uH > 0.012 ? Math.min(availH - kDraw, uH) : 0;
+        const kDraw = kH > 0.008 ? Math.min(availH, kH) : 0;
+        const uDraw = uH > 0.008 ? Math.min(availH - kDraw, uH) : 0;
+        const kFade = kDraw > 0 ? smoothstep(0.010, 0.14, kH) : 0;
+        const uFade = uDraw > 0 ? smoothstep(0.010, 0.14, uH) : 0;
         const totH = baseH + kDraw + uDraw;
         const peakH = clamp(baseH + (clamp(sc.peak, 0, 100) / 100) * availH, baseH, maxH);
         const userColor = sc.total >= 88 ? pal.danger : (c.cluster === 'E' ? pal.cpuE : pal.cpuP);
@@ -979,7 +999,7 @@
         this.hitItems.push({ coreIndex: c.index, polys: shellFrontPolys });
 
         const drawSolid = (y0, y1, colorHex, segAlpha, hasTopCap) => {
-          if (y1 - y0 <= 0.010) return;
+          if (y1 - y0 <= 0.006 || segAlpha <= 0.005) return;
           const spec = getFacetSpec(colorHex, pal);
           const edgeStroke = rgbaFromRgb(spec.edge, segAlpha * 0.40);
           const faces = buildBoxFaces(gx, gz, halfW * 0.91, y0, y1);
@@ -989,7 +1009,7 @@
 
             let fillStyle;
             if (f.name === 'top') {
-              fillStyle = rgbaFromRgb(spec.top, Math.min(1, segAlpha + 0.08));
+              fillStyle = rgbaFromRgb(spec.top, Math.min(1, segAlpha * 1.08));
             } else {
               const fSpec = spec.faces[f.name];
               if (gpuAccel) {
@@ -1007,20 +1027,20 @@
           }
         };
 
-        // Always draw consistent micro-pedestal y ∈ [lift, lift + 0.055] to prevent threshold flicker
+        // Always draw consistent micro-pedestal y ∈ [lift, lift + 0.055]; keep top cap until segments fully fade in
         const baseAlpha = alpha * (0.42 + 0.44 * clamp((kH + uH) / 0.14, 0, 1));
-        drawSolid(lift, lift + baseH, userColor, baseAlpha, kDraw === 0 && uDraw === 0);
+        drawSolid(lift, lift + baseH, userColor, baseAlpha, kFade < 0.85 && uFade < 0.85);
 
-        if (kDraw > 0) {
-          const kFade = clamp((kH - 0.012) / 0.045, 0.18, 1);
-          drawSolid(lift + baseH, lift + baseH + kDraw, pal.cpuKernel, alpha * 0.92 * kFade, uDraw === 0);
+        if (kFade > 0.005) {
+          drawSolid(lift + baseH, lift + baseH + kDraw, pal.cpuKernel, alpha * 0.92 * kFade, uFade < 0.85);
         }
-        if (uDraw > 0) {
-          const uFade = clamp((uH - 0.012) / 0.045, 0.18, 1);
+        if (uFade > 0.005) {
           drawSolid(lift + baseH + kDraw, lift + baseH + kDraw + uDraw, userColor, alpha * 0.90 * uFade, true);
         }
 
-        if (peakH > totH + 0.14 && !dimmed) {
+        const peakGapH = peakH - totH;
+        const peakVis = smoothstep(0.14, 0.38, peakGapH);
+        if (peakVis > 0.005 && !dimmed) {
           const py = lift + peakH;
           const hw = halfW * 0.91;
           const wafer = [
@@ -1029,7 +1049,7 @@
             proj(gx + hw, py, gz - hw),
             proj(gx - hw, py, gz - hw)
           ];
-          drawPoly(wafer, rgba(pal.accent, 0.22, pal), rgba(pal.accent, 0.85, pal), 1.1);
+          drawPoly(wafer, rgba(pal.accent, 0.22 * peakVis * alpha, pal), rgba(pal.accent, 0.82 * peakVis * alpha, pal), 1.1);
         }
 
         const shellFill = rgba(isSelected ? pal.accent : pal.text, (isSelected ? 0.08 : (isHover ? 0.05 : 0.015)) * alpha, pal);
@@ -1041,7 +1061,58 @@
 
         if (isSelected || isHover) {
           const topCenter = proj(gx, lift + maxH + 0.32, gz);
-          floatingBadge = { x: topCenter[0], y: topCenter[1], text: `${c.label} ${Math.round(sc.displayTotal)}%` };
+          floatingBadge = {
+            x: topCenter[0],
+            y: topCenter[1],
+            text: `${c.label} ${Math.round(sc.displayTotal)}% (用${Math.round(sc.displayUser)} 核${Math.round(sc.displayKernel)})`
+          };
+        }
+      }
+
+      // Subtle top-right micro-legend with translucent pill backing so users immediately recognize User / Kernel / Peak
+      if (w >= 260 && h >= 135) {
+        const legendItems = [
+          { color: pal.cpuP, label: '用户', line: false },
+          { color: pal.cpuKernel, label: '内核', line: false },
+          { color: pal.accent, label: '峰值', line: true }
+        ];
+        ctx.font = '600 9.5px "Segoe UI", "Microsoft YaHei UI", sans-serif';
+        ctx.textAlign = 'left';
+        let totalW = 0;
+        const widths = legendItems.map(li => ctx.measureText(li.label).width);
+        for (let i = 0; i < legendItems.length; i++) {
+          totalW += widths[i] + 11 + (i > 0 ? 9 : 0);
+        }
+        const pillPadX = 6;
+        const pillX = w - 6 - totalW - pillPadX * 2;
+        const pillY = 3;
+        const pillW = totalW + pillPadX * 2;
+        const pillH = 16;
+        ctx.fillStyle = rgba(pal.surface, 0.72, pal);
+        ctx.beginPath();
+        ctx.roundRect(pillX, pillY, pillW, pillH, 4);
+        ctx.fill();
+
+        let lx = w - 6 - pillPadX;
+        const ly = 11;
+        for (let i = legendItems.length - 1; i >= 0; i--) {
+          const li = legendItems[i];
+          lx -= widths[i];
+          ctx.fillStyle = rgba(pal.textMuted, 0.88, pal);
+          ctx.fillText(li.label, lx, ly + 3);
+          lx -= 11;
+          if (li.line) {
+            ctx.strokeStyle = rgba(li.color, 0.9, pal);
+            ctx.lineWidth = 1.6;
+            ctx.beginPath();
+            ctx.moveTo(lx, ly);
+            ctx.lineTo(lx + 8, ly);
+            ctx.stroke();
+          } else {
+            ctx.fillStyle = li.color;
+            ctx.fillRect(lx, ly - 3.5, 7, 7);
+          }
+          lx -= 9;
         }
       }
 
@@ -1068,7 +1139,8 @@
         this.dragging ||
         maxCamDelta > 0.0015 ||
         maxCoreDelta > 0.25 ||
-        maxLiftDelta > 0.002
+        maxLiftDelta > 0.002 ||
+        maxPeakGapPct > 4.2
       );
 
       if (!stillNeeds && !snapImmediate) {
@@ -1077,6 +1149,7 @@
           it.sc.kernel = it.targetK;
           it.sc.total = it.targetT;
           it.sc.lift = it.targetLift;
+          if (it.sc.peak - it.sc.total <= 4.2) it.sc.peak = it.sc.total;
         }
       }
 
