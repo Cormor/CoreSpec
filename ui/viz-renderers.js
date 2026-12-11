@@ -495,6 +495,9 @@
           kernel: (c.kernelPurePct || 0) + (c.dpcPct || 0) + (c.isrPct || 0),
           total: c.totalPct || 0,
           peak: c.totalPct || 0,
+          peakHold: 0.45,
+          peakVel: 0,
+          peakAlpha: 0,
           lift: 0,
           displayTotal: c.totalPct || 0,
           displayUser: c.userPct || 0,
@@ -502,6 +505,45 @@
           _textInit: false
         }));
       }
+    }
+
+    _stepPeakState(sc, safeDt, snapImmediate, dimmed) {
+      if (snapImmediate) {
+        sc.peak = sc.total;
+        sc.peakHold = 0.45;
+        sc.peakVel = 0;
+        sc.peakAlpha = 0;
+        return;
+      }
+      // Track rendered smooth bar sc.total (never future targetT) so rising bars never spawn ghost peaks ahead of them.
+      if (sc.total >= sc.peak) {
+        sc.peak = sc.total;
+        sc.peakHold = 0.45;
+        sc.peakVel = 0;
+      } else if (sc.peakHold > 0) {
+        sc.peakHold = Math.max(0, sc.peakHold - safeDt);
+      } else {
+        sc.peakVel = Math.min(38, (sc.peakVel || 0) + 46 * safeDt);
+        sc.peak = Math.max(sc.total, sc.peak - sc.peakVel * safeDt);
+        if (sc.peak <= sc.total + 0.05) {
+          sc.peak = sc.total;
+          sc.peakVel = 0;
+        }
+      }
+      const gap = sc.peak - sc.total;
+      let targetAlpha = sc.peakAlpha || 0;
+      if (dimmed) {
+        targetAlpha = 0;
+      } else if (gap > 1.8) {
+        targetAlpha = 1;
+      } else if (gap <= 1.2) {
+        targetAlpha = 0;
+      }
+      const tauAlpha = targetAlpha > (sc.peakAlpha || 0) ? 0.16 : 0.36;
+      const aStep = expSmoothingAlpha(safeDt, tauAlpha);
+      sc.peakAlpha = (sc.peakAlpha || 0) + (targetAlpha - (sc.peakAlpha || 0)) * aStep;
+      if (targetAlpha === 0 && sc.peakAlpha < 0.012) sc.peakAlpha = 0;
+      if (targetAlpha === 1 && sc.peakAlpha > 0.992) sc.peakAlpha = 1;
     }
 
     _computeLayout(cores) {
@@ -566,34 +608,37 @@
       return this._layoutCache;
     }
 
-    _render2DCompact(ctx, w, h, cores, palette, coreAlpha, peakDecayAlpha, snapImmediate, updateText) {
+    _render2DCompact(ctx, w, h, cores, palette, coreAlpha, safeDt, snapImmediate, updateText) {
       this._lastRendered2D = true;
       this.hitItems = [];
 
       let maxCoreDelta = 0;
       let maxPeakGapPct = 0;
+      let maxPeakAlpha = 0;
       for (let i = 0; i < cores.length; i++) {
         const c = cores[i];
         const sc = this.smoothCores[i];
         const targetK = (c.kernelPurePct || 0) + (c.dpcPct || 0) + (c.isrPct || 0);
         const targetU = c.userPct || 0;
         const targetT = c.totalPct || 0;
+        const isSelected = this.selectedCore === c.index;
+        const dimmed = (this.selectedCore !== null && !isSelected) ||
+          (this.filterMode === 'P' && c.cluster !== 'P') ||
+          (this.filterMode === 'E' && c.cluster !== 'E');
         maxCoreDelta = Math.max(maxCoreDelta, Math.abs(targetT - sc.total), Math.abs(targetK - sc.kernel), Math.abs(targetU - sc.user));
-        sc.user += (targetU - sc.user) * coreAlpha;
-        sc.kernel += (targetK - sc.kernel) * coreAlpha;
-        sc.total += (targetT - sc.total) * coreAlpha;
-        sc.lift = 0;
         if (snapImmediate) {
           sc.user = targetU;
           sc.kernel = targetK;
           sc.total = targetT;
-          sc.peak = targetT;
-        } else if (targetT >= sc.peak) {
-          sc.peak = targetT;
         } else {
-          sc.peak += (targetT - sc.peak) * peakDecayAlpha;
+          sc.user += (targetU - sc.user) * coreAlpha;
+          sc.kernel += (targetK - sc.kernel) * coreAlpha;
+          sc.total += (targetT - sc.total) * coreAlpha;
         }
+        sc.lift = 0;
+        this._stepPeakState(sc, safeDt, snapImmediate, dimmed);
         maxPeakGapPct = Math.max(maxPeakGapPct, Math.max(0, sc.peak - sc.total));
+        maxPeakAlpha = Math.max(maxPeakAlpha, sc.peakAlpha || 0);
         if (updateText || !sc._textInit) {
           sc.displayTotal = sc.total;
           sc.displayUser = sc.user;
@@ -706,10 +751,9 @@
           ctx.fill();
         }
 
-        const peakGapPct = sc.peak - sc.total;
-        const peakVis2D = smoothstep(3.0, 9.0, peakGapPct);
-        if (peakVis2D > 0.005 && !dimmed) {
-          const peakRatio = clamp(sc.peak / 100, 0, 1);
+        const peakVis2D = sc.peakAlpha || 0;
+        if (peakVis2D > 0.01) {
+          const peakRatio = clamp(Math.max(sc.total, sc.peak) / 100, 0, 1);
           const peakX = Math.floor(clamp(trackX + peakRatio * trackW, trackX + 1, trackX + trackW - 1)) + 0.5;
           ctx.strokeStyle = rgba(palette.accent, 0.88 * peakVis2D, palette);
           ctx.lineWidth = 1.5;
@@ -726,7 +770,7 @@
       }
       ctx.textAlign = 'left';
 
-      const stillNeeds = !snapImmediate && (maxCoreDelta > 0.25 || maxPeakGapPct > 2.6);
+      const stillNeeds = !snapImmediate && (maxCoreDelta > 0.25 || maxPeakGapPct > 0.1 || maxPeakAlpha > 0.01);
       if (!stillNeeds && !snapImmediate) {
         for (let i = 0; i < n; i++) {
           const c = cores[i];
@@ -734,7 +778,10 @@
           sc.user = c.userPct || 0;
           sc.kernel = (c.kernelPurePct || 0) + (c.dpcPct || 0) + (c.isrPct || 0);
           sc.total = c.totalPct || 0;
-          if (sc.peak - sc.total <= 2.6) sc.peak = sc.total;
+          sc.peak = sc.total;
+          sc.peakHold = 0.45;
+          sc.peakVel = 0;
+          sc.peakAlpha = 0;
         }
       }
       return stillNeeds;
@@ -770,11 +817,10 @@
       const coreAlpha = snapImmediate ? 1 : expSmoothingAlpha(safeDt, tauCoreSec);
       const camAlpha = snapImmediate ? 1 : expSmoothingAlpha(safeDt, 0.055);
       const liftAlpha = snapImmediate ? 1 : expSmoothingAlpha(safeDt, 0.045);
-      const peakDecayAlpha = snapImmediate ? 1 : expSmoothingAlpha(safeDt, 1.2);
 
       const use2D = this.compactMode || Boolean(opts.compact) || h < 130 || w < 220;
       if (use2D) {
-        return this._render2DCompact(ctx, w, h, cores, pal, coreAlpha, peakDecayAlpha, snapImmediate, updateText);
+        return this._render2DCompact(ctx, w, h, cores, pal, coreAlpha, safeDt, snapImmediate, updateText);
       }
 
       this._lastRendered2D = false;
@@ -877,7 +923,10 @@
           ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
         }
 
-        const lblPt = proj((pl.x0 + pl.x1) * 0.5, -0.05, pl.z1 + 0.55);
+        // Always place plate label on the camera-front edge (larger screen Y) so rotating 180 deg never buries it behind pillars
+        const lblFront = proj((pl.x0 + pl.x1) * 0.5, -0.05, pl.z1 + 0.55);
+        const lblBack = proj((pl.x0 + pl.x1) * 0.5, -0.05, pl.z0 - 0.55);
+        const lblPt = lblFront[1] >= lblBack[1] ? lblFront : lblBack;
         ctx.font = '700 10.5px "Cascadia Code", Consolas, monospace';
         ctx.textAlign = 'center';
         ctx.fillStyle = accentHex;
@@ -889,6 +938,7 @@
       let maxCoreDelta = 0;
       let maxLiftDelta = 0;
       let maxPeakGapPct = 0;
+      let maxPeakAlpha = 0;
       for (let i = 0; i < cores.length; i++) {
         const c = cores[i];
         const sc = this.smoothCores[i];
@@ -897,28 +947,28 @@
         const targetT = c.totalPct || 0;
         const isSelected = this.selectedCore === c.index;
         const isHover = this.hoverCore === c.index;
+        const dimmed = (this.selectedCore !== null && !isSelected) ||
+          (this.filterMode === 'P' && c.cluster !== 'P') ||
+          (this.filterMode === 'E' && c.cluster !== 'E');
         const targetLift = isHover ? 0.13 : (isSelected ? 0.09 : 0);
 
         maxCoreDelta = Math.max(maxCoreDelta, Math.abs(targetT - sc.total), Math.abs(targetK - sc.kernel), Math.abs(targetU - sc.user));
         maxLiftDelta = Math.max(maxLiftDelta, Math.abs(targetLift - sc.lift));
-
-        sc.user += (targetU - sc.user) * coreAlpha;
-        sc.kernel += (targetK - sc.kernel) * coreAlpha;
-        sc.total += (targetT - sc.total) * coreAlpha;
-        sc.lift += (targetLift - sc.lift) * liftAlpha;
 
         if (snapImmediate) {
           sc.user = targetU;
           sc.kernel = targetK;
           sc.total = targetT;
           sc.lift = targetLift;
-          sc.peak = targetT;
-        } else if (targetT >= sc.peak) {
-          sc.peak = targetT;
         } else {
-          sc.peak += (targetT - sc.peak) * peakDecayAlpha;
+          sc.user += (targetU - sc.user) * coreAlpha;
+          sc.kernel += (targetK - sc.kernel) * coreAlpha;
+          sc.total += (targetT - sc.total) * coreAlpha;
+          sc.lift += (targetLift - sc.lift) * liftAlpha;
         }
+        this._stepPeakState(sc, safeDt, snapImmediate, dimmed);
         maxPeakGapPct = Math.max(maxPeakGapPct, Math.max(0, sc.peak - sc.total));
+        maxPeakAlpha = Math.max(maxPeakAlpha, sc.peakAlpha || 0);
         if (updateText || !sc._textInit) {
           sc.displayTotal = sc.total;
           sc.displayUser = sc.user;
@@ -1038,10 +1088,10 @@
           drawSolid(lift + baseH + kDraw, lift + baseH + kDraw + uDraw, userColor, alpha * 0.90 * uFade, true);
         }
 
-        const peakGapH = peakH - totH;
-        const peakVis = smoothstep(0.14, 0.38, peakGapH);
-        if (peakVis > 0.005 && !dimmed) {
-          const py = lift + peakH;
+        const peakVis = sc.peakAlpha || 0;
+        if (peakVis > 0.01) {
+          // Rest cleanly right on top of the pillar cap (+0.008) as it finishes its gentle 360ms dissolve (including dimmed fade-out)
+          const py = lift + Math.max(totH + 0.008, peakH);
           const hw = halfW * 0.91;
           const wafer = [
             proj(gx - hw, py, gz + hw),
@@ -1049,7 +1099,7 @@
             proj(gx + hw, py, gz - hw),
             proj(gx - hw, py, gz - hw)
           ];
-          drawPoly(wafer, rgba(pal.accent, 0.22 * peakVis * alpha, pal), rgba(pal.accent, 0.82 * peakVis * alpha, pal), 1.1);
+          drawPoly(wafer, rgba(pal.accent, 0.20 * peakVis, pal), rgba(pal.accent, 0.80 * peakVis, pal), 1.1);
         }
 
         const shellFill = rgba(isSelected ? pal.accent : pal.text, (isSelected ? 0.08 : (isHover ? 0.05 : 0.015)) * alpha, pal);
@@ -1140,7 +1190,8 @@
         maxCamDelta > 0.0015 ||
         maxCoreDelta > 0.25 ||
         maxLiftDelta > 0.002 ||
-        maxPeakGapPct > 4.2
+        maxPeakGapPct > 0.1 ||
+        maxPeakAlpha > 0.01
       );
 
       if (!stillNeeds && !snapImmediate) {
@@ -1149,7 +1200,10 @@
           it.sc.kernel = it.targetK;
           it.sc.total = it.targetT;
           it.sc.lift = it.targetLift;
-          if (it.sc.peak - it.sc.total <= 4.2) it.sc.peak = it.sc.total;
+          it.sc.peak = it.sc.total;
+          it.sc.peakHold = 0.45;
+          it.sc.peakVel = 0;
+          it.sc.peakAlpha = 0;
         }
       }
 

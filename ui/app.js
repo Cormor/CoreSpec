@@ -8289,23 +8289,65 @@
         stillNeedsAfter10 = testLattice.render(lowCores, pal, 0.016, false, { dt: 0.016, sync: false, reducedMotion: false, sampleIntervalMs: 100 });
       }
       const sc0 = testLattice.smoothCores[0];
-      checks.latticePeakRetained10Frames = Boolean(testLattice._lastRendered2D === false && sc0 && sc0.peak > sc0.total + 3 && sc0.peak > 45 && stillNeedsAfter10);
+      // After initial settle at 92%, 10 frames (0.16s < 0.45s hold) must keep sc0.peak pinned strictly at 92 while fading in
+      checks.latticePeakRetained10Frames = Boolean(
+        testLattice._lastRendered2D === false &&
+        sc0 &&
+        Math.abs(sc0.peak - 92) < 0.01 &&
+        sc0.peak > sc0.total + 3 &&
+        sc0.peakAlpha > 0.3 &&
+        stillNeedsAfter10
+      );
 
-      // 1b. Peak hold must keep rAF alive smoothly after core bars converged, and converge cleanly to false below threshold (both 3D & 2D)
-      testLattice.smoothCores.forEach(s => { s.user = 10; s.kernel = 2; s.total = 12; s.peak = 40; s.lift = 0; });
-      const needs3DPeakDecay = testLattice.render(lowCores, pal, 0.016, false, { dt: 0.016, sync: false, reducedMotion: false, sampleIntervalMs: 500 });
-      const ran3D = testLattice._lastRendered2D === false;
-      testLattice.smoothCores.forEach(s => { s.user = 10; s.kernel = 2; s.total = 12; s.peak = 15.0; s.lift = 0; });
-      const stops3DSettled = testLattice.render(lowCores, pal, 0.016, false, { dt: 0.016, sync: false, reducedMotion: false, sampleIntervalMs: 500 }) === false
-        && Math.abs(testLattice.smoothCores[0].peak - 12) < 0.01;
+      // 1b. Peak hold physics: zero ghost peak on rising bars, smooth catch+dissolve, and natural finite convergence (both 3D & 2D)
+      testLattice.smoothCores.forEach(s => { s.user = 10; s.kernel = 2; s.total = 12; s.peak = 12; s.peakHold = 0.45; s.peakVel = 0; s.peakAlpha = 0; s.lift = 0; });
+      testLattice.render(highCores, pal, 0.016, false, { dt: 0.016, sync: false, reducedMotion: false, sampleIntervalMs: 500 });
+      const noGhostRising3D = testLattice._lastRendered2D === false
+        && Math.abs(testLattice.smoothCores[0].peak - testLattice.smoothCores[0].total) < 0.01
+        && testLattice.smoothCores[0].peakAlpha === 0;
 
-      testLattice.smoothCores.forEach(s => { s.user = 10; s.kernel = 2; s.total = 12; s.peak = 40; s.lift = 0; });
-      const needs2DPeakDecay = testLattice.render(lowCores, pal, 0.016, false, { dt: 0.016, sync: false, reducedMotion: false, compact: true, sampleIntervalMs: 500 });
-      const ran2D = testLattice._lastRendered2D === true;
-      testLattice.smoothCores.forEach(s => { s.user = 10; s.kernel = 2; s.total = 12; s.peak = 14.0; s.lift = 0; });
-      const stops2DSettled = testLattice.render(lowCores, pal, 0.016, false, { dt: 0.016, sync: false, reducedMotion: false, compact: true, sampleIntervalMs: 500 }) === false
-        && Math.abs(testLattice.smoothCores[0].peak - 12) < 0.01;
-      checks.peakDecayKeepsRafAlive3DAnd2D = Boolean(ran3D && needs3DPeakDecay && stops3DSettled && ran2D && needs2DPeakDecay && stops2DSettled);
+      testLattice.smoothCores.forEach(s => { s.user = 10; s.kernel = 2; s.total = 12; s.peak = 12; s.peakHold = 0.45; s.peakVel = 0; s.peakAlpha = 0; s.lift = 0; });
+      testLattice.render(highCores, pal, 0.016, false, { dt: 0.016, sync: false, reducedMotion: false, compact: true, sampleIntervalMs: 500 });
+      const noGhostRising2D = testLattice._lastRendered2D === true
+        && Math.abs(testLattice.smoothCores[0].peak - testLattice.smoothCores[0].total) < 0.01
+        && testLattice.smoothCores[0].peakAlpha === 0;
+
+      // Natural finite convergence from floating peak (40%) down to settled bar (12%) + gentle dissolve on bar catch (3D & 2D)
+      const midCores = highCores.map(c => ({ ...c, totalPct: 45, userPct: 35, kernelPurePct: 10 }));
+      testLattice.smoothCores.forEach(s => { s.user = 30; s.kernel = 8; s.total = 38; s.peak = 40; s.peakHold = 0.2; s.peakVel = 0; s.peakAlpha = 1.0; s.lift = 0; });
+      // Rising bar catches floating peak (38% -> ~40%+): peakAlpha must dissolve gently (> 0.8), NEVER snap to 0!
+      let catchAlpha3D = 0;
+      for (let f = 0; f < 4; f++) {
+        testLattice.render(midCores, pal, 0.016, false, { dt: 0.016, sync: false, reducedMotion: false, sampleIntervalMs: 500 });
+      }
+      catchAlpha3D = testLattice.smoothCores[0].peakAlpha;
+      const gentleCatch3D = testLattice._lastRendered2D === false && catchAlpha3D > 0.75;
+
+      testLattice.smoothCores.forEach(s => { s.user = 10; s.kernel = 2; s.total = 12; s.peak = 40; s.peakHold = 0.45; s.peakVel = 0; s.peakAlpha = 1.0; s.lift = 0; });
+      let naturalSettled3D = false;
+      for (let f = 0; f < 240; f++) {
+        const more = testLattice.render(lowCores, pal, 0.016, false, { dt: 0.016, sync: false, reducedMotion: false, sampleIntervalMs: 500 });
+        if (!more) { naturalSettled3D = Math.abs(testLattice.smoothCores[0].peak - 12) < 0.01 && testLattice.smoothCores[0].peakAlpha === 0; break; }
+      }
+
+      testLattice.smoothCores.forEach(s => { s.user = 30; s.kernel = 8; s.total = 38; s.peak = 40; s.peakHold = 0.2; s.peakVel = 0; s.peakAlpha = 1.0; s.lift = 0; });
+      for (let f = 0; f < 4; f++) {
+        testLattice.render(midCores, pal, 0.016, false, { dt: 0.016, sync: false, reducedMotion: false, compact: true, sampleIntervalMs: 500 });
+      }
+      const gentleCatch2D = testLattice._lastRendered2D === true && testLattice.smoothCores[0].peakAlpha > 0.75;
+
+      testLattice.smoothCores.forEach(s => { s.user = 10; s.kernel = 2; s.total = 12; s.peak = 40; s.peakHold = 0.45; s.peakVel = 0; s.peakAlpha = 1.0; s.lift = 0; });
+      let naturalSettled2D = false;
+      for (let f = 0; f < 240; f++) {
+        const more = testLattice.render(lowCores, pal, 0.016, false, { dt: 0.016, sync: false, reducedMotion: false, compact: true, sampleIntervalMs: 500 });
+        if (!more) { naturalSettled2D = Math.abs(testLattice.smoothCores[0].peak - 12) < 0.01 && testLattice.smoothCores[0].peakAlpha === 0; break; }
+      }
+
+      checks.peakDecayKeepsRafAlive3DAnd2D = Boolean(
+        noGhostRising3D && noGhostRising2D &&
+        gentleCatch3D && naturalSettled3D &&
+        gentleCatch2D && naturalSettled2D
+      );
 
       const needsAfterReduced = testLattice.render(lowCores, pal, 0.016, true, { dt: 0.016, sync: false, reducedMotion: true, sampleIntervalMs: 100 });
       const scReduced = testLattice.smoothCores[0];
