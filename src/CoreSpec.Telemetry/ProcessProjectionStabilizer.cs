@@ -26,7 +26,20 @@ public sealed class ProcessProjectionStabilizer
     private readonly Dictionary<string, long> _terminatedKeys = new(StringComparer.Ordinal);
     private readonly Dictionary<uint, long> _terminatedPids = new();
     private readonly Dictionary<string, ProcessEntry> _lastKnownEntries = new(StringComparer.Ordinal);
-    private List<string> _prevVisibleKeys = new();
+    private readonly List<string> _prevVisibleKeys = new(256);
+
+    // Reusable per-Project scratch containers (always accessed under _lock)
+    private readonly Dictionary<string, ProcessEntry> _reusableAllByKey = new(1024, StringComparer.Ordinal);
+    private readonly List<ProcessEntry> _reusableMatched = new(1024);
+    private readonly Dictionary<string, ProcessEntry> _reusableMatchedByKey = new(1024, StringComparer.Ordinal);
+    private readonly HashSet<string> _reusableIncluded = new(256, StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _reusablePrevRank = new(256, StringComparer.Ordinal);
+    private readonly HashSet<(string, string)> _reusableActivePairs = new();
+    private readonly List<string> _reusablePruneStr = new();
+    private readonly List<uint> _reusablePruneUint = new();
+    private readonly List<(string, string)> _reusablePrunePairs = new();
+
+    private static readonly Dictionary<(string Key, bool Desc), IComparer<ProcessEntry>> ColumnComparers = BuildColumnComparers();
 
     public ProcessProjectionStabilizer(Func<long>? clockMs = null)
     {
@@ -60,6 +73,41 @@ public sealed class ProcessProjectionStabilizer
         }
     }
 
+    public void TrimBuffers()
+    {
+        lock (_lock)
+        {
+            ResetLocked();
+            _hasFingerprint = false;
+            _lastKnownEntries.Clear();
+            _lastKnownEntries.TrimExcess();
+            _terminatedKeys.Clear();
+            _terminatedKeys.TrimExcess();
+            _terminatedPids.Clear();
+            _terminatedPids.TrimExcess();
+            _prevVisibleKeys.Clear();
+            _prevVisibleKeys.TrimExcess();
+            _reusableAllByKey.Clear();
+            _reusableAllByKey.TrimExcess();
+            _reusableMatched.Clear();
+            _reusableMatched.TrimExcess();
+            _reusableMatchedByKey.Clear();
+            _reusableMatchedByKey.TrimExcess();
+            _reusableIncluded.Clear();
+            _reusableIncluded.TrimExcess();
+            _reusablePrevRank.Clear();
+            _reusablePrevRank.TrimExcess();
+            _reusableActivePairs.Clear();
+            _reusableActivePairs.TrimExcess();
+            _reusablePruneStr.Clear();
+            _reusablePruneStr.TrimExcess();
+            _reusablePruneUint.Clear();
+            _reusablePruneUint.TrimExcess();
+            _reusablePrunePairs.Clear();
+            _reusablePrunePairs.TrimExcess();
+        }
+    }
+
     public (List<ProcessEntry> Selected, TailSummary Tail) Project(
         IReadOnlyList<ProcessEntry> all,
         TelemetryViewFilterSnapshot filter,
@@ -88,10 +136,11 @@ public sealed class ProcessProjectionStabilizer
                 _hasFingerprint = !isReplay;
             }
 
-            var allByKey = new Dictionary<string, ProcessEntry>(all.Count, StringComparer.Ordinal);
-            foreach (var p in all)
+            _reusableAllByKey.Clear();
+            for (int i = 0; i < all.Count; i++)
             {
-                allByKey[p.Key] = p;
+                var p = all[i];
+                _reusableAllByKey[p.Key] = p;
                 if (!IsTerminatedLocked(p.Key, p.Pid))
                 {
                     _lastKnownEntries[p.Key] = p;
@@ -99,13 +148,16 @@ public sealed class ProcessProjectionStabilizer
             }
 
             // 1. Filter (Category + Search + Core/Cluster with wall-clock 3000ms hysteresis & AffinityMask != 0 guard)
-            var matched = FilterProcessesLocked(all, filter, now, isReplay);
+            var matchedOrdered = _reusableMatched;
+            FilterProcessesLocked(all, filter, now, isReplay, matchedOrdered);
 
             // 2. Sort all 27 columns with deterministic tie-breakers (fallback to cpu desc in REPLAY for unstored metadata columns)
             bool fallbackReplaySort = isReplay && IsReplayUnsupportedSortColumn(fp.SortBy);
-            var matchedOrdered = (fallbackReplaySort
-                ? SortProcesses(matched, "cpu", sortDesc: true)
-                : SortProcesses(matched, fp.SortBy, fp.SortDesc)).ToList();
+            if (fallbackReplaySort)
+                SortListInPlace(matchedOrdered, "cpu", sortDesc: true);
+            else
+                SortListInPlace(matchedOrdered, fp.SortBy, fp.SortDesc);
+
             int filteredMatchedCount = matchedOrdered.Count;
 
             bool isHoverLocked = !isReplay && filter.PinnedKeys is { Count: > 0 };
@@ -113,23 +165,25 @@ public sealed class ProcessProjectionStabilizer
             // 3. Apply AUTO numeric light hysteresis when not hover-locked and not replaying
             if (!isHoverLocked && !isReplay && _prevVisibleKeys.Count > 0 && TryGetNumericSortMetric(fp.SortBy, out double epsilon))
             {
-                matchedOrdered = ApplyAutoHysteresisLocked(matchedOrdered, fp.SortBy, fp.SortDesc, epsilon, now);
+                ApplyAutoHysteresisLocked(matchedOrdered, fp.SortBy, fp.SortDesc, epsilon, now);
             }
             else
             {
                 _challengerLeadSinceMs.Clear();
             }
 
-            var matchedByKey = new Dictionary<string, ProcessEntry>(matchedOrdered.Count, StringComparer.Ordinal);
-            foreach (var p in matchedOrdered)
+            _reusableMatchedByKey.Clear();
+            for (int i = 0; i < matchedOrdered.Count; i++)
             {
-                matchedByKey[p.Key] = p;
+                var p = matchedOrdered[i];
+                _reusableMatchedByKey[p.Key] = p;
                 _graceLeavingSinceMs.Remove(p.Key);
             }
 
             int maxRows = Math.Clamp(filter.MaxRows, 20, 200);
             var selected = new List<ProcessEntry>(Math.Min(maxRows + 32, Math.Max(matchedOrdered.Count, 16)));
-            var included = new HashSet<string>(StringComparer.Ordinal);
+            _reusableIncluded.Clear();
+            var included = _reusableIncluded;
 
             if (isHoverLocked)
             {
@@ -138,7 +192,7 @@ public sealed class ProcessProjectionStabilizer
                 {
                     if (string.IsNullOrEmpty(key) || !included.Add(key)) continue;
 
-                    if (allByKey.TryGetValue(key, out var liveProc))
+                    if (_reusableAllByKey.TryGetValue(key, out var liveProc))
                     {
                         if (IsTerminatedLocked(key, liveProc.Pid))
                         {
@@ -146,14 +200,14 @@ public sealed class ProcessProjectionStabilizer
                             continue;
                         }
 
-                        if (matchedByKey.ContainsKey(key))
+                        if (_reusableMatchedByKey.ContainsKey(key))
                         {
-                            selected.Add(liveProc with { RowState = "pinned_hold" });
+                            selected.Add(liveProc.RowState == "pinned_hold" ? liveProc : liveProc with { RowState = "pinned_hold" });
                         }
                         else
                         {
                             _graceLeavingSinceMs.TryAdd(key, now);
-                            selected.Add(liveProc with { RowState = "grace_leaving" });
+                            selected.Add(liveProc.RowState == "grace_leaving" ? liveProc : liveProc with { RowState = "grace_leaving" });
                         }
                     }
                     else if (_lastKnownEntries.TryGetValue(key, out var lastKnown) && !IsTerminatedLocked(key, lastKnown.Pid))
@@ -180,38 +234,41 @@ public sealed class ProcessProjectionStabilizer
                 }
 
                 // Append remaining top matched rows up to maxRows
-                foreach (var p in matchedOrdered)
+                for (int i = 0; i < matchedOrdered.Count; i++)
                 {
                     if (selected.Count >= maxRows) break;
+                    var p = matchedOrdered[i];
                     if (included.Add(p.Key))
                     {
-                        selected.Add(p with { RowState = "normal" });
+                        selected.Add(p.RowState == "normal" ? p : p with { RowState = "normal" });
                     }
                 }
             }
             else
             {
                 // AUTO mode (or REPLAY)
-                foreach (var p in matchedOrdered)
+                for (int i = 0; i < matchedOrdered.Count; i++)
                 {
+                    var p = matchedOrdered[i];
                     if (selected.Count < maxRows)
                     {
-                        selected.Add(p with { RowState = "normal" });
+                        selected.Add(p.RowState == "normal" ? p : p with { RowState = "normal" });
                         included.Add(p.Key);
                     }
                     else if (!string.IsNullOrEmpty(filter.SelectedKey) && p.Key == filter.SelectedKey && included.Add(p.Key))
                     {
-                        selected.Add(p with { RowState = "normal" });
+                        selected.Add(p.RowState == "normal" ? p : p with { RowState = "normal" });
                     }
                 }
 
                 // Retain grace_leaving rows for 2500ms wall-clock (alive in OS, temporarily left filter; NEVER retain exited in AUTO!)
                 if (!isReplay)
                 {
-                    foreach (var prevKey in _prevVisibleKeys)
+                    for (int i = 0; i < _prevVisibleKeys.Count; i++)
                     {
+                        var prevKey = _prevVisibleKeys[i];
                         if (included.Contains(prevKey)) continue;
-                        if (!allByKey.TryGetValue(prevKey, out var liveProc))
+                        if (!_reusableAllByKey.TryGetValue(prevKey, out var liveProc))
                         {
                             // Exited process: AUTO mode never retains grace_exited
                             _graceLeavingSinceMs.Remove(prevKey);
@@ -232,7 +289,7 @@ public sealed class ProcessProjectionStabilizer
 
                         if (now - sinceMs <= GraceLeavingDurationMs)
                         {
-                            selected.Add(liveProc with { RowState = "grace_leaving" });
+                            selected.Add(liveProc.RowState == "grace_leaving" ? liveProc : liveProc with { RowState = "grace_leaving" });
                             included.Add(prevKey);
                         }
                         else
@@ -245,8 +302,10 @@ public sealed class ProcessProjectionStabilizer
 
             if (!isReplay)
             {
-                _prevVisibleKeys = selected.Select(p => p.Key).ToList();
-                PruneLastKnownLocked(allByKey, included);
+                _prevVisibleKeys.Clear();
+                for (int i = 0; i < selected.Count; i++)
+                    _prevVisibleKeys.Add(selected[i].Key);
+                PruneLastKnownLocked(_reusableAllByKey, included);
             }
 
             // 4. TailSummary strictly counts ONLY omitted items from matchedOrdered (not all OS processes)
@@ -255,8 +314,9 @@ public sealed class ProcessProjectionStabilizer
             double tailR = 0, tailW = 0, tailNetDown = 0, tailNetUp = 0, tailNetLoop = 0;
             int tailThreads = 0, tailHandles = 0, tailConns = 0;
 
-            foreach (var p in matchedOrdered)
+            for (int i = 0; i < matchedOrdered.Count; i++)
             {
+                var p = matchedOrdered[i];
                 if (included.Contains(p.Key)) continue;
                 tailCount++;
                 tailCpu += p.CpuPct;
@@ -396,6 +456,92 @@ public sealed class ProcessProjectionStabilizer
             .ThenBy(p => p.CreateTime);
     }
 
+    internal static void SortListInPlace(List<ProcessEntry> list, string? sortBy, bool sortDesc)
+    {
+        if (list.Count < 2) return;
+        string key = NormalizeSortBy(sortBy);
+        if (!ColumnComparers.TryGetValue((key, sortDesc), out var comparer))
+            comparer = ColumnComparers[("cpu", sortDesc)];
+        list.Sort(comparer);
+    }
+
+    private static Dictionary<(string Key, bool Desc), IComparer<ProcessEntry>> BuildColumnComparers()
+    {
+        string[] keys =
+        {
+            "name", "pid", "ppid", "cpu", "cpuUtil", "spark", "mem", "workingSet",
+            "commit", "commitRatio", "disk", "ioRead", "ioWrite", "netTotal", "netDown",
+            "netUp", "netLoopback", "netConns", "threads", "handles", "status", "risk",
+            "priority", "startTime", "publisher", "services", "exePath"
+        };
+        var dict = new Dictionary<(string Key, bool Desc), IComparer<ProcessEntry>>(keys.Length * 2);
+        foreach (string k in keys)
+        {
+            dict[(k, true)] = new ProcessColumnComparer(k, true);
+            dict[(k, false)] = new ProcessColumnComparer(k, false);
+        }
+        return dict;
+    }
+
+    private sealed class ProcessColumnComparer : IComparer<ProcessEntry>
+    {
+        private readonly string _key;
+        private readonly bool _desc;
+
+        public ProcessColumnComparer(string key, bool desc)
+        {
+            _key = key;
+            _desc = desc;
+        }
+
+        public int Compare(ProcessEntry? x, ProcessEntry? y)
+        {
+            if (ReferenceEquals(x, y)) return 0;
+            if (x is null) return -1;
+            if (y is null) return 1;
+
+            int cmp = _desc ? ComparePrimary(y, x, _key) : ComparePrimary(x, y, _key);
+            if (cmp != 0) return cmp;
+            cmp = y.CpuPct.CompareTo(x.CpuPct);
+            if (cmp != 0) return cmp;
+            cmp = x.Pid.CompareTo(y.Pid);
+            if (cmp != 0) return cmp;
+            return x.CreateTime.CompareTo(y.CreateTime);
+        }
+
+        private static int ComparePrimary(ProcessEntry a, ProcessEntry b, string key) => key switch
+        {
+            "name" => StringComparer.OrdinalIgnoreCase.Compare(a.Name, b.Name),
+            "pid" => a.Pid.CompareTo(b.Pid),
+            "ppid" => a.ParentPid.CompareTo(b.ParentPid),
+            "cpu" => a.CpuPct.CompareTo(b.CpuPct),
+            "cpuUtil" => a.CpuUtilityPct.CompareTo(b.CpuUtilityPct),
+            "spark" => GetSparkPeak(a).CompareTo(GetSparkPeak(b)),
+            "mem" => a.PrivateWsMb.CompareTo(b.PrivateWsMb),
+            "workingSet" => a.WorkingSetMb.CompareTo(b.WorkingSetMb),
+            "commit" => a.CommitMb.CompareTo(b.CommitMb),
+            "commitRatio" => a.CommitRatio.CompareTo(b.CommitRatio),
+            "disk" => (a.IoReadMbSec + a.IoWriteMbSec).CompareTo(b.IoReadMbSec + b.IoWriteMbSec),
+            "ioRead" => a.IoReadMbSec.CompareTo(b.IoReadMbSec),
+            "ioWrite" => a.IoWriteMbSec.CompareTo(b.IoWriteMbSec),
+            "netTotal" => a.NetTotalBytesSec.CompareTo(b.NetTotalBytesSec),
+            "netDown" => a.NetDownBytesSec.CompareTo(b.NetDownBytesSec),
+            "netUp" => a.NetUpBytesSec.CompareTo(b.NetUpBytesSec),
+            "netLoopback" => a.NetLoopbackBytesSec.CompareTo(b.NetLoopbackBytesSec),
+            "netConns" => a.ActiveConnections.CompareTo(b.ActiveConnections),
+            "threads" => a.Threads.CompareTo(b.Threads),
+            "handles" => a.Handles.CompareTo(b.Handles),
+            "status" => GetStatusRank(a).CompareTo(GetStatusRank(b)),
+            "risk" => GetRiskRank(a).CompareTo(GetRiskRank(b)),
+            "priority" => a.BasePriority.CompareTo(b.BasePriority),
+            "startTime" => a.CreateTime.CompareTo(b.CreateTime),
+            "publisher" => StringComparer.OrdinalIgnoreCase.Compare(a.Publisher, b.Publisher),
+            "services" => StringComparer.OrdinalIgnoreCase.Compare(a.ServicesSummary, b.ServicesSummary),
+            "exePath" => StringComparer.OrdinalIgnoreCase.Compare(a.ExePath, b.ExePath),
+            _ => a.CpuPct.CompareTo(b.CpuPct)
+        };
+    }
+
     public static string NormalizeSortBy(string? sortBy)
     {
         if (string.IsNullOrWhiteSpace(sortBy)) return "cpu";
@@ -442,12 +588,14 @@ public sealed class ProcessProjectionStabilizer
         _ => 0
     };
 
-    private List<ProcessEntry> FilterProcessesLocked(
+    private void FilterProcessesLocked(
         IReadOnlyList<ProcessEntry> all,
         TelemetryViewFilterSnapshot filter,
         long now,
-        bool isReplay)
+        bool isReplay,
+        List<ProcessEntry> result)
     {
+        result.Clear();
         string cat = filter.Category ?? "all";
         string search = (filter.Search ?? "").Trim();
         bool isPortSearch = search.StartsWith(':') && search.Length > 1;
@@ -463,10 +611,9 @@ public sealed class ProcessProjectionStabilizer
             !cluster.Equals("all", StringComparison.OrdinalIgnoreCase);
         bool hasCore = !hasCluster && filter.CoreFilterIndex >= 0;
 
-        var result = new List<ProcessEntry>(all.Count);
-
-        foreach (var p in all)
+        for (int i = 0; i < all.Count; i++)
         {
+            var p = all[i];
             // Category filter
             if (!string.IsNullOrEmpty(cat) && !cat.Equals("all", StringComparison.OrdinalIgnoreCase))
             {
@@ -552,28 +699,26 @@ public sealed class ProcessProjectionStabilizer
 
             result.Add(p);
         }
-
-        return result;
     }
 
-    private List<ProcessEntry> ApplyAutoHysteresisLocked(
+    private void ApplyAutoHysteresisLocked(
         List<ProcessEntry> sorted,
         string sortBy,
         bool sortDesc,
         double epsilon,
         long now)
     {
-        if (sorted.Count < 2) return sorted;
+        if (sorted.Count < 2) return;
 
-        var prevRank = new Dictionary<string, int>(_prevVisibleKeys.Count, StringComparer.Ordinal);
+        _reusablePrevRank.Clear();
         for (int i = 0; i < _prevVisibleKeys.Count; i++)
         {
-            prevRank[_prevVisibleKeys[i]] = i;
+            _reusablePrevRank[_prevVisibleKeys[i]] = i;
         }
 
         // Work on a mutable copy of top window (avoid O(N^2) on huge lists)
         int limit = Math.Min(sorted.Count, 120);
-        var activePairs = new HashSet<(string, string)>();
+        _reusableActivePairs.Clear();
 
         // Single bubble pass from top: if an item jumped immediately ahead of a previously higher-ranked item
         // by less than max(3%, epsilon) and hasn't held the lead for >= 1800ms, defer the swap.
@@ -582,8 +727,8 @@ public sealed class ProcessProjectionStabilizer
             var challenger = sorted[i];
             var incumbent = sorted[i + 1];
 
-            if (!prevRank.TryGetValue(challenger.Key, out int cPrev) ||
-                !prevRank.TryGetValue(incumbent.Key, out int iPrev))
+            if (!_reusablePrevRank.TryGetValue(challenger.Key, out int cPrev) ||
+                !_reusablePrevRank.TryGetValue(incumbent.Key, out int iPrev))
             {
                 continue;
             }
@@ -607,7 +752,7 @@ public sealed class ProcessProjectionStabilizer
                 continue;
             }
 
-            activePairs.Add(pair);
+            _reusableActivePairs.Add(pair);
             if (!_challengerLeadSinceMs.TryGetValue(pair, out long leadSince))
             {
                 leadSince = now;
@@ -627,13 +772,18 @@ public sealed class ProcessProjectionStabilizer
         }
 
         // Prune stale lead pairs
-        if (_challengerLeadSinceMs.Count > activePairs.Count)
+        if (_challengerLeadSinceMs.Count > _reusableActivePairs.Count)
         {
-            var stale = _challengerLeadSinceMs.Keys.Where(k => !activePairs.Contains(k)).ToList();
-            foreach (var k in stale) _challengerLeadSinceMs.Remove(k);
+            _reusablePrunePairs.Clear();
+            foreach (var k in _challengerLeadSinceMs.Keys)
+            {
+                if (!_reusableActivePairs.Contains(k))
+                    _reusablePrunePairs.Add(k);
+            }
+            for (int i = 0; i < _reusablePrunePairs.Count; i++)
+                _challengerLeadSinceMs.Remove(_reusablePrunePairs[i]);
+            _reusablePrunePairs.Clear();
         }
-
-        return sorted;
     }
 
     private static bool TryGetNumericSortMetric(string sortBy, out double epsilon)
@@ -696,13 +846,27 @@ public sealed class ProcessProjectionStabilizer
     {
         if (_terminatedKeys.Count > 0)
         {
-            var expired = _terminatedKeys.Where(kv => now - kv.Value > TerminatedMemoryDurationMs).Select(kv => kv.Key).ToList();
-            foreach (var k in expired) _terminatedKeys.Remove(k);
+            _reusablePruneStr.Clear();
+            foreach (var kv in _terminatedKeys)
+            {
+                if (now - kv.Value > TerminatedMemoryDurationMs)
+                    _reusablePruneStr.Add(kv.Key);
+            }
+            for (int i = 0; i < _reusablePruneStr.Count; i++)
+                _terminatedKeys.Remove(_reusablePruneStr[i]);
+            _reusablePruneStr.Clear();
         }
         if (_terminatedPids.Count > 0)
         {
-            var expired = _terminatedPids.Where(kv => now - kv.Value > TerminatedMemoryDurationMs).Select(kv => kv.Key).ToList();
-            foreach (var k in expired) _terminatedPids.Remove(k);
+            _reusablePruneUint.Clear();
+            foreach (var kv in _terminatedPids)
+            {
+                if (now - kv.Value > TerminatedMemoryDurationMs)
+                    _reusablePruneUint.Add(kv.Key);
+            }
+            for (int i = 0; i < _reusablePruneUint.Count; i++)
+                _terminatedPids.Remove(_reusablePruneUint[i]);
+            _reusablePruneUint.Clear();
         }
     }
 
@@ -710,8 +874,15 @@ public sealed class ProcessProjectionStabilizer
     {
         if (_lastKnownEntries.Count > allByKey.Count + 128)
         {
-            var dead = _lastKnownEntries.Keys.Where(k => !allByKey.ContainsKey(k) && !included.Contains(k)).ToList();
-            foreach (var k in dead) _lastKnownEntries.Remove(k);
+            _reusablePruneStr.Clear();
+            foreach (var k in _lastKnownEntries.Keys)
+            {
+                if (!allByKey.ContainsKey(k) && !included.Contains(k))
+                    _reusablePruneStr.Add(k);
+            }
+            for (int i = 0; i < _reusablePruneStr.Count; i++)
+                _lastKnownEntries.Remove(_reusablePruneStr[i]);
+            _reusablePruneStr.Clear();
         }
     }
 

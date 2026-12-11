@@ -136,6 +136,14 @@ public static class Kernel32Api
 
     [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool SetProcessWorkingSetSizeEx(
+        IntPtr hProcess,
+        nuint dwMinimumWorkingSetSize,
+        nuint dwMaximumWorkingSetSize,
+        uint Flags);
+
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool GetProcessHandleCount(IntPtr hProcess, out uint pdwHandleCount);
 
     [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true, CharSet = CharSet.Unicode)]

@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
+using System.Runtime;
 using System.Text;
 using System.Text.Json;
 using CoreSpec.Control;
@@ -289,6 +290,18 @@ public sealed class MainConsoleHost
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase
     };
 
+    private static readonly byte[] NotFoundBytes = Encoding.UTF8.GetBytes("Not Found");
+
+    private static readonly string[] DefaultVisibleProcessColumns =
+    {
+        "name", "pid", "cpu", "mem", "commit", "disk", "netTotal", "netConns"
+    };
+
+    private static readonly string[] SlimmedProcessColumns =
+    {
+        "exePath", "publisher", "description"
+    };
+
     private readonly SystemTelemetryEngine _engine;
     private readonly ProcessController _processCtrl;
     private readonly StartupManager _startupMgr;
@@ -317,10 +330,14 @@ public sealed class MainConsoleHost
 
     private readonly object _filterLock = new();
     private readonly TelemetryViewFilter _viewFilter = new();
+    private HashSet<string> _visibleProcessCols = new(DefaultVisibleProcessColumns, StringComparer.OrdinalIgnoreCase);
     private string _activeView = "overview";
     private volatile int _replayOffsetSec;
+    private long _lastPushedTimelineVersion = -1;
     private int _pushInFlightFlag;
     private int _fastPushInFlightFlag;
+    private volatile bool _windowMinimized;
+    private long _inactiveTrimEpoch;
     private bool _forceClosing;
     private bool _offscreenNoActivate;
     private Point? _offscreenOrigin;
@@ -342,6 +359,11 @@ public sealed class MainConsoleHost
     internal Action<string>? OutboundMessageObserverForTest { get; set; }
     internal Func<string, ControlActionResult>? OpenLogDirLauncherForTest { get; set; }
     internal Func<string?, string?, string?, ControlActionResult>? StartupOpenLocationHookForTest { get; set; }
+    internal Func<string?, ControlActionResult>? ProcessOpenLocationHookForTest { get; set; }
+    internal bool WindowMinimizedForTest => _windowMinimized;
+    internal void SetWindowMinimizedForTest(bool minimized) => _windowMinimized = minimized;
+    internal long LastPushedTimelineVersionForTest => Interlocked.Read(ref _lastPushedTimelineVersion);
+    internal IReadOnlyCollection<string> VisibleProcessColumnsForTest { get { lock (_filterLock) return _visibleProcessCols.ToArray(); } }
 
     private ElevatedHandoffSnapshot? _pendingHandoffSnapshot;
     private AutostartTakeoverSnapshot? _pendingTakeoverSnapshot;
@@ -432,6 +454,7 @@ public sealed class MainConsoleHost
             {
                 _viewFilter.IncludeCpuHist = handoffProcPref.Columns.Any(c =>
                     string.Equals(c.Id, "spark", StringComparison.OrdinalIgnoreCase) && c.Visible);
+                _visibleProcessCols = BuildVisibleProcessCols(handoffProcPref);
             }
         }
         else
@@ -448,6 +471,7 @@ public sealed class MainConsoleHost
                 savedProcDesc = procPref.SortDesc;
                 _viewFilter.IncludeCpuHist = procPref.Columns.Any(c =>
                     string.Equals(c.Id, "spark", StringComparison.OrdinalIgnoreCase) && c.Visible);
+                _visibleProcessCols = BuildVisibleProcessCols(procPref);
             }
 
             _viewFilter.SortBy = ElevatedHandoffArgs.NormalizeSortBy(initialSortBy ?? savedProcSort);
@@ -567,6 +591,7 @@ public sealed class MainConsoleHost
         try
         {
             CancelIdleTimer();
+            Interlocked.Increment(ref _inactiveTrimEpoch);
 
             if (focusPid.HasValue)
             {
@@ -602,8 +627,18 @@ public sealed class MainConsoleHost
             {
                 ShowFormRespectingMode();
                 _webView.Visible = true;
+                try { _webView.CoreWebView2.Resume(); } catch { }
+                _windowMinimized = false;
+                try
+                {
+                    _webView.CoreWebView2.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal;
+                }
+                catch
+                {
+                }
                 _state = L2LifecycleState.Active;
                 if (_webView != null) _webViewReady = true;
+                Interlocked.Exchange(ref _lastPushedTimelineVersion, -1);
                 string activeViewSnap;
                 lock (_filterLock) activeViewSnap = _activeView;
                 _engine.SetTier1Active(true);
@@ -665,7 +700,8 @@ public sealed class MainConsoleHost
 
     public void PushFastFrame(FastTelemetrySnapshot fast)
     {
-        if (_state != L2LifecycleState.Active || !_webViewReady || _replayOffsetSec > 0 || _engine.IsPaused)
+        bool canPush = (_state == L2LifecycleState.Active && _webViewReady) || OutboundMessageObserverForTest != null;
+        if (!canPush || _windowMinimized || _replayOffsetSec > 0 || _engine.IsPaused)
             return;
         if (Interlocked.CompareExchange(ref _fastPushInFlightFlag, 1, 0) != 0)
             return;
@@ -694,23 +730,45 @@ public sealed class MainConsoleHost
 
     public void PushLiveFrame(FullCapturedFrame frame)
     {
-        if (_state != L2LifecycleState.Active || !_webViewReady || _replayOffsetSec > 0 || _engine.IsPaused)
-            return;
+        _ = PushLiveFrameInternalAsync(frame);
+    }
+
+    internal Task PushLiveFrameForTestAsync(FullCapturedFrame frame) =>
+        PushLiveFrameInternalAsync(frame) ?? Task.CompletedTask;
+
+    private Task? PushLiveFrameInternalAsync(FullCapturedFrame frame)
+    {
+        bool canPush = (_state == L2LifecycleState.Active && _webViewReady) || OutboundMessageObserverForTest != null;
+        if (!canPush || _windowMinimized || _replayOffsetSec > 0 || _engine.IsPaused)
+            return null;
         if (Interlocked.CompareExchange(ref _pushInFlightFlag, 1, 0) != 0)
-            return;
+            return null;
 
         TelemetryViewFilterSnapshot filterSnap = CloneFilterSnapshot(clearResetFlag: true);
+        HashSet<string> visibleCols = CloneVisibleProcessCols();
 
-        _ = Task.Run(() =>
+        return Task.Run(() =>
         {
             try
             {
-                if (_state != L2LifecycleState.Active || !_webViewReady || _replayOffsetSec > 0 || _engine.IsPaused)
+                bool stillCanPush = (_state == L2LifecycleState.Active && _webViewReady) || OutboundMessageObserverForTest != null;
+                if (!stillCanPush || _windowMinimized || _replayOffsetSec > 0 || _engine.IsPaused)
                     return;
-                int suspendedCount = _processCtrl.GetAliveSuspendedLedger(frame.AllProcesses).Count;
+                int suspendedCount = _processCtrl.GetCachedSuspendedCount() > 0
+                    ? _processCtrl.GetAliveSuspendedLedger(frame.AllProcesses).Count
+                    : 0;
                 var snap = _engine.BuildSnapshot(filterSnap, 0, suspendedCount);
-                string json = JsonSerializer.Serialize(new { type = "telemetry", data = snap }, JsonOpts);
+                long lastTlVer = Interlocked.Read(ref _lastPushedTimelineVersion);
+                bool timelineUnchanged = lastTlVer >= 0 && snap.TimelineVersion == lastTlVer;
+                var slimSnap = SlimLiveSnapshot(snap, filterSnap, visibleCols, timelineUnchanged);
+                string json = timelineUnchanged
+                    ? JsonSerializer.Serialize(new { type = "telemetry", data = slimSnap, timelineUnchanged = true }, JsonOpts)
+                    : JsonSerializer.Serialize(new { type = "telemetry", data = slimSnap }, JsonOpts);
                 PostRawJsonToUi(json);
+                if (!timelineUnchanged)
+                {
+                    Interlocked.CompareExchange(ref _lastPushedTimelineVersion, snap.TimelineVersion, lastTlVer);
+                }
             }
             catch
             {
@@ -720,6 +778,111 @@ public sealed class MainConsoleHost
                 Interlocked.Exchange(ref _pushInFlightFlag, 0);
             }
         });
+    }
+
+    internal static TelemetrySnapshot SlimLiveSnapshot(
+        TelemetrySnapshot snap,
+        TelemetryViewFilterSnapshot filterSnap,
+        IReadOnlySet<string> visibleCols,
+        bool timelineUnchanged)
+    {
+        var timelineOut = timelineUnchanged ? Array.Empty<HistoryTickSummary>() : snap.Timeline;
+        bool isOverview = string.Equals(filterSnap.ActiveView, "overview", StringComparison.OrdinalIgnoreCase);
+
+        if (!isOverview)
+        {
+            return timelineUnchanged ? snap with { Timeline = timelineOut } : snap;
+        }
+
+        var diskOut = snap.Disk.Drives.Count > 0
+            ? snap.Disk with { Drives = Array.Empty<DiskDriveTelemetry>() }
+            : snap.Disk;
+        var netOut = snap.Network.Adapters.Count > 0
+            ? snap.Network with { Adapters = Array.Empty<NetworkAdapterTelemetry>() }
+            : snap.Network;
+
+        bool keepExePath = visibleCols.Contains("exePath");
+        bool keepPublisher = visibleCols.Contains("publisher");
+        bool keepDescription = visibleCols.Contains("description");
+
+        IReadOnlyList<ProcessEntry> procsOut = snap.Processes;
+        if (!(keepExePath && keepPublisher && keepDescription) && snap.Processes.Count > 0)
+        {
+            var slimList = new List<ProcessEntry>(snap.Processes.Count);
+            string? selectedKey = snap.SelectedProcess?.Key ?? filterSnap.SelectedKey;
+            for (int i = 0; i < snap.Processes.Count; i++)
+            {
+                var p = snap.Processes[i];
+                if (!string.IsNullOrEmpty(selectedKey) && string.Equals(p.Key, selectedKey, StringComparison.Ordinal))
+                {
+                    slimList.Add(p);
+                    continue;
+                }
+
+                bool stripExe = !keepExePath && p.ExePath.Length > 0;
+                bool stripPub = !keepPublisher && p.Publisher.Length > 0;
+                bool stripDesc = !keepDescription && p.Description.Length > 0;
+                if (stripExe || stripPub || stripDesc)
+                {
+                    slimList.Add(p with
+                    {
+                        ExePath = keepExePath ? p.ExePath : "",
+                        Publisher = keepPublisher ? p.Publisher : "",
+                        Description = keepDescription ? p.Description : ""
+                    });
+                }
+                else
+                {
+                    slimList.Add(p);
+                }
+            }
+            procsOut = slimList;
+        }
+
+        return snap with
+        {
+            Disk = diskOut,
+            Network = netOut,
+            Processes = procsOut,
+            Timeline = timelineOut
+        };
+    }
+
+    private HashSet<string> CloneVisibleProcessCols()
+    {
+        lock (_filterLock)
+        {
+            return new HashSet<string>(_visibleProcessCols, StringComparer.OrdinalIgnoreCase);
+        }
+    }
+
+    private static HashSet<string> BuildVisibleProcessCols(TablePref? pref)
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (pref != null && pref.Columns.Count > 0)
+        {
+            foreach (var c in pref.Columns)
+            {
+                if (c != null && c.Visible && !string.IsNullOrWhiteSpace(c.Id))
+                    set.Add(c.Id.Trim());
+            }
+        }
+        if (set.Count == 0)
+        {
+            foreach (string col in DefaultVisibleProcessColumns)
+                set.Add(col);
+        }
+        return set;
+    }
+
+    private static bool IsAnySlimmedColumnRevealed(IReadOnlySet<string> prevCols, IReadOnlySet<string> nextCols)
+    {
+        foreach (string col in SlimmedProcessColumns)
+        {
+            if (!prevCols.Contains(col) && nextCols.Contains(col))
+                return true;
+        }
+        return false;
     }
 
     private TelemetryViewFilterSnapshot CloneFilterSnapshot(bool clearResetFlag)
@@ -759,6 +922,7 @@ public sealed class MainConsoleHost
             if (_state != L2LifecycleState.Active) return;
 
             _webViewReady = false;
+            _windowMinimized = false;
             CaptureFormGeometry(debouncePersist: false);
             PostJsonToUi(new { type = "lifecycle", state = "paused" });
             _engine.SetTier1Active(false);
@@ -790,9 +954,13 @@ public sealed class MainConsoleHost
             {
                 await DisposeWebViewLockedAsync();
             }
-            else if (settings.L2IdleDisposeSec > 0)
+            else
             {
-                StartIdleTimer(settings.L2IdleDisposeSec);
+                if (settings.L2IdleDisposeSec > 0)
+                {
+                    StartIdleTimer(settings.L2IdleDisposeSec);
+                }
+                ScheduleInactiveMemoryTrim(Interlocked.Increment(ref _inactiveTrimEpoch));
             }
         }
         finally
@@ -820,6 +988,8 @@ public sealed class MainConsoleHost
         // Never call Task.GetAwaiter().GetResult() on a captured UI SynchronizationContext (causes STA deadlock).
         _forceClosing = true;
         _webViewReady = false;
+        _windowMinimized = false;
+        Interlocked.Increment(ref _inactiveTrimEpoch);
         CancelIdleTimer();
         CaptureFormGeometry(debouncePersist: false);
         FlushPendingWorkspaceState();
@@ -894,9 +1064,25 @@ public sealed class MainConsoleHost
         }
     }
 
+    internal static string BuildWebViewBrowserArguments(bool hardwareGpuAccel)
+    {
+        const string commonArgs =
+            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,BackForwardCache,Translate,OptimizationHints,MediaRouter,AutofillServerCommunication,HeavyAdIntervention,InterestFeedContentSuggestions,PaintHolding " +
+            "--disable-extensions --disable-background-networking --disable-component-update --disable-sync --disable-default-apps " +
+            "--disable-domain-reliability --metrics-recording-only --no-first-run --disk-cache-size=1 --media-cache-size=1 " +
+            "--js-flags=\"--optimize-for-size --max-old-space-size=128\"";
+
+        return hardwareGpuAccel
+            ? commonArgs + " --disable-gpu-shader-disk-cache"
+            : "--disable-gpu --disable-gpu-compositing " + commonArgs;
+    }
+
     private async Task InitializeFreshWebViewLockedAsync()
     {
         _webViewReady = false;
+        _windowMinimized = false;
+        Interlocked.Increment(ref _inactiveTrimEpoch);
+        Interlocked.Exchange(ref _lastPushedTimelineVersion, -1);
         _state = L2LifecycleState.Initializing;
         _uiReadyTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -906,13 +1092,15 @@ public sealed class MainConsoleHost
             string effectiveTheme = SystemThemeHelper.ResolveEffectiveTheme(settings);
             var pal = DesignTokenPaletteLoader.Load(_assets, settings.Palette, effectiveTheme, settings.A11y);
 
-            string browserArgs = settings.HardwareGpuAccel
-                ? "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"
-                : "--disable-gpu --disable-gpu-compositing --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
+            string browserArgs = BuildWebViewBrowserArguments(settings.HardwareGpuAccel);
 
             string userDataDir = AppPaths.GetWebView2UserDataDir(_engine.IsElevated);
             Directory.CreateDirectory(userDataDir);
-            var envOpts = new CoreWebView2EnvironmentOptions(browserArgs);
+            var envOpts = new CoreWebView2EnvironmentOptions(browserArgs)
+            {
+                EnableTrackingPrevention = false,
+                AreBrowserExtensionsEnabled = false
+            };
             _env = await CoreWebView2Environment.CreateAsync(null, userDataDir, envOpts);
 
             _browserExitTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -984,7 +1172,11 @@ public sealed class MainConsoleHost
 
             _form.FormClosing += OnFormClosing;
             _form.Move += (_, _) => CaptureFormGeometry(debouncePersist: true);
-            _form.Resize += (_, _) => CaptureFormGeometry(debouncePersist: true);
+            _form.Resize += (_, _) =>
+            {
+                CaptureFormGeometry(debouncePersist: true);
+                HandleFormResizeState();
+            };
 
             _webView = new WebView2
             {
@@ -1002,7 +1194,7 @@ public sealed class MainConsoleHost
             _engine.SetOwnedWebViewBrowserPid(_browserPid);
             _logger.Info("WebView2", $"Initialized browserPid={_browserPid} gpuAccel={settings.HardwareGpuAccel}");
 
-            // Strict security hardening
+            // Strict security hardening & low-overhead WebView2 settings
             core.Settings.AreHostObjectsAllowed = false;
             core.Settings.AreDefaultContextMenusEnabled = false;
             core.Settings.AreDevToolsEnabled = false;
@@ -1011,6 +1203,11 @@ public sealed class MainConsoleHost
             core.Settings.IsGeneralAutofillEnabled = false;
             core.Settings.IsPasswordAutosaveEnabled = false;
             core.Settings.AreBrowserAcceleratorKeysEnabled = false;
+            core.Settings.IsReputationCheckingRequired = false;
+            core.Settings.IsPinchZoomEnabled = false;
+            core.Settings.IsSwipeNavigationEnabled = false;
+            core.Settings.AreDefaultScriptDialogsEnabled = false;
+            core.Settings.IsBuiltInErrorPageEnabled = false;
 
             core.AddWebResourceRequestedFilter(VirtualOrigin + "/*", CoreWebView2WebResourceContext.All);
             core.WebResourceRequested += OnWebResourceRequested;
@@ -1119,16 +1316,14 @@ public sealed class MainConsoleHost
         string rel = uri.AbsolutePath.TrimStart('/');
         if (string.IsNullOrEmpty(rel)) rel = "index.html";
 
-        if (_assets.TryReadBytes(rel, out byte[] bytes, out string contentType))
+        if (_assets.TryOpenStream(rel, out Stream? stream, out string contentType) && stream != null)
         {
-            // Fresh non-disposed MemoryStream handed cleanly to WebView2 (avoids ObjectDisposedException on async read)
-            var stream = new MemoryStream(bytes, writable: false);
             string headers = $"Content-Type: {contentType}\r\nContent-Security-Policy: {StrictCsp}\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store";
             e.Response = _env.CreateWebResourceResponse(stream, 200, "OK", headers);
         }
         else
         {
-            var notFound = new MemoryStream(Encoding.UTF8.GetBytes("Not Found"), writable: false);
+            var notFound = new MemoryStream(NotFoundBytes, writable: false);
             e.Response = _env.CreateWebResourceResponse(notFound, 404, "Not Found", "Content-Type: text/plain; charset=utf-8");
         }
     }
@@ -1180,6 +1375,12 @@ public sealed class MainConsoleHost
                 {
                     _uiReadyTcs?.TrySetResult(true);
                     var settings = _settingsStore.Load();
+                    var initCols = BuildVisibleProcessCols(settings.TablePrefs.TryGetValue("process", out var readyProcPref) ? readyProcPref : null);
+                    lock (_filterLock)
+                    {
+                        _visibleProcessCols = initCols;
+                    }
+                    Interlocked.Exchange(ref _lastPushedTimelineVersion, -1);
                     string effectiveTheme = SystemThemeHelper.ResolveEffectiveTheme(settings);
                     var autoStartDto = _autoStartMgr.GetStatus().ToClientDto();
                     string elevationCap = TokenPrivilegeHelper.GetElevationCapabilityString();
@@ -1262,7 +1463,9 @@ public sealed class MainConsoleHost
                 {
                     string prevActiveView;
                     string nextActiveView;
+                    int prevReplayOffset;
                     int nextReplayOffset;
+                    bool revealedSlimCol = false;
                     uint? syncSelPid = null;
                     long? syncSelCt = null;
                     bool shouldSyncSelectedProcess = false;
@@ -1270,6 +1473,7 @@ public sealed class MainConsoleHost
                     lock (_filterLock)
                     {
                         prevActiveView = _activeView;
+                        prevReplayOffset = _replayOffsetSec;
                         if (payload.ValueKind == JsonValueKind.Object)
                         {
                             string? rawView = null;
@@ -1325,6 +1529,21 @@ public sealed class MainConsoleHost
                                 _viewFilter.NetSortDesc = nsd.GetBoolean();
                             if (payload.TryGetProperty("includeCpuHist", out var ich) && (ich.ValueKind == JsonValueKind.True || ich.ValueKind == JsonValueKind.False))
                                 _viewFilter.IncludeCpuHist = ich.GetBoolean();
+                            if (payload.TryGetProperty("visibleColumns", out var vc) && vc.ValueKind == JsonValueKind.Array)
+                            {
+                                var nextCols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                                foreach (var item in vc.EnumerateArray())
+                                {
+                                    if (item.ValueKind == JsonValueKind.String)
+                                    {
+                                        string? colId = item.GetString()?.Trim();
+                                        if (!string.IsNullOrEmpty(colId))
+                                            nextCols.Add(colId);
+                                    }
+                                }
+                                revealedSlimCol = IsAnySlimmedColumnRevealed(_visibleProcessCols, nextCols);
+                                _visibleProcessCols = nextCols;
+                            }
                             if (payload.TryGetProperty("pinnedKeys", out var pk) && pk.ValueKind == JsonValueKind.Array)
                             {
                                 _viewFilter.PinnedKeys.Clear();
@@ -1358,6 +1577,13 @@ public sealed class MainConsoleHost
                     bool wasHardware = string.Equals(prevActiveView, "hardware", StringComparison.OrdinalIgnoreCase);
                     bool isHardware = string.Equals(nextActiveView, "hardware", StringComparison.OrdinalIgnoreCase);
 
+                    if (!string.Equals(prevActiveView, nextActiveView, StringComparison.OrdinalIgnoreCase) ||
+                        prevReplayOffset != nextReplayOffset ||
+                        revealedSlimCol)
+                    {
+                        Interlocked.Exchange(ref _lastPushedTimelineVersion, -1);
+                    }
+
                     _engine.SetActiveView(nextActiveView);
                     SetHardwareViewState(isHardware);
                     if (nextActiveView == "network") _engine.RequestImmediateConnectionRefresh();
@@ -1366,6 +1592,10 @@ public sealed class MainConsoleHost
                     long hwEpoch = shouldPrimeHardware ? Interlocked.Increment(ref _hwViewEpoch) : 0;
 
                     var filterSnap = CloneFilterSnapshot(clearResetFlag: true);
+                    _engine.SetPortSearchActive(
+                        nextReplayOffset == 0 &&
+                        !string.IsNullOrEmpty(filterSnap.Search) &&
+                        filterSnap.Search.TrimStart().StartsWith(':'));
                     var snap = await Task.Run(() =>
                     {
                         if (shouldPrimeHardware)
@@ -1377,6 +1607,10 @@ public sealed class MainConsoleHost
                         return _engine.BuildSnapshot(filterSnap, nextReplayOffset, suspendedCount);
                     });
                     PostReply(reqId, true, "OK", 0, "updated", snap);
+                    if (revealedSlimCol && nextReplayOffset == 0)
+                    {
+                        PushSnapshotObjectIfActive(snap);
+                    }
                     break;
                 }
 
@@ -1393,6 +1627,7 @@ public sealed class MainConsoleHost
                         nextReplayOffset = _replayOffsetSec;
                     }
 
+                    Interlocked.Exchange(ref _lastPushedTimelineVersion, -1);
                     bool isHardware = string.Equals(nextActiveView, "hardware", StringComparison.OrdinalIgnoreCase);
                     _engine.SetActiveView(nextActiveView);
                     SetHardwareViewState(isHardware);
@@ -1643,7 +1878,36 @@ public sealed class MainConsoleHost
                 case "process.openLocation":
                 {
                     string exePath = GetString(payload, "exePath");
-                    var res = await Task.Run(() => _processCtrl.OpenFileLocation(exePath));
+                    uint pid = GetUInt(payload, "pid");
+                    long ct = GetLong(payload, "createTime");
+                    var res = await Task.Run(() =>
+                    {
+                        if (string.IsNullOrWhiteSpace(exePath) && pid > 4)
+                        {
+                            var allProcs = _engine.GetLatestRawFrame()?.AllProcesses;
+                            if (allProcs != null)
+                            {
+                                for (int i = 0; i < allProcs.Count; i++)
+                                {
+                                    var p = allProcs[i];
+                                    if (p.Pid == pid && (ct <= 0 || p.CreateTime == ct))
+                                    {
+                                        if (!string.IsNullOrWhiteSpace(p.ExePath))
+                                            exePath = p.ExePath;
+                                        break;
+                                    }
+                                }
+                            }
+                            if (string.IsNullOrWhiteSpace(exePath))
+                            {
+                                exePath = _engine.TryResolveExePath(pid, ct) ?? _processCtrl.TryResolveExePath(pid, ct) ?? "";
+                            }
+                        }
+
+                        return ProcessOpenLocationHookForTest != null
+                            ? ProcessOpenLocationHookForTest(exePath)
+                            : _processCtrl.OpenFileLocation(exePath);
+                    });
                     PostControlResult(reqId, res);
                     break;
                 }
@@ -1809,18 +2073,27 @@ public sealed class MainConsoleHost
 
                     _engine.SetSampleIntervalMs(saved.SampleIntervalMs);
                     _engine.SetNetTraceMode(saved.NetTraceMode);
+                    bool revealedSlimCol = false;
                     if (saved.TablePrefs.TryGetValue("process", out var savedProcPref) &&
                         savedProcPref.Columns.Count > 0)
                     {
                         bool sparkVisible = savedProcPref.Columns.Any(c =>
                             string.Equals(c.Id, "spark", StringComparison.OrdinalIgnoreCase) && c.Visible);
+                        var nextCols = BuildVisibleProcessCols(savedProcPref);
                         lock (_filterLock)
                         {
                             _viewFilter.IncludeCpuHist = sparkVisible;
+                            revealedSlimCol = IsAnySlimmedColumnRevealed(_visibleProcessCols, nextCols);
+                            _visibleProcessCols = nextCols;
                         }
                     }
                     _uiSync.Post(_ => _onSettingsChanged(saved), null);
                     PostReply(reqId, true, "OK", 0, "设置已保存", saved);
+                    if (revealedSlimCol)
+                    {
+                        Interlocked.Exchange(ref _lastPushedTimelineVersion, -1);
+                        PushCurrentSnapshotImmediate();
+                    }
                     break;
                 }
 
@@ -2620,28 +2893,140 @@ public sealed class MainConsoleHost
 
     private void PushSnapshotObjectIfActive(TelemetrySnapshot snap)
     {
-        if ((_state != L2LifecycleState.Active || !_webViewReady) && OutboundMessageObserverForTest == null)
+        if ((_state != L2LifecycleState.Active || !_webViewReady || _windowMinimized) && OutboundMessageObserverForTest == null)
             return;
+        Interlocked.Exchange(ref _lastPushedTimelineVersion, -1);
         string json = JsonSerializer.Serialize(new { type = "telemetry", data = snap, forceRefresh = true }, JsonOpts);
         PostRawJsonToUi(json);
+        if (!snap.IsReplay)
+        {
+            Interlocked.CompareExchange(ref _lastPushedTimelineVersion, snap.TimelineVersion, -1);
+        }
     }
 
     private void PushCurrentSnapshotImmediate()
     {
-        if ((_state != L2LifecycleState.Active || !_webViewReady) && OutboundMessageObserverForTest == null)
+        if ((_state != L2LifecycleState.Active || !_webViewReady || _windowMinimized) && OutboundMessageObserverForTest == null)
             return;
 
+        Interlocked.Exchange(ref _lastPushedTimelineVersion, -1);
         var filterSnap = CloneFilterSnapshot(clearResetFlag: true);
         int offset = _replayOffsetSec;
         _ = Task.Run(() =>
         {
             try
             {
+                if ((_state != L2LifecycleState.Active || !_webViewReady || _windowMinimized) && OutboundMessageObserverForTest == null)
+                    return;
                 var rawProcs = _engine.GetLatestRawFrame()?.AllProcesses;
+                if (offset == 0 && (rawProcs == null || rawProcs.Count == 0))
+                {
+                    var sampled = _engine.SampleOnce(forceProcessScan: true);
+                    rawProcs = sampled.AllProcesses;
+                }
                 int suspendedCount = _processCtrl.GetAliveSuspendedLedger(rawProcs is { Count: > 0 } ? rawProcs : null).Count;
                 var snap = _engine.BuildSnapshot(filterSnap, offset, suspendedCount);
                 string json = JsonSerializer.Serialize(new { type = "telemetry", data = snap, forceRefresh = true }, JsonOpts);
                 PostRawJsonToUi(json);
+                if (offset == 0 && !snap.IsReplay)
+                {
+                    Interlocked.CompareExchange(ref _lastPushedTimelineVersion, snap.TimelineVersion, -1);
+                }
+            }
+            catch
+            {
+            }
+        });
+    }
+
+    private void HandleFormResizeState()
+    {
+        if (_offscreenNoActivate || _form == null || _form.IsDisposed)
+            return;
+
+        bool isMin = _form.WindowState == FormWindowState.Minimized;
+        if (isMin)
+        {
+            if (!_windowMinimized)
+            {
+                _windowMinimized = true;
+                SetHardwareViewState(false);
+                _engine.SetTier1Active(false);
+                if (_state == L2LifecycleState.Active && _webView?.CoreWebView2 != null)
+                {
+                    try
+                    {
+                        _webView.CoreWebView2.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low;
+                    }
+                    catch
+                    {
+                    }
+                }
+            }
+        }
+        else if (_windowMinimized)
+        {
+            _windowMinimized = false;
+            if (_state == L2LifecycleState.Active)
+            {
+                if (_webView?.CoreWebView2 != null)
+                {
+                    try
+                    {
+                        _webView.CoreWebView2.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal;
+                    }
+                    catch
+                    {
+                    }
+                }
+                string activeViewSnap;
+                lock (_filterLock) activeViewSnap = _activeView;
+                _engine.SetTier1Active(true);
+                _engine.SetActiveView(activeViewSnap);
+                bool isHw = string.Equals(activeViewSnap, "hardware", StringComparison.OrdinalIgnoreCase);
+                SetHardwareViewState(isHw);
+                if (string.Equals(activeViewSnap, "network", StringComparison.OrdinalIgnoreCase))
+                {
+                    _engine.RequestImmediateConnectionRefresh();
+                }
+                Interlocked.Exchange(ref _lastPushedTimelineVersion, -1);
+                if (isHw)
+                {
+                    long epoch = Interlocked.Increment(ref _hwViewEpoch);
+                    PrimeHardwareSensorsAndPushAsync(epoch);
+                }
+                else
+                {
+                    PushCurrentSnapshotImmediate();
+                }
+            }
+        }
+    }
+
+    private void ScheduleInactiveMemoryTrim(long epoch)
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(2000).ConfigureAwait(false);
+                if (Interlocked.Read(ref _inactiveTrimEpoch) != epoch) return;
+                if (_forceClosing || _state == L2LifecycleState.Active || _engine.IsTier1OrFlyoutActive) return;
+
+                GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+                GC.Collect(2, GCCollectionMode.Optimized, blocking: false, compacting: true);
+
+                if (Interlocked.Read(ref _inactiveTrimEpoch) != epoch) return;
+                if (_forceClosing || _state == L2LifecycleState.Active || _engine.IsTier1OrFlyoutActive) return;
+
+                if (_state is L2LifecycleState.Unloaded or L2LifecycleState.Suspended)
+                {
+                    Kernel32Api.SetProcessWorkingSetSizeEx(
+                        Kernel32Api.GetCurrentProcess(),
+                        unchecked((nuint)(nint)(-1)),
+                        unchecked((nuint)(nint)(-1)),
+                        0);
+                }
             }
             catch
             {
@@ -2730,6 +3115,7 @@ public sealed class MainConsoleHost
     private async Task DisposeWebViewLockedAsync()
     {
         _webViewReady = false;
+        _windowMinimized = false;
         CancelIdleTimer();
         CaptureFormGeometry(debouncePersist: false);
         FlushPendingWorkspaceState();
@@ -2776,6 +3162,10 @@ public sealed class MainConsoleHost
         _engine.SetOwnedWebViewBrowserPid(0);
         _state = L2LifecycleState.Unloaded;
         _logger.Info("WebView2", $"Fully unloaded browserPid={pidToWait} and returned to Unloaded state.");
+        if (!_forceClosing)
+        {
+            ScheduleInactiveMemoryTrim(Interlocked.Increment(ref _inactiveTrimEpoch));
+        }
     }
 
     private async Task WaitForBrowserExitLockedAsync(uint pidOverride = 0)

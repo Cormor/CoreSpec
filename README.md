@@ -24,10 +24,12 @@
 
 ## 构建与交付形态
 
-- **交付产物**：Windows x64 自包含免安装单文件 `dist/CoreSpec.exe`（`.NET 6.0` x64 `WinExe`，`asInvoker` 清单无黑框，内嵌全部原生依赖与前端资源，复用系统 WebView2 Runtime）。
+- **交付产物**：Windows x64 自包含免安装单文件 `dist/CoreSpec.exe`（`.NET 6.0` x64 `WinExe` `1.3.0`，`asInvoker` 清单无黑框，内嵌全部原生依赖与前端资源，复用系统 WebView2 Runtime）；默认启用程序集级裁剪（`PublishTrimmed=true` + `TrimMode=copyused` + `TrimmerDefaultAction=copyused`，仅剥离未引用程序集并完整保留已用 WinForms / WebView2 / BCL / `CoreSpec*` 成员，显式保留 `BuiltInComInteropSupport=true` 与 `System.Text.Json` 反射根，关闭 Release 内嵌调试符号并移除未用 `WebView2.Wpf`、5 个 WPF 原生 DLL、3 个 WinForms 设计器 DLL 与非中英/非 WinForms 卫星资源）及托管堆守恒配置（`System.GC.ConserveMemory=7`、`System.GC.RetainVM=false`）。
 - **构建命令**（Windows PowerShell）：
   ```powershell
   .\scripts\build.ps1
+  # 可选回退：关闭 IL 裁剪但仍剥离 WPF / 设计器 / 多余卫星资源
+  .\scripts\build.ps1 -DisableTrim
   ```
 - **数据与缓存落点**：
   - 用户配置与挂起账本：`%USERPROFILE%\.lixing\corespec\`

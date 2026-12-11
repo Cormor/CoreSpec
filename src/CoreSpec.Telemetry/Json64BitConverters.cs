@@ -1,3 +1,4 @@
+using System.Buffers.Text;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -39,7 +40,15 @@ public sealed class Int64StringJsonConverter : JsonConverter<long>
 
     public override void Write(Utf8JsonWriter writer, long value, JsonSerializerOptions options)
     {
-        writer.WriteStringValue(value.ToString(CultureInfo.InvariantCulture));
+        Span<byte> buf = stackalloc byte[24];
+        if (Utf8Formatter.TryFormat(value, buf, out int written))
+        {
+            writer.WriteStringValue(buf[..written]);
+        }
+        else
+        {
+            writer.WriteStringValue(value.ToString(CultureInfo.InvariantCulture));
+        }
     }
 }
 
@@ -77,6 +86,14 @@ public sealed class UInt64StringJsonConverter : JsonConverter<ulong>
 
     public override void Write(Utf8JsonWriter writer, ulong value, JsonSerializerOptions options)
     {
-        writer.WriteStringValue(value.ToString(CultureInfo.InvariantCulture));
+        Span<byte> buf = stackalloc byte[24];
+        if (Utf8Formatter.TryFormat(value, buf, out int written))
+        {
+            writer.WriteStringValue(buf[..written]);
+        }
+        else
+        {
+            writer.WriteStringValue(value.ToString(CultureInfo.InvariantCulture));
+        }
     }
 }

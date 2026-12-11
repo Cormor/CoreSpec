@@ -95,7 +95,8 @@ public sealed class TrayApplicationContext : ApplicationContext
     private NativeThemePalette _palette;
     private bool _taskbarLight;
     private long _lastTrayRenderTickMs;
-    private string _lastTrayHealth = "";
+    private volatile string _lastTrayHealth = "";
+    private volatile bool _flyoutVisible;
 
     private readonly TrayIconRenderer _trayRenderer;
     private readonly NotifyIcon _notifyIcon;
@@ -172,7 +173,11 @@ public sealed class TrayApplicationContext : ApplicationContext
 
         _flyout.OpenMainConsoleRequested += () => OpenMainConsole(null, 0);
         _flyout.LocateProcessRequested += (pid, ct) => OpenMainConsole(pid, ct);
-        _flyout.VisibilityStateChanged += visible => _engine.SetFlyoutVisible(visible);
+        _flyout.VisibilityStateChanged += visible =>
+        {
+            _flyoutVisible = visible;
+            _engine.SetFlyoutVisible(visible);
+        };
         _flyout.SortChanged += sort =>
         {
             _settings = _settingsStore.Update(s => s.Workspace.FlyoutSortBy = sort);
@@ -323,6 +328,7 @@ public sealed class TrayApplicationContext : ApplicationContext
     {
         if (_flyout.Visible)
         {
+            _flyoutVisible = false;
             _flyout.HideHud();
             return;
         }
@@ -331,6 +337,7 @@ public sealed class TrayApplicationContext : ApplicationContext
             return;
 
         // Ensure fresh full-process Top-5 snapshot before displaying L1 flyout
+        _flyoutVisible = true;
         _engine.SetFlyoutVisible(true);
         _flyout.SetPaused(_engine.IsPaused);
         var raw = _engine.GetLatestRawFrame();
@@ -451,6 +458,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _flyout.SetSortBy(snap.FlyoutSortBy);
         // MUST set Pinned BEFORE ShowNearTray so dismiss hooks are not installed if pinned!
         _flyout.SetPinned(snap.FlyoutPinned);
+        _flyoutVisible = true;
         _engine.SetFlyoutVisible(true);
         var frame = _engine.SampleOnce(forceProcessScan: true);
         _flyout.UpdateTelemetry(frame, _engine.GetTopProcessesForFlyout(_flyout.ActiveSort, 5));
@@ -508,16 +516,26 @@ public sealed class TrayApplicationContext : ApplicationContext
     private void OnTelemetryFrameCaptured(FullCapturedFrame frame)
     {
         if (_exiting) return;
-        _uiSync.Post(_ =>
+        _mainConsole?.PushLiveFrame(frame);
+
+        long now = Environment.TickCount64;
+        long lastTrayTick = Volatile.Read(ref _lastTrayRenderTickMs);
+        string health = frame.HealthLevel ?? "healthy";
+        bool healthJumped = !string.Equals(health, _lastTrayHealth, StringComparison.Ordinal);
+        bool needTrayRefresh = healthJumped || lastTrayTick == 0 || (now - lastTrayTick) >= 1000;
+
+        if (_flyoutVisible || needTrayRefresh)
         {
-            if (_exiting) return;
-            RefreshTrayIcon(frame, force: false);
-            if (_flyout.Visible)
+            _uiSync.Post(_ =>
             {
-                _flyout.UpdateTelemetry(frame, _engine.GetTopProcessesForFlyout(_flyout.ActiveSort, 5));
-            }
-            _mainConsole?.PushLiveFrame(frame);
-        }, null);
+                if (_exiting) return;
+                RefreshTrayIcon(frame, force: false);
+                if (_flyoutVisible && _flyout.Visible)
+                {
+                    _flyout.UpdateTelemetry(frame, _engine.GetTopProcessesForFlyout(_flyout.ActiveSort, 5));
+                }
+            }, null);
+        }
     }
 
     private void RefreshTrayIcon(FullCapturedFrame? frame, bool force = false)
@@ -528,10 +546,10 @@ public sealed class TrayApplicationContext : ApplicationContext
             string health = frame?.HealthLevel ?? "healthy";
             bool healthJumped = !string.Equals(health, _lastTrayHealth, StringComparison.Ordinal);
 
-            if (!force && !healthJumped && _lastTrayRenderTickMs > 0 && (now - _lastTrayRenderTickMs) < 1000)
+            if (!force && !healthJumped && Volatile.Read(ref _lastTrayRenderTickMs) > 0 && (now - Volatile.Read(ref _lastTrayRenderTickMs)) < 1000)
                 return;
 
-            _lastTrayRenderTickMs = now;
+            Volatile.Write(ref _lastTrayRenderTickMs, now);
             _lastTrayHealth = health;
 
             _trayRenderer.RenderAndApply(
@@ -550,6 +568,7 @@ public sealed class TrayApplicationContext : ApplicationContext
 
     private void RebuildTrayIconAfterExplorerRestart()
     {
+        _flyoutVisible = false;
         _flyout.HideHud();
         _taskbarLight = SystemThemeHelper.GetTaskbarLightTheme();
         _notifyIcon.Visible = false;
@@ -677,6 +696,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _engine.FrameCaptured -= OnTelemetryFrameCaptured;
         _engine.FastFrameCaptured -= OnTelemetryFastFrameCaptured;
         _engine.ProcessScanCompleted -= OnProcessScanCompleted;
+        _flyoutVisible = false;
         _flyout.HideHud();
         _notifyIcon.Visible = false;
 

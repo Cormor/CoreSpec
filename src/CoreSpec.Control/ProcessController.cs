@@ -514,6 +514,35 @@ public sealed class ProcessController
         }
     }
 
+    public unsafe string? TryResolveExePath(uint pid, long expectedCreateTime = 0)
+    {
+        if (pid <= 4) return null;
+        IntPtr hProc = Kernel32Api.OpenProcess(NativeConstants.PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (hProc == IntPtr.Zero) return null;
+
+        try
+        {
+            if (expectedCreateTime > 0 &&
+                (!Kernel32Api.GetProcessTimes(hProc, out var ct, out _, out _, out _) ||
+                 ct.ToInt64() != expectedCreateTime))
+            {
+                return null;
+            }
+
+            char* buf = stackalloc char[1024];
+            uint len = 1024;
+            if (Kernel32Api.QueryFullProcessImageNameW(hProc, 0, buf, ref len) && len > 0)
+            {
+                return new string(buf, 0, (int)len);
+            }
+            return null;
+        }
+        finally
+        {
+            Kernel32Api.CloseHandle(hProc);
+        }
+    }
+
     public ControlActionResult OpenFileLocation(string? exePath)
     {
         if (string.IsNullOrWhiteSpace(exePath))

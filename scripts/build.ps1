@@ -1,11 +1,12 @@
 <#
 .SYNOPSIS
-    CoreSpec v1.2 reproducible build, LixingComponents integrity verification, test, and single-file publish script.
+    CoreSpec v1.3 reproducible build, LixingComponents integrity verification, test, and single-file publish script.
 #>
 [CmdletBinding()]
 param(
     [switch]$SkipTests,
     [switch]$SkipDesignCheck,
+    [switch]$DisableTrim,
     [string]$OutDir = ""
 )
 
@@ -145,7 +146,7 @@ New-Item -ItemType Directory -Path $StagingDir -Force | Out-Null
     -p:PublishSingleFile=true `
     -p:IncludeNativeLibrariesForSelfExtract=true `
     -p:EnableCompressionInSingleFile=true `
-    -p:PublishTrimmed=false `
+    -p:PublishTrimmed=$(if ($DisableTrim) { 'false' } else { 'true' }) `
     -o $StagingDir
 
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }

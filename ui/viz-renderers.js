@@ -65,17 +65,27 @@
     ];
   }
 
+  const rgbAlphaCache = new WeakMap();
+
   function rgbaFromRgb(rgb, a) {
-    const alpha = Math.round(clamp(a, 0, 1) * 1000) / 1000;
-    return `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${alpha})`;
+    const alphaStep = Math.round(clamp(a, 0, 1) * 200);
+    let byAlpha = rgbAlphaCache.get(rgb);
+    if (!byAlpha) {
+      byAlpha = new Map();
+      rgbAlphaCache.set(rgb, byAlpha);
+    }
+    let hit = byAlpha.get(alphaStep);
+    if (hit !== undefined) return hit;
+    const alpha = alphaStep / 200;
+    hit = `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${alpha})`;
+    byAlpha.set(alphaStep, hit);
+    return hit;
   }
 
   function buildFacetEntry(colorHex) {
     const base = parseRgbRaw(colorHex);
     const makeFace = (m) => ({
-      solid: scaleRgb(base, m),
-      gradTop: scaleRgb(base, m * 1.12),
-      gradBot: scaleRgb(base, m * 0.72)
+      solid: scaleRgb(base, m)
     });
     return {
       rgb: base,
@@ -240,7 +250,7 @@
   }
 
   function setupCanvas(canvas, tracker, forceMeasure = false) {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
     let w = tracker ? tracker.w : 0;
     let h = tracker ? tracker.h : 0;
 
@@ -263,7 +273,12 @@
       canvas.height = th;
       resized = true;
     }
-    const ctx = canvas.getContext('2d');
+    let ctx = tracker?._ctx || canvas.__csCtx2d;
+    if (!ctx) {
+      ctx = canvas.getContext('2d', { alpha: false });
+      if (tracker) tracker._ctx = ctx;
+      canvas.__csCtx2d = ctx;
+    }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     return { ctx, w, h, dpr, resized };
   }
@@ -280,14 +295,14 @@
     return inside;
   }
 
-  function drawSmoothCurve(ctx, pts, smooth) {
-    if (!pts || pts.length === 0) return;
+  function drawSmoothCurve(ctx, pts, smooth, count = pts ? pts.length : 0) {
+    if (!pts || count <= 0) return;
     ctx.moveTo(pts[0].x, pts[0].y);
-    if (!smooth || pts.length <= 2) {
-      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+    if (!smooth || count <= 2) {
+      for (let i = 1; i < count; i++) ctx.lineTo(pts[i].x, pts[i].y);
       return;
     }
-    for (let i = 0; i < pts.length - 1; i++) {
+    for (let i = 0; i < count - 1; i++) {
       const p0 = pts[i];
       const p1 = pts[i + 1];
       const mx = (p0.x + p1.x) * 0.5;
@@ -298,7 +313,7 @@
         ctx.quadraticCurveTo(p0.x, p0.y, mx, my);
       }
     }
-    const last = pts[pts.length - 1];
+    const last = pts[count - 1];
     ctx.lineTo(last.x, last.y);
   }
 
@@ -333,8 +348,16 @@
       this._bindEvents();
     }
 
-    _notifyWake() {
-      if (this.cb.onWake) this.cb.onWake();
+    _notifyWake(reason) {
+      if (this.cb.onWake) this.cb.onWake(reason);
+    }
+
+    isCameraMoving() {
+      return Math.max(
+        Math.abs(this.targetYaw - this.yaw),
+        Math.abs(this.targetPitch - this.pitch),
+        Math.abs(this.targetZoom - this.zoom)
+      ) > 0.0015;
     }
 
     setCompactMode(isCompact) {
@@ -805,10 +828,10 @@
       const snapImmediate = isReduced || isSync;
       const updateText = opts.updateText !== false;
       const sampleIntervalMs = clamp(Number(opts.sampleIntervalMs) || 1000, 100, 5000);
-      const gpuAccel = Boolean(opts.hardwareGpuAccel);
 
       const { ctx, w, h } = setupCanvas(this.canvas, this._sizeTracker, isSync);
-      ctx.clearRect(0, 0, w, h);
+      ctx.fillStyle = pal.canvas;
+      ctx.fillRect(0, 0, w, h);
       if (!cores || cores.length === 0) return false;
 
       this._ensureSmooth(cores);
@@ -1062,16 +1085,7 @@
               fillStyle = rgbaFromRgb(spec.top, Math.min(1, segAlpha * 1.08));
             } else {
               const fSpec = spec.faces[f.name];
-              if (gpuAccel) {
-                const minY = Math.min(f.pts[0][1], f.pts[1][1], f.pts[2][1], f.pts[3][1]);
-                const maxY = Math.max(f.pts[0][1], f.pts[1][1], f.pts[2][1], f.pts[3][1]);
-                const grad = ctx.createLinearGradient(0, minY, 0, maxY);
-                grad.addColorStop(0, rgbaFromRgb(fSpec.gradTop, segAlpha));
-                grad.addColorStop(1, rgbaFromRgb(fSpec.gradBot, segAlpha));
-                fillStyle = grad;
-              } else {
-                fillStyle = rgbaFromRgb(fSpec.solid, segAlpha);
-              }
+              fillStyle = rgbaFromRgb(fSpec.solid, segAlpha);
             }
             drawPoly(f.pts, fillStyle, edgeStroke, 0.7);
           }
@@ -1217,12 +1231,13 @@
         dimensions/theme/compact/text unchanged. Returns boolean stillNeeds.
      ======================================================================== */
   class MemoryDualChamberViz {
-    constructor(canvas) {
+    constructor(canvas, opts = {}) {
       this.canvas = canvas;
       this.smoothMem = null;
       this._dispMem = null;
       this._lastSig = '';
-      this._sizeTracker = createCanvasSizeTracker(canvas);
+      this._gradCache = null;
+      this._sizeTracker = createCanvasSizeTracker(canvas, opts?.onResize);
     }
 
     _getPhysicalSegments(mem, palette) {
@@ -1432,7 +1447,8 @@
       }
       this._lastSig = sig;
 
-      ctx.clearRect(0, 0, w, h);
+      ctx.fillStyle = pal.canvas;
+      ctx.fillRect(0, 0, w, h);
 
       if (isCompact) {
         this._renderCompactHorizontal(ctx, w, h, sm, disp, pal);
@@ -1502,10 +1518,17 @@
       ctx.roundRect(rx + 1, topY + 1, barW - 2, barH - 2, 5);
       ctx.clip();
       if (opts.hardwareGpuAccel) {
-        const grad = ctx.createLinearGradient(0, topY + barH - comH, 0, topY + barH);
-        grad.addColorStop(0, sm.commitPct >= 82 ? pal.danger : pal.memCommit);
-        grad.addColorStop(1, rgba(pal.memCommit, 0.45, pal));
-        ctx.fillStyle = grad;
+        const gradKey = `${pal.key}|${h}|${topY}|${barH}`;
+        if (!this._gradCache || this._gradCache.key !== gradKey) {
+          const normalGrad = ctx.createLinearGradient(0, topY, 0, topY + barH);
+          normalGrad.addColorStop(0, pal.memCommit);
+          normalGrad.addColorStop(1, rgba(pal.memCommit, 0.45, pal));
+          const dangerGrad = ctx.createLinearGradient(0, topY, 0, topY + barH);
+          dangerGrad.addColorStop(0, pal.danger);
+          dangerGrad.addColorStop(1, rgba(pal.memCommit, 0.45, pal));
+          this._gradCache = { key: gradKey, normalGrad, dangerGrad };
+        }
+        ctx.fillStyle = sm.commitPct >= 82 ? this._gradCache.dangerGrad : this._gradCache.normalGrad;
       } else {
         ctx.fillStyle = sm.commitPct >= 82 ? pal.danger : rgba(pal.memCommit, 0.85, pal);
       }
@@ -1578,13 +1601,16 @@
      ======================================================================== */
   const SCOPE_BUCKET_MS = 250;
   const SCOPE_MAX_BUCKETS = 120; // 120 * 250ms = 30.0s constant wall-clock window
+  const diskLogVal = (mb) => Math.log10(1 + Math.max(0, mb));
+  const netLogVal = (mbps) => Math.log10(1 + Math.max(0, mbps) * 4);
 
   class DiskOscilloscopeViz {
-    constructor(canvas) {
+    constructor(canvas, opts = {}) {
       this.canvas = canvas;
       this.readHist = [];
       this.writeHist = [];
       this._buckets = [];
+      this._pts = Array.from({ length: SCOPE_MAX_BUCKETS + 1 }, () => ({ x: 0, y: 0 }));
       this._lastBucketMs = 0;
       this._hasSample = false;
       this._targetRead = 0;
@@ -1593,11 +1619,13 @@
       this._smoothWrite = 0;
       this._scalePeak = 2.0;
       this._dispData = null;
-      this._sizeTracker = createCanvasSizeTracker(canvas);
+      this._sizeTracker = createCanvasSizeTracker(canvas, opts?.onResize);
     }
 
     _pushBucket(r, w) {
-      this._buckets.push({ r, w, rSum: r, wSum: w, count: 1 });
+      const rLog = diskLogVal(r);
+      const wLog = diskLogVal(w);
+      this._buckets.push({ r, w, rSum: r, wSum: w, count: 1, rLog, wLog, maxLog: Math.max(rLog, wLog) });
       this.readHist.push(r);
       this.writeHist.push(w);
       if (this._buckets.length > SCOPE_MAX_BUCKETS) {
@@ -1632,6 +1660,9 @@
         cur.count += 1;
         cur.r = cur.rSum / cur.count;
         cur.w = cur.wSum / cur.count;
+        cur.rLog = diskLogVal(cur.r);
+        cur.wLog = diskLogVal(cur.w);
+        cur.maxLog = Math.max(cur.rLog, cur.wLog);
         this.readHist[idx] = cur.r;
         this.writeHist[idx] = cur.w;
       } else {
@@ -1677,11 +1708,11 @@
         this._smoothWrite = this._targetWrite;
       }
 
-      const logVal = (mb) => Math.log10(1 + Math.max(0, mb));
-      let rawMaxLog = Math.max(1.5, logVal(this._smoothRead), logVal(this._smoothWrite));
+      const tipReadLog = diskLogVal(this._smoothRead);
+      const tipWriteLog = diskLogVal(this._smoothWrite);
+      let rawMaxLog = Math.max(1.5, tipReadLog, tipWriteLog);
       for (let i = 0; i < this._buckets.length; i++) {
-        const b = this._buckets[i];
-        const m = Math.max(logVal(b.r), logVal(b.w));
+        const m = this._buckets[i].maxLog;
         if (m > rawMaxLog) rawMaxLog = m;
       }
 
@@ -1700,10 +1731,11 @@
       }
 
       const { ctx, w, h } = setupCanvas(this.canvas, this._sizeTracker, Boolean(opts.sync));
-      ctx.clearRect(0, 0, w, h);
+      ctx.fillStyle = pal.canvas;
+      ctx.fillRect(0, 0, w, h);
 
       const denom = Math.max(1.2, this._scalePeak);
-      const scaleRatio = (mb) => clamp(logVal(mb) / denom, 0, 1);
+      const scaleLogRatio = (lv) => clamp(lv / denom, 0, 1);
       const compact = Boolean(opts.compact) || h < 66;
       const plotW = Math.max(10, w - 16);
       const rightX = w - 8;
@@ -1711,39 +1743,46 @@
 
       const buildPoints = (isRead, mapY) => {
         const len = this._buckets.length;
-        if (len === 0) return [];
-        const pts = [];
+        if (len === 0) return 0;
+        const pts = this._pts;
+        const lastTipLog = isRead ? tipReadLog : tipWriteLog;
+        if (len === 1) {
+          const y0 = mapY(scaleLogRatio(lastTipLog));
+          pts[0].x = Math.max(8, rightX - pxPerBucket);
+          pts[0].y = y0;
+          pts[1].x = rightX;
+          pts[1].y = y0;
+          return 2;
+        }
         for (let i = 0; i < len; i++) {
-          const val = (i === len - 1)
-            ? (isRead ? this._smoothRead : this._smoothWrite)
-            : (isRead ? this._buckets[i].r : this._buckets[i].w);
-          const x = rightX - (len - 1 - i) * pxPerBucket;
-          pts.push({ x, y: mapY(scaleRatio(val)) });
+          const lv = (i === len - 1)
+            ? lastTipLog
+            : (isRead ? this._buckets[i].rLog : this._buckets[i].wLog);
+          pts[i].x = rightX - (len - 1 - i) * pxPerBucket;
+          pts[i].y = mapY(scaleLogRatio(lv));
         }
-        if (pts.length === 1) {
-          pts.unshift({ x: Math.max(8, rightX - pxPerBucket), y: pts[0].y });
-        }
-        return pts;
+        return len;
       };
 
       if (compact) {
         const topY = 4;
         const botY = h - 4;
         const spanH = Math.max(6, botY - topY);
+        const pts = this._pts;
         const drawLine = (isRead, col, fillAlpha) => {
-          const pts = buildPoints(isRead, ratio => botY - ratio * spanH);
-          if (pts.length < 2) return;
+          const count = buildPoints(isRead, ratio => botY - ratio * spanH);
+          if (count < 2) return;
           ctx.beginPath();
           ctx.moveTo(pts[0].x, botY);
           ctx.lineTo(pts[0].x, pts[0].y);
-          drawSmoothCurve(ctx, pts, true);
-          ctx.lineTo(pts[pts.length - 1].x, botY);
+          drawSmoothCurve(ctx, pts, true, count);
+          ctx.lineTo(pts[count - 1].x, botY);
           ctx.closePath();
           ctx.fillStyle = rgba(col, fillAlpha, pal);
           ctx.fill();
 
           ctx.beginPath();
-          drawSmoothCurve(ctx, pts, true);
+          drawSmoothCurve(ctx, pts, true, count);
           ctx.strokeStyle = col;
           ctx.lineWidth = 1.6;
           ctx.stroke();
@@ -1793,21 +1832,22 @@
       ctx.lineTo(w - 8, midY);
       ctx.stroke();
 
+      const pts = this._pts;
       const drawWave = (isRead, dir, col) => {
-        const pts = buildPoints(isRead, ratio => midY + dir * ratio * maxAmp);
-        if (pts.length < 2) return;
+        const count = buildPoints(isRead, ratio => midY + dir * ratio * maxAmp);
+        if (count < 2) return;
 
         ctx.beginPath();
         ctx.moveTo(pts[0].x, midY);
         ctx.lineTo(pts[0].x, pts[0].y);
-        drawSmoothCurve(ctx, pts, true);
-        ctx.lineTo(pts[pts.length - 1].x, midY);
+        drawSmoothCurve(ctx, pts, true, count);
+        ctx.lineTo(pts[count - 1].x, midY);
         ctx.closePath();
         ctx.fillStyle = rgba(col, 0.22, pal);
         ctx.fill();
 
         ctx.beginPath();
-        drawSmoothCurve(ctx, pts, true);
+        drawSmoothCurve(ctx, pts, true, count);
         ctx.strokeStyle = col;
         ctx.lineWidth = 1.6;
         ctx.stroke();
@@ -1842,12 +1882,13 @@
         Tip smoothing tau = 120ms, EMA scale damping, smooth spline curves.
      ======================================================================== */
   class NetworkSpectrumViz {
-    constructor(canvas) {
+    constructor(canvas, opts = {}) {
       this.canvas = canvas;
       this.downHist = [];
       this.upHist = [];
       this.loopHist = [];
       this._buckets = [];
+      this._pts = Array.from({ length: SCOPE_MAX_BUCKETS + 1 }, () => ({ x: 0, y: 0 }));
       this._lastBucketMs = 0;
       this._hasSample = false;
       this._targetDown = 0;
@@ -1858,11 +1899,13 @@
       this._smoothLoop = 0;
       this._scalePeak = 2.0;
       this._dispData = null;
-      this._sizeTracker = createCanvasSizeTracker(canvas);
+      this._sizeTracker = createCanvasSizeTracker(canvas, opts?.onResize);
     }
 
     _pushBucket(d, u, l) {
-      this._buckets.push({ d, u, l, dSum: d, uSum: u, lSum: l, count: 1 });
+      const dLog = netLogVal(d);
+      const uLog = netLogVal(u);
+      this._buckets.push({ d, u, l, dSum: d, uSum: u, lSum: l, count: 1, dLog, uLog, maxLog: Math.max(dLog, uLog) });
       this.downHist.push(d);
       this.upHist.push(u);
       this.loopHist.push(l);
@@ -1904,6 +1947,9 @@
         cur.d = cur.dSum / cur.count;
         cur.u = cur.uSum / cur.count;
         cur.l = cur.lSum / cur.count;
+        cur.dLog = netLogVal(cur.d);
+        cur.uLog = netLogVal(cur.u);
+        cur.maxLog = Math.max(cur.dLog, cur.uLog);
         this.downHist[idx] = cur.d;
         this.upHist[idx] = cur.u;
         this.loopHist[idx] = cur.l;
@@ -1973,11 +2019,11 @@
         this._smoothLoop = this._targetLoop;
       }
 
-      const logVal = (mbps) => Math.log10(1 + Math.max(0, mbps) * 4);
-      let rawMaxLog = Math.max(1.5, logVal(this._smoothDown), logVal(this._smoothUp));
+      const tipDownLog = netLogVal(this._smoothDown);
+      const tipUpLog = netLogVal(this._smoothUp);
+      let rawMaxLog = Math.max(1.5, tipDownLog, tipUpLog);
       for (let i = 0; i < this._buckets.length; i++) {
-        const b = this._buckets[i];
-        const m = Math.max(logVal(b.d), logVal(b.u));
+        const m = this._buckets[i].maxLog;
         if (m > rawMaxLog) rawMaxLog = m;
       }
 
@@ -2000,10 +2046,11 @@
       }
 
       const { ctx, w, h } = setupCanvas(this.canvas, this._sizeTracker, Boolean(opts.sync));
-      ctx.clearRect(0, 0, w, h);
+      ctx.fillStyle = pal.canvas;
+      ctx.fillRect(0, 0, w, h);
 
       const denom = Math.max(1.2, this._scalePeak);
-      const scaleRatio = (mbps) => clamp(logVal(mbps) / denom, 0, 1);
+      const scaleLogRatio = (lv) => clamp(lv / denom, 0, 1);
       const isCompact = compact || h < 66;
       const plotW = Math.max(10, w - 16);
       const rightX = w - 8;
@@ -2011,39 +2058,47 @@
 
       const buildPoints = (channel, mapY) => {
         const len = this._buckets.length;
-        if (len === 0) return [];
-        const pts = [];
+        if (len === 0) return 0;
+        const pts = this._pts;
+        const isDown = channel === 'd';
+        const lastTipLog = isDown ? tipDownLog : tipUpLog;
+        if (len === 1) {
+          const y0 = mapY(scaleLogRatio(lastTipLog));
+          pts[0].x = Math.max(8, rightX - pxPerBucket);
+          pts[0].y = y0;
+          pts[1].x = rightX;
+          pts[1].y = y0;
+          return 2;
+        }
         for (let i = 0; i < len; i++) {
-          const val = (i === len - 1)
-            ? (channel === 'd' ? this._smoothDown : this._smoothUp)
-            : (channel === 'd' ? this._buckets[i].d : this._buckets[i].u);
-          const x = rightX - (len - 1 - i) * pxPerBucket;
-          pts.push({ x, y: mapY(scaleRatio(val)) });
+          const lv = (i === len - 1)
+            ? lastTipLog
+            : (isDown ? this._buckets[i].dLog : this._buckets[i].uLog);
+          pts[i].x = rightX - (len - 1 - i) * pxPerBucket;
+          pts[i].y = mapY(scaleLogRatio(lv));
         }
-        if (pts.length === 1) {
-          pts.unshift({ x: Math.max(8, rightX - pxPerBucket), y: pts[0].y });
-        }
-        return pts;
+        return len;
       };
 
       if (isCompact) {
         const topY = 4;
         const botY = h - 4;
         const spanH = Math.max(6, botY - topY);
+        const pts = this._pts;
         const drawLine = (channel, col, fillAlpha) => {
-          const pts = buildPoints(channel, ratio => botY - ratio * spanH);
-          if (pts.length < 2) return;
+          const count = buildPoints(channel, ratio => botY - ratio * spanH);
+          if (count < 2) return;
           ctx.beginPath();
           ctx.moveTo(pts[0].x, botY);
           ctx.lineTo(pts[0].x, pts[0].y);
-          drawSmoothCurve(ctx, pts, true);
-          ctx.lineTo(pts[pts.length - 1].x, botY);
+          drawSmoothCurve(ctx, pts, true, count);
+          ctx.lineTo(pts[count - 1].x, botY);
           ctx.closePath();
           ctx.fillStyle = rgba(col, fillAlpha, pal);
           ctx.fill();
 
           ctx.beginPath();
-          drawSmoothCurve(ctx, pts, true);
+          drawSmoothCurve(ctx, pts, true, count);
           ctx.strokeStyle = col;
           ctx.lineWidth = 1.6;
           ctx.stroke();
@@ -2090,21 +2145,22 @@
       ctx.lineTo(w - 8, midY);
       ctx.stroke();
 
+      const pts = this._pts;
       const drawWave = (channel, dir, col) => {
-        const pts = buildPoints(channel, ratio => midY + dir * ratio * maxAmp);
-        if (pts.length < 2) return;
+        const count = buildPoints(channel, ratio => midY + dir * ratio * maxAmp);
+        if (count < 2) return;
 
         ctx.beginPath();
         ctx.moveTo(pts[0].x, midY);
         ctx.lineTo(pts[0].x, pts[0].y);
-        drawSmoothCurve(ctx, pts, true);
-        ctx.lineTo(pts[pts.length - 1].x, midY);
+        drawSmoothCurve(ctx, pts, true, count);
+        ctx.lineTo(pts[count - 1].x, midY);
         ctx.closePath();
         ctx.fillStyle = rgba(col, 0.22, pal);
         ctx.fill();
 
         ctx.beginPath();
-        drawSmoothCurve(ctx, pts, true);
+        drawSmoothCurve(ctx, pts, true, count);
         ctx.strokeStyle = col;
         ctx.lineWidth = 1.6;
         ctx.stroke();
@@ -2140,7 +2196,7 @@
         pointercancel/lostpointercapture cleanup, state signature exposure for P4 skip.
      ======================================================================== */
   class TimelineScrubberViz {
-    constructor(canvas, onScrub) {
+    constructor(canvas, onScrub, opts = {}) {
       this.canvas = canvas;
       this.onScrub = onScrub;
       this.timeline = [];
@@ -2149,7 +2205,7 @@
       this._netPeakEnv = 1.2;
       this._diskPeakEnv = 1.0;
       this._lastDrawSig = '';
-      this._sizeTracker = createCanvasSizeTracker(canvas);
+      this._sizeTracker = createCanvasSizeTracker(canvas, opts?.onResize);
       this._bindEvents();
     }
 
@@ -2282,7 +2338,8 @@
       }
       this._lastDrawSig = fullSig;
 
-      ctx.clearRect(0, 0, w, h);
+      ctx.fillStyle = pal.canvas;
+      ctx.fillRect(0, 0, w, h);
 
       if (n < 2) {
         ctx.font = '600 10.5px "Cascadia Code", Consolas, monospace';

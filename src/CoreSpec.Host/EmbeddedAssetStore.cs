@@ -28,6 +28,25 @@ public sealed class EmbeddedAssetStore
 
     public int AssetCount => _pathToResourceName.Count;
 
+    public bool TryOpenStream(string relativePath, out Stream? stream, out string contentType)
+    {
+        stream = null;
+        contentType = "application/octet-stream";
+
+        string key = (relativePath ?? "").TrimStart('/').Replace('\\', '/');
+        if (string.IsNullOrEmpty(key)) key = "index.html";
+
+        if (!_pathToResourceName.TryGetValue(key, out string? resName))
+            return false;
+
+        stream = _assembly.GetManifestResourceStream(resName);
+        if (stream == null)
+            return false;
+
+        contentType = GetMimeType(key);
+        return true;
+    }
+
     public bool TryReadBytes(string relativePath, out byte[] data, out string contentType)
     {
         data = Array.Empty<byte>();

@@ -292,6 +292,29 @@
       });
     }
 
+    function triggerTooltip(target, spec, clientX, clientY) {
+      if (!target || !spec) return;
+      bindGlobalTooltipEvents();
+      if (spec.shouldShow && !spec.shouldShow(target)) {
+        if (activeTooltipTarget) hideTooltip();
+        return;
+      }
+      const delayMs = typeof spec.delayMs === 'number' ? spec.delayMs : 500;
+      clearTimeout(tooltipTimer);
+      activeTooltipTarget = target;
+      tooltipTimer = setTimeout(() => {
+        if (activeTooltipTarget === target) {
+          showTooltipNow(target, spec, clientX, clientY);
+        }
+      }, delayMs);
+    }
+
+    function cancelTooltip(target) {
+      if (!target || activeTooltipTarget === target) {
+        hideTooltip();
+      }
+    }
+
     function hasOpenPopup() {
       if (activeFloating && activeFloating.el && document.contains(activeFloating.el)) return true;
       if (document.querySelector('.portal-popover, .portal-menu')) return true;
@@ -518,6 +541,8 @@
       placeFloatingRect,
       attachTooltip,
       detachTooltip,
+      triggerTooltip,
+      cancelTooltip,
       isElementTruncated,
       hideTooltip,
       hasOpenPopup,
@@ -544,6 +569,7 @@
       this.onSortChange = opts.onSortChange || (() => {});
       this.onHiddenSortedFallback = opts.onHiddenSortedFallback || null;
       this.onBeforeSort = opts.onBeforeSort || null;
+      this.onBeforeAutoFit = opts.onBeforeAutoFit || null;
       this.onLayoutChange = opts.onLayoutChange || (() => {});
       this.onPersist = opts.onPersist || (() => {});
 
@@ -966,6 +992,10 @@
         }
       }
 
+      if (typeof this.onBeforeAutoFit === 'function' && !opts.skipBeforeAutoFit) {
+        this.onBeforeAutoFit(colId, this);
+      }
+
       const tbody = this.tableEl.querySelector('tbody');
       if (tbody) {
         const rows = tbody.rows;
@@ -992,8 +1022,11 @@
 
     autoFitAllColumns() {
       this._freezeRenderedWidths();
+      if (typeof this.onBeforeAutoFit === 'function') {
+        this.onBeforeAutoFit(null, this);
+      }
       const vis = this.getVisibleColumns();
-      vis.forEach(c => this.autoFitColumn(c.id, { skipPersist: true, skipFreeze: true }));
+      vis.forEach(c => this.autoFitColumn(c.id, { skipPersist: true, skipFreeze: true, skipBeforeAutoFit: true }));
       this.schedulePersist();
     }
 

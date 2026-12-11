@@ -340,7 +340,11 @@ public sealed unsafe class EtwNetworkTraceCollector : IDisposable
             {
                 int idle = Interlocked.Increment(ref acc.IdleHarvests);
                 long lastActive = Volatile.Read(ref acc.LastActiveTickMs);
-                if (nowTickMs - lastActive >= 3000 || idle >= 30)
+                if (lastActive == 0)
+                {
+                    Volatile.Write(ref acc.LastActiveTickMs, nowTickMs);
+                }
+                else if (nowTickMs - lastActive >= 3000 || idle >= 30)
                 {
                     _pidAccum.TryRemove(kv.Key, out _);
                 }
@@ -566,8 +570,10 @@ public sealed unsafe class EtwNetworkTraceCollector : IDisposable
         Interlocked.Increment(ref _eventCountWindow);
         if (pkt.SizeBytes == 0) return;
 
-        var pidAcc = _pidAccum.GetOrAdd(pkt.Pid, static _ => new PidAccumulator { LastActiveTickMs = Environment.TickCount64 });
-        Volatile.Write(ref pidAcc.LastActiveTickMs, Environment.TickCount64);
+        if (!_pidAccum.TryGetValue(pkt.Pid, out var pidAcc))
+        {
+            pidAcc = _pidAccum.GetOrAdd(pkt.Pid, static _ => new PidAccumulator());
+        }
         if (pkt.IsLoopback)
         {
             Interlocked.Add(ref pidAcc.Loopback, pkt.SizeBytes);
@@ -586,14 +592,20 @@ public sealed unsafe class EtwNetworkTraceCollector : IDisposable
             if (pkt.IsUdp)
             {
                 var uKey = new UdpConnRateKey(pkt.Pid, pkt.LocalPort);
-                var cAcc = _udpConnAccum.GetOrAdd(uKey, static _ => new ConnAccumulator());
+                if (!_udpConnAccum.TryGetValue(uKey, out var cAcc))
+                {
+                    cAcc = _udpConnAccum.GetOrAdd(uKey, static _ => new ConnAccumulator());
+                }
                 if (pkt.IsSend) Interlocked.Add(ref cAcc.Up, pkt.SizeBytes);
                 else Interlocked.Add(ref cAcc.Down, pkt.SizeBytes);
             }
             else
             {
                 var tKey = new TcpConnRateKey(pkt.Pid, pkt.LocalPort, pkt.RemotePort);
-                var cAcc = _tcpConnAccum.GetOrAdd(tKey, static _ => new ConnAccumulator());
+                if (!_tcpConnAccum.TryGetValue(tKey, out var cAcc))
+                {
+                    cAcc = _tcpConnAccum.GetOrAdd(tKey, static _ => new ConnAccumulator());
+                }
                 if (pkt.IsSend) Interlocked.Add(ref cAcc.Up, pkt.SizeBytes);
                 else Interlocked.Add(ref cAcc.Down, pkt.SizeBytes);
             }
@@ -660,7 +672,7 @@ public sealed unsafe class EtwNetworkTraceCollector : IDisposable
         public long PhysUp;
         public long Loopback;
         public int IdleHarvests;
-        public long LastActiveTickMs = Environment.TickCount64;
+        public long LastActiveTickMs;
     }
 
     private sealed class ConnAccumulator

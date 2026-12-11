@@ -36,7 +36,10 @@ public sealed class ProcessMetadataCache : IDisposable
     private readonly CancellationTokenSource _cts = new();
     private readonly Task[] _workers;
 
+    private const int MaxPathCacheEntries = 512;
+
     private volatile Dictionary<uint, List<string>> _servicesByPid = new();
+    private volatile Dictionary<uint, string> _serviceSummaryByPid = new();
     private long _lastServiceRefreshTick;
     private int _serviceRefreshRunning;
     private bool _disposed;
@@ -72,18 +75,23 @@ public sealed class ProcessMetadataCache : IDisposable
 
     public void PruneExited(HashSet<(uint Pid, long CreateTime)> aliveKeys)
     {
-        foreach (var k in _procCache.Keys)
+        if (_procCache.Count > aliveKeys.Count + 64)
         {
-            if (!aliveKeys.Contains((k.Pid, k.CreateTime)))
+            foreach (var kv in _procCache)
             {
-                _procCache.TryRemove(k, out _);
-                _enqueued.TryRemove(k, out _);
+                var k = kv.Key;
+                if (!aliveKeys.Contains((k.Pid, k.CreateTime)))
+                {
+                    _procCache.TryRemove(k, out _);
+                    _enqueued.TryRemove(k, out _);
+                }
             }
         }
-        if (_enqueued.Count > aliveKeys.Count + 256)
+        if (_enqueued.Count > aliveKeys.Count + 64)
         {
-            foreach (var k in _enqueued.Keys)
+            foreach (var kv in _enqueued)
             {
+                var k = kv.Key;
                 if (!aliveKeys.Contains((k.Pid, k.CreateTime)))
                     _enqueued.TryRemove(k, out _);
             }
@@ -99,7 +107,10 @@ public sealed class ProcessMetadataCache : IDisposable
         Volatile.Write(ref _lastServiceRefreshTick, now);
         try
         {
-            _servicesByPid = ReadActiveServicesByPid();
+            var svcMap = ReadActiveServicesByPid();
+            var summaryMap = BuildServiceSummaryMap(svcMap);
+            _serviceSummaryByPid = summaryMap;
+            _servicesByPid = svcMap;
         }
         catch
         {
@@ -123,7 +134,10 @@ public sealed class ProcessMetadataCache : IDisposable
             {
                 if (!_disposed)
                 {
-                    _servicesByPid = ReadActiveServicesByPid();
+                    var svcMap = ReadActiveServicesByPid();
+                    var summaryMap = BuildServiceSummaryMap(svcMap);
+                    _serviceSummaryByPid = summaryMap;
+                    _servicesByPid = svcMap;
                 }
             }
             catch
@@ -140,6 +154,57 @@ public sealed class ProcessMetadataCache : IDisposable
     {
         var map = _servicesByPid;
         return map.TryGetValue(pid, out var list) ? list : Array.Empty<string>();
+    }
+
+    public string GetServiceSummaryForPid(uint pid)
+    {
+        var map = _serviceSummaryByPid;
+        return map.TryGetValue(pid, out string? summary) ? summary : "";
+    }
+
+    public string? TryResolveExePath(uint pid, long createTime)
+    {
+        if (pid <= 4 || _disposed) return null;
+        if (createTime > 0 &&
+            _procCache.TryGetValue(new ProcKey(pid, createTime), out var cached) &&
+            !string.IsNullOrEmpty(cached.ExePath))
+        {
+            return cached.ExePath;
+        }
+
+        IntPtr hProc = Kernel32Api.OpenProcess(NativeConstants.PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (hProc == IntPtr.Zero) return null;
+
+        try
+        {
+            if (createTime > 0 &&
+                (!Kernel32Api.GetProcessTimes(hProc, out var ct, out _, out _, out _) ||
+                 ct.ToInt64() != createTime))
+            {
+                return null;
+            }
+
+            string exePath = QueryExePath(hProc);
+            return string.IsNullOrEmpty(exePath) ? null : exePath;
+        }
+        finally
+        {
+            Kernel32Api.CloseHandle(hProc);
+        }
+    }
+
+    private static Dictionary<uint, string> BuildServiceSummaryMap(Dictionary<uint, List<string>> map)
+    {
+        var summaries = new Dictionary<uint, string>(map.Count);
+        foreach (var kv in map)
+        {
+            var list = kv.Value;
+            if (list.Count == 0) continue;
+            summaries[kv.Key] = list.Count <= 3
+                ? string.Join(", ", list)
+                : $"{list[0]}, {list[1]}, {list[2]} +{list.Count - 3}";
+        }
+        return summaries;
     }
 
     public static unsafe Dictionary<uint, List<string>> ReadActiveServicesByPid()
@@ -429,7 +494,7 @@ public sealed class ProcessMetadataCache : IDisposable
         }
 
         var created = new PathMeta(pub, desc);
-        if (_pathCache.Count < 4096)
+        if (_pathCache.Count < MaxPathCacheEntries)
         {
             _pathCache[exePath] = created;
         }

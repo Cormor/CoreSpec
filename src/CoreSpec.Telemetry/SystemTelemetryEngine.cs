@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime;
 using System.Runtime.InteropServices;
 using CoreSpec.Native;
 
@@ -48,15 +49,27 @@ public sealed class SystemTelemetryEngine : IDisposable
     private uint? _selectedPid;
     private long? _selectedCreateTime;
 
+    private readonly record struct ProcIdentityCacheEntry(
+        string Key,
+        string FamilyKey,
+        string Category,
+        string RiskLevel,
+        bool MetaResolved,
+        bool HasServices,
+        bool IsCritical,
+        bool IsSelfOrOwned);
+
     private readonly List<RawProcessRecord> _rawProcBuf = new(1024);
     private readonly Dictionary<(uint Pid, long CreateTime), PrevProcSample> _prevProcs = new(1024);
     private readonly Dictionary<(uint Pid, long CreateTime), ProcHistoryRing> _procHistory = new(1024);
-    private readonly Dictionary<(uint Pid, long CreateTime), (string Key, string FamilyKey)> _procIdentityCache = new(1024);
+    private readonly Dictionary<(uint Pid, long CreateTime), ProcIdentityCacheEntry> _procIdentityCache = new(1024);
+    private readonly List<(uint Pid, long CreateTime)> _pruneProcKeysScratch = new();
 
     // 60s native ring buffer
     private readonly HistoryFrame?[] _ring = new HistoryFrame?[HistoryCapacity];
     private int _ringHead;
     private int _ringCount;
+    private long _timelineVersion;
     private readonly List<SpikeEvent> _spikes = new(MaxSpikes);
 
     // Recent 10s physical network Mbps window for NET spike detection (1Hz wall-clock invariant)
@@ -93,7 +106,9 @@ public sealed class SystemTelemetryEngine : IDisposable
     private double _lastTopInversionRatio;
     private string? _lastTopInversionName;
     private long _nextHistoryCommitTickMs;
+    private long _lastHistorySliceEpoch;
     private long _procHistoryEpoch;
+    private int _tier1BuffersTrimmed;
     private readonly object _procScanLock = new();
     private readonly object _histLock = new();
 
@@ -142,11 +157,13 @@ public sealed class SystemTelemetryEngine : IDisposable
     private volatile bool _flyoutVisible;
     private volatile bool _hardwareViewActive;
     private volatile bool _forceConnRefresh;
+    private volatile bool _hasPortSearch;
     private volatile bool _paused;
     private volatile int _sampleIntervalMs = 1000;
     private volatile string _netTraceMode = "tier1_only"; // "tier1_only" | "always_on"
     private volatile string _activeView = "overview";
     private long _tier0IdleSinceTick;
+    private long _etwIdleSinceTick;
 
     private volatile NetworkTelemetry _cachedNetTelemetry = EmptyNetworkTelemetry;
     private long _prevSelfProcCpu100ns;
@@ -171,6 +188,15 @@ public sealed class SystemTelemetryEngine : IDisposable
     public int SampleIntervalMs => _sampleIntervalMs;
     public string PerProcessNetStatus => _etw.Status;
     public string PerProcessNetError => _etw.LastError;
+    public bool IsTier1OrFlyoutActive => _tier1Active || _flyoutVisible;
+    internal bool IsTier1BuffersTrimmedForTest => Volatile.Read(ref _tier1BuffersTrimmed) == 1;
+    internal bool HasNtProcessBufferForTest => _ntReader.HasProcessBuffer;
+    internal void SetTier0IdleSinceTickForTest(long tickMs) => Volatile.Write(ref _tier0IdleSinceTick, tickMs);
+    internal long LastProcScanTickMsForTest => Volatile.Read(ref _lastProcScanTickMs);
+    internal FullCapturedFrame RunTier0TickForTest(long nowTick) { lock (_sampleLock) return RunTier0TickLocked(nowTick); }
+    internal List<HistoryTopProcess> BuildHistoryProcessSliceForTest(List<ProcessEntry> allEntries) => BuildHistoryProcessSlice(allEntries);
+    public string? TryResolveExePath(uint pid, long createTime) => _meta.TryResolveExePath(pid, createTime);
+    public void SetPortSearchActive(bool active) => _hasPortSearch = active;
 
     public SystemTelemetryEngine()
     {
@@ -202,14 +228,22 @@ public sealed class SystemTelemetryEngine : IDisposable
         _tier1Active = active;
         if (active)
         {
-            ClearCpuSlidingWindow();
-            _forceConnRefresh = true;
+            Interlocked.Exchange(ref _tier1BuffersTrimmed, 0);
             Volatile.Write(ref _tier0IdleSinceTick, 0);
-            if (!wasActive) SignalWake();
+            Volatile.Write(ref _etwIdleSinceTick, 0);
+            _forceConnRefresh = true;
+            ClearCpuSlidingWindow();
+            Volatile.Write(ref _lastProcScanTickMs, 0);
+            Volatile.Write(ref _lastUiPushTickMs, 0);
+            SignalWake();
         }
         else if (!_flyoutVisible)
         {
-            Volatile.Write(ref _tier0IdleSinceTick, Environment.TickCount64);
+            long now = Environment.TickCount64;
+            if (Volatile.Read(ref _tier0IdleSinceTick) == 0)
+                Volatile.Write(ref _tier0IdleSinceTick, now);
+            if (Volatile.Read(ref _etwIdleSinceTick) == 0)
+                Volatile.Write(ref _etwIdleSinceTick, now);
         }
     }
 
@@ -219,13 +253,23 @@ public sealed class SystemTelemetryEngine : IDisposable
         _flyoutVisible = visible;
         if (visible)
         {
-            if (!wasActive) ClearCpuSlidingWindow();
+            Interlocked.Exchange(ref _tier1BuffersTrimmed, 0);
             Volatile.Write(ref _tier0IdleSinceTick, 0);
-            if (!wasActive) SignalWake();
+            Volatile.Write(ref _etwIdleSinceTick, 0);
+            if (!wasActive)
+            {
+                ClearCpuSlidingWindow();
+                Volatile.Write(ref _lastProcScanTickMs, 0);
+                SignalWake();
+            }
         }
         else if (!_tier1Active)
         {
-            Volatile.Write(ref _tier0IdleSinceTick, Environment.TickCount64);
+            long now = Environment.TickCount64;
+            if (Volatile.Read(ref _tier0IdleSinceTick) == 0)
+                Volatile.Write(ref _tier0IdleSinceTick, now);
+            if (Volatile.Read(ref _etwIdleSinceTick) == 0)
+                Volatile.Write(ref _etwIdleSinceTick, now);
         }
     }
 
@@ -439,12 +483,29 @@ public sealed class SystemTelemetryEngine : IDisposable
         bool changed = !string.Equals(_activeView, next, StringComparison.OrdinalIgnoreCase);
         _activeView = next;
         _etw.SetConnectionTrackingEnabled(_tier1Active && next.Equals("network", StringComparison.OrdinalIgnoreCase));
-        if (changed && next.Equals("network", StringComparison.OrdinalIgnoreCase))
+        if (changed && (next.Equals("overview", StringComparison.OrdinalIgnoreCase) ||
+                        next.Equals("network", StringComparison.OrdinalIgnoreCase)))
         {
-            _forceConnRefresh = true;
+            Volatile.Write(ref _lastProcScanTickMs, 0);
+            if (next.Equals("network", StringComparison.OrdinalIgnoreCase))
+            {
+                _forceConnRefresh = true;
+                Volatile.Write(ref _lastAdapterRefreshTick, 0);
+            }
             if (_tier1Active || _flyoutVisible) SignalWake();
         }
     }
+
+    internal static int ComputeEffectiveLayer2IntervalMs(int baseTProc, string? activeView, bool flyoutVisible) =>
+        (!flyoutVisible && IsLowFreqLayer2View(activeView))
+            ? Math.Max(baseTProc, 2000)
+            : baseTProc;
+
+    private static bool IsLowFreqLayer2View(string? activeView) =>
+        string.Equals(activeView, "hardware", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(activeView, "startup", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(activeView, "settings", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(activeView, "about", StringComparison.OrdinalIgnoreCase);
 
     public void SetSampleIntervalMs(int intervalMs)
     {
@@ -465,7 +526,7 @@ public sealed class SystemTelemetryEngine : IDisposable
         _netTraceMode = normalized;
         if (normalized == "always_on")
         {
-            Volatile.Write(ref _tier0IdleSinceTick, 0);
+            Volatile.Write(ref _etwIdleSinceTick, 0);
             SignalWake();
         }
     }
@@ -802,9 +863,9 @@ public sealed class SystemTelemetryEngine : IDisposable
         double physNetMbps = netTelemetry.PhysicalDownMbps + netTelemetry.PhysicalUpMbps;
         double avgRecentNetMbps = GetRecentNetAverageMbps();
 
-        // Optional GPU telemetry (only active on Hardware page, throttled >= 1000ms)
+        // Optional GPU telemetry (only active on Hardware page while Tier-1 is active, throttled >= 1000ms)
         GpuTelemetry gpuTelemetry;
-        if (!_hardwareViewActive)
+        if (!_hardwareViewActive || !isTier1)
         {
             gpuTelemetry = new GpuTelemetry(false, Array.Empty<GpuDeviceTelemetry>());
         }
@@ -863,7 +924,7 @@ public sealed class SystemTelemetryEngine : IDisposable
     private void TriggerFastPdhRefreshIfDue(bool isTier1, long nowTickMs)
     {
         if (_disposed) return;
-        long cadenceMs = isTier1 ? 500 : 1000;
+        const long cadenceMs = 1000;
         if (nowTickMs - Volatile.Read(ref _lastFastPdhTickMs) < cadenceMs)
             return;
 
@@ -949,7 +1010,95 @@ public sealed class SystemTelemetryEngine : IDisposable
                     Gpu = new GpuTelemetry(false, Array.Empty<GpuDeviceTelemetry>())
                 };
         }
+
+        // Independent of ETW/elevation: trim Tier-1 working buffers after 20s Tier-0 idle grace
+        if (!(_tier1Active || _flyoutVisible))
+        {
+            long idleSince = Volatile.Read(ref _tier0IdleSinceTick);
+            if (idleSince == 0)
+            {
+                Volatile.Write(ref _tier0IdleSinceTick, nowTick);
+            }
+            else if (Volatile.Read(ref _tier1BuffersTrimmed) == 0 && (nowTick - idleSince) >= Tier0EtwGraceMs)
+            {
+                TrimTier1WorkingBuffers();
+            }
+        }
+
         return captured;
+    }
+
+    /// <summary>
+    /// Releases Tier-1/Layer-2 native & managed working buffers after Tier-0 idle grace.
+    /// Enforces strict unidirectional lock order (_sampleLock -> _procScanLock -> _stateLock) with
+    /// zero-blocking TryEnter on _procScanLock and double-checked inactive state guards.
+    /// </summary>
+    internal bool TrimTier1WorkingBuffers()
+    {
+        if (_disposed || _tier1Active || _flyoutVisible || Volatile.Read(ref _procScanRunning) != 0)
+            return false;
+
+        bool procLockTaken = false;
+        try
+        {
+            Monitor.TryEnter(_procScanLock, ref procLockTaken);
+            if (!procLockTaken)
+                return false;
+
+            if (_disposed || _tier1Active || _flyoutVisible || Volatile.Read(ref _procScanRunning) != 0)
+                return false;
+
+            _ntReader.ReleaseProcessBuffer();
+            _rawProcBuf.Clear();
+            if (_rawProcBuf.Capacity > 64) _rawProcBuf.Capacity = 0;
+            _prevProcs.Clear();
+            _prevProcs.TrimExcess();
+            _procHistory.Clear();
+            _procHistory.TrimExcess();
+            _procIdentityCache.Clear();
+            _procIdentityCache.TrimExcess();
+            _pruneProcKeysScratch.Clear();
+            _pruneProcKeysScratch.TrimExcess();
+            _latestPidNameMap = new Dictionary<uint, string>(0);
+            _net.TrimConnectionBuffer();
+        }
+        finally
+        {
+            if (procLockTaken) Monitor.Exit(_procScanLock);
+        }
+
+        lock (_stateLock)
+        {
+            if (_disposed || _tier1Active || _flyoutVisible)
+                return false;
+
+            _latestAllProcesses = Array.Empty<ProcessEntry>();
+            if (_latestFrame != null && _latestFrame.AllProcesses.Count > 0)
+            {
+                _latestFrame = _latestFrame with { AllProcesses = Array.Empty<ProcessEntry>() };
+            }
+            _stabilizer.TrimBuffers();
+            Interlocked.Exchange(ref _tier1BuffersTrimmed, 1);
+        }
+
+        if (!_disposed && !_tier1Active && !_flyoutVisible)
+        {
+            try
+            {
+                GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+                GC.Collect(2, GCCollectionMode.Optimized, blocking: false, compacting: true);
+                Kernel32Api.SetProcessWorkingSetSizeEx(
+                    Kernel32Api.GetCurrentProcess(),
+                    unchecked((nuint)(nint)(-1)),
+                    unchecked((nuint)(nint)(-1)),
+                    0);
+            }
+            catch
+            {
+            }
+        }
+
+        return true;
     }
 
     private void RunTier1Layer1TickLocked(
@@ -960,6 +1109,7 @@ public sealed class SystemTelemetryEngine : IDisposable
         fastOut = null;
         launchLayer2 = false;
         layer2Inputs = null;
+        Interlocked.Exchange(ref _tier1BuffersTrimmed, 0);
 
         var s = CollectLayer1SensorsLocked(isTier1: true, synchronousPdh: false, triggerConnRefresh: true);
 
@@ -992,7 +1142,10 @@ public sealed class SystemTelemetryEngine : IDisposable
 
         Volatile.Write(ref _lastUiPushTickMs, s.NowTickMs);
 
-        int tProc = Math.Clamp(Math.Max(tUi, Math.Max(200, (int)Math.Ceiling(_ewmaProcScanMs * 2.5))), 200, 5000);
+        int scanBudgetCap = tUi < 500 ? 650 : 950;
+        int adaptiveScanFloor = Math.Min(scanBudgetCap, Math.Max(200, (int)Math.Ceiling(_ewmaProcScanMs * 5.0)));
+        int baseTProc = Math.Clamp(Math.Max(tUi, adaptiveScanFloor), 200, 5000);
+        int tProc = ComputeEffectiveLayer2IntervalMs(baseTProc, _activeView, _flyoutVisible);
         int procTol = Math.Min(25, Math.Max(8, tProc / 10));
         long lastProcScanTickMs = Volatile.Read(ref _lastProcScanTickMs);
         bool procDue = lastProcScanTickMs == 0 || (s.NowTickMs - lastProcScanTickMs + procTol >= tProc);
@@ -1116,6 +1269,7 @@ public sealed class SystemTelemetryEngine : IDisposable
 
         if (needFullProcs)
         {
+            Interlocked.Exchange(ref _tier1BuffersTrimmed, 0);
             long scanFrameSeq = Interlocked.Increment(ref _frameSeq);
             FullCapturedFrame frame;
             lock (_procScanLock)
@@ -1325,14 +1479,10 @@ public sealed class SystemTelemetryEngine : IDisposable
                 }
                 histRing.AccumulateSample(cpuPct, procHistEpoch, forceCommitHistory);
 
-                if (!_procIdentityCache.TryGetValue(key, out var procId))
-                {
-                    procId = ($"{raw.Pid}:{raw.CreateTime}", ProcessClassifier.GetFamilyKey(raw.Name));
-                    _procIdentityCache[key] = procId;
-                }
-
                 var meta = _meta.GetOrSchedule(raw.Pid, raw.CreateTime);
-                var services = _meta.GetServicesForPid(raw.Pid);
+                string svcSummary = _meta.GetServiceSummaryForPid(raw.Pid);
+                bool hasServices = svcSummary.Length > 0;
+                bool metaResolved = meta != null;
                 bool isCritical = meta?.IsCritical ?? false;
                 bool isSelfOrOwned = ownedPids.Contains(raw.Pid);
 
@@ -1347,13 +1497,23 @@ public sealed class SystemTelemetryEngine : IDisposable
                     }
                 }
 
-                string riskLevel = ProcessClassifier.GetRiskLevel(raw.Pid, raw.Name, isCritical, isSelfOrOwned);
-                string category = ProcessClassifier.ClassifyCategory(raw.Pid, raw.Name, meta?.ExePath ?? "", services.Count);
-                var netAgg = _net.GetProcessAggregate(raw.Pid);
-                string svcSummary = services.Count == 0
-                    ? ""
-                    : (services.Count <= 3 ? string.Join(", ", services) : $"{string.Join(", ", services.Take(3))} +{services.Count - 3}");
+                if (!_procIdentityCache.TryGetValue(key, out var procId) ||
+                    procId.MetaResolved != metaResolved ||
+                    procId.HasServices != hasServices ||
+                    procId.IsCritical != isCritical ||
+                    procId.IsSelfOrOwned != isSelfOrOwned)
+                {
+                    string procKeyStr = procId.Key ?? $"{raw.Pid}:{raw.CreateTime}";
+                    string familyKeyStr = procId.FamilyKey ?? ProcessClassifier.GetFamilyKey(raw.Name);
+                    string riskLevel = ProcessClassifier.GetRiskLevel(raw.Pid, raw.Name, isCritical, isSelfOrOwned);
+                    string category = ProcessClassifier.ClassifyCategory(raw.Pid, raw.Name, meta?.ExePath ?? "", hasServices ? 1 : 0);
+                    procId = new ProcIdentityCacheEntry(
+                        procKeyStr, familyKeyStr, category, riskLevel,
+                        metaResolved, hasServices, isCritical, isSelfOrOwned);
+                    _procIdentityCache[key] = procId;
+                }
 
+                var netAgg = _net.GetProcessAggregate(raw.Pid);
                 bool isEcoMode = raw.BasePriority <= 4 && raw.Pid > 4;
 
                 var entry = new ProcessEntry(
@@ -1363,8 +1523,8 @@ public sealed class SystemTelemetryEngine : IDisposable
                     CreateTime: raw.CreateTime,
                     Name: raw.Name,
                     FamilyKey: procId.FamilyKey,
-                    Category: category,
-                    RiskLevel: riskLevel,
+                    Category: procId.Category,
+                    RiskLevel: procId.RiskLevel,
                     IsCritical: isCritical,
                     IsSelfOrOwned: isSelfOrOwned,
                     IsSuspended: raw.IsSuspended,
@@ -1419,9 +1579,18 @@ public sealed class SystemTelemetryEngine : IDisposable
         double avgRecentNetMbps = GetRecentNetAverageMbps();
         detectedSpike = DetectSpike(nowUtcMs, timeLabel, cpuTelemetry, memTelemetry, diskTelemetry, netTelemetry, avgRecentNetMbps, allEntries);
 
-        List<HistoryTopProcess>? historySlice = (!respectPaused || !_paused)
-            ? BuildHistoryProcessSlice(allEntries)
-            : null;
+        long nextCommit = Volatile.Read(ref _nextHistoryCommitTickMs);
+        bool dueForHistorySlice = (!respectPaused || !_paused) && (
+            forceCommitHistory ||
+            nextCommit == 0 ||
+            (procHistEpoch != Volatile.Read(ref _lastHistorySliceEpoch) &&
+             (nextCommit - nowTickMs <= 550 || procDtSec >= 0.85)));
+        List<HistoryTopProcess>? historySlice = null;
+        if (dueForHistorySlice)
+        {
+            historySlice = BuildHistoryProcessSlice(allEntries);
+            Volatile.Write(ref _lastHistorySliceEpoch, procHistEpoch);
+        }
 
         var selfOverhead = MeasureSelfOverhead(swStart, selfCpuSum, hostWsMb, webViewWsMb, webViewCount, measureSelfProcessFallback: false);
         long frameSeq = preAllocatedFrameSeq;
@@ -1570,11 +1739,11 @@ public sealed class SystemTelemetryEngine : IDisposable
             return;
 
         if (_nextHistoryCommitTickMs == 0)
-            _nextHistoryCommitTickMs = nowTickMs + 1000;
+            Volatile.Write(ref _nextHistoryCommitTickMs, nowTickMs + 1000);
         else if (!forceCommit)
-            _nextHistoryCommitTickMs = Math.Max(nowTickMs + 970, _nextHistoryCommitTickMs + 1000);
+            Volatile.Write(ref _nextHistoryCommitTickMs, Math.Max(nowTickMs + 970, _nextHistoryCommitTickMs + 1000));
         else
-            _nextHistoryCommitTickMs = nowTickMs + 1000;
+            Volatile.Write(ref _nextHistoryCommitTickMs, nowTickMs + 1000);
 
         // 1Hz wall-clock invariant for 10s moving-average baseline & process sparkline epochs
         RecordRecentNetMbps(physNetMbps);
@@ -1644,6 +1813,7 @@ public sealed class SystemTelemetryEngine : IDisposable
             _ring[_ringHead] = historyFrame;
             _ringHead = (_ringHead + 1) % HistoryCapacity;
             if (_ringCount < HistoryCapacity) _ringCount++;
+            _timelineVersion++;
             if (spike != null)
             {
                 _spikes.Insert(0, spike);
@@ -1663,7 +1833,12 @@ public sealed class SystemTelemetryEngine : IDisposable
         int replayOffsetSec = 0,
         int suspendedLedgerCount = 0)
     {
-        if (!string.IsNullOrEmpty(filter.Search) && filter.Search.TrimStart().StartsWith(':'))
+        bool isPortSearch = !string.IsNullOrEmpty(filter.Search) && filter.Search.TrimStart().StartsWith(':');
+        if (replayOffsetSec == 0)
+        {
+            _hasPortSearch = isPortSearch;
+        }
+        if (isPortSearch)
         {
             _forceConnRefresh = true;
         }
@@ -1671,6 +1846,7 @@ public sealed class SystemTelemetryEngine : IDisposable
         FullCapturedFrame? frame;
         List<HistoryTickSummary> timeline;
         List<SpikeEvent> spikesCopy;
+        long timelineVersion;
         HistoryFrame? replayFrame = null;
 
         lock (_stateLock)
@@ -1678,6 +1854,7 @@ public sealed class SystemTelemetryEngine : IDisposable
             frame = _latestFrame;
             timeline = BuildTimelineLocked();
             spikesCopy = _spikes.ToList();
+            timelineVersion = _timelineVersion;
             if (replayOffsetSec > 0 && _ringCount > 1)
             {
                 int offset = Math.Clamp(replayOffsetSec, 1, _ringCount - 1);
@@ -1693,6 +1870,7 @@ public sealed class SystemTelemetryEngine : IDisposable
             {
                 timeline = BuildTimelineLocked();
                 spikesCopy = _spikes.ToList();
+                timelineVersion = _timelineVersion;
             }
         }
 
@@ -1822,7 +2000,8 @@ public sealed class SystemTelemetryEngine : IDisposable
                 Spikes: spikesCopy,
                 SuspendedLedgerCount: suspendedLedgerCount,
                 FrameSeq: frame.FrameSeq,
-                SelectedProcess: null);
+                SelectedProcess: null,
+                TimelineVersion: timelineVersion);
         }
 
         var (projected, tail) = _stabilizer.Project(frame.AllProcesses, filter, isReplay: false);
@@ -1893,7 +2072,8 @@ public sealed class SystemTelemetryEngine : IDisposable
             Spikes: spikesCopy,
             SuspendedLedgerCount: suspendedLedgerCount,
             FrameSeq: frame.FrameSeq,
-            SelectedProcess: selectedProc);
+            SelectedProcess: selectedProc,
+            TimelineVersion: timelineVersion);
     }
 
     private IReadOnlyList<ProcessEntry> HydrateCpuHist(
@@ -2060,7 +2240,7 @@ public sealed class SystemTelemetryEngine : IDisposable
         bool wantEtw = isTier1 || string.Equals(_netTraceMode, "always_on", StringComparison.OrdinalIgnoreCase);
         if (wantEtw)
         {
-            Volatile.Write(ref _tier0IdleSinceTick, 0);
+            Volatile.Write(ref _etwIdleSinceTick, 0);
             if (!_etw.IsActive && _etw.Status != "error")
             {
                 _etw.Start();
@@ -2070,10 +2250,10 @@ public sealed class SystemTelemetryEngine : IDisposable
         else if (_etw.IsActive)
         {
             _etw.SetConnectionTrackingEnabled(false);
-            long idleSince = Volatile.Read(ref _tier0IdleSinceTick);
+            long idleSince = Volatile.Read(ref _etwIdleSinceTick);
             if (idleSince == 0)
             {
-                Volatile.Write(ref _tier0IdleSinceTick, nowTickMs);
+                Volatile.Write(ref _etwIdleSinceTick, nowTickMs);
             }
             else if (nowTickMs - idleSince >= Tier0EtwGraceMs)
             {
@@ -2193,7 +2373,8 @@ public sealed class SystemTelemetryEngine : IDisposable
     private void TriggerAdapterRefreshIfDue(bool isTier1, long nowTickMs)
     {
         if (_disposed) return;
-        long cadenceMs = isTier1 ? (_sampleIntervalMs <= 250 ? 250 : 500) : 2000;
+        bool isNetView = string.Equals(_activeView, "network", StringComparison.OrdinalIgnoreCase);
+        long cadenceMs = isTier1 ? (isNetView ? (_sampleIntervalMs <= 250 ? 250 : 500) : 1000) : 2000;
         if (_lastAdapterRefreshTick != 0 && (nowTickMs - Volatile.Read(ref _lastAdapterRefreshTick) < cadenceMs))
             return;
 
@@ -2216,7 +2397,7 @@ public sealed class SystemTelemetryEngine : IDisposable
                     _cachedNetTelemetry = collected;
 
                 long nowMs = Environment.TickCount64;
-                long diskPdhCadenceMs = isTier1 ? 1000 : 2000;
+                long diskPdhCadenceMs = (isTier1 && _hardwareViewActive) ? 1000 : 2000;
                 if (_lastDiskPdhTickMs == 0 || (nowMs - Volatile.Read(ref _lastDiskPdhTickMs)) >= diskPdhCadenceMs)
                 {
                     Volatile.Write(ref _lastDiskPdhTickMs, nowMs);
@@ -2241,7 +2422,9 @@ public sealed class SystemTelemetryEngine : IDisposable
     private void TriggerConnectionsRefreshIfDue(IReadOnlyDictionary<uint, string> pidNameMap, long nowTickMs)
     {
         if (_disposed) return;
-        long cadenceMs = string.Equals(_activeView, "network", StringComparison.OrdinalIgnoreCase) ? 1500 : 4000;
+        long cadenceMs = string.Equals(_activeView, "network", StringComparison.OrdinalIgnoreCase)
+            ? 1500
+            : (_hasPortSearch ? 4000 : 8000);
         bool forced = _forceConnRefresh;
         if (!forced && (nowTickMs - Volatile.Read(ref _lastConnRefreshTick) < cadenceMs))
             return;
@@ -2327,18 +2510,40 @@ public sealed class SystemTelemetryEngine : IDisposable
     {
         if (allEntries.Count == 0) return new List<HistoryTopProcess>(0);
 
-        // Union of Top 25 CPU ∪ Top 15 Net ∪ Top 10 Commit ∪ Top 10 Disk (deduplicated)
-        var picked = new HashSet<string>(StringComparer.Ordinal);
-        var slice = new List<HistoryTopProcess>(48);
+        // Single linear pass selecting Union of Top 25 CPU ∪ Top 15 Net ∪ Top 10 Commit ∪ Top 10 Disk (deduplicated)
+        const int CapCpu = 25;
+        const int CapNet = 15;
+        const int CapCommit = 10;
+        const int CapDisk = 10;
 
-        void AddRange(IEnumerable<ProcessEntry> items, int take)
+        var topCpu = new ProcessEntry[CapCpu];
+        int nCpu = 0;
+        var topNet = new ProcessEntry[CapNet];
+        int nNet = 0;
+        var topCommit = new ProcessEntry[CapCommit];
+        int nCommit = 0;
+        var topDisk = new ProcessEntry[CapDisk];
+        int nDisk = 0;
+
+        for (int i = 0; i < allEntries.Count; i++)
         {
-            int added = 0;
-            foreach (var p in items)
+            var p = allEntries[i];
+
+            InsertTopCpu(topCpu, ref nCpu, CapCpu, p);
+            InsertTopNet(topNet, ref nNet, CapNet, p);
+            InsertTopCommit(topCommit, ref nCommit, CapCommit, p);
+            InsertTopDisk(topDisk, ref nDisk, CapDisk, p);
+        }
+
+        var picked = new HashSet<string>(CapCpu + CapNet + CapCommit + CapDisk, StringComparer.Ordinal);
+        var slice = new List<HistoryTopProcess>(Math.Min(allEntries.Count, 48));
+
+        void AppendUnique(ProcessEntry[] arr, int count)
+        {
+            for (int i = 0; i < count; i++)
             {
-                if (added >= take) break;
+                var p = arr[i];
                 if (!picked.Add(p.Key)) continue;
-                added++;
                 var prev = _prevProcs.TryGetValue((p.Pid, p.CreateTime), out var pr) ? pr : default;
                 slice.Add(new HistoryTopProcess(
                     Pid: p.Pid,
@@ -2360,12 +2565,81 @@ public sealed class SystemTelemetryEngine : IDisposable
             }
         }
 
-        AddRange(allEntries.OrderByDescending(p => p.CpuPct).ThenByDescending(p => p.CommitMb), 25);
-        AddRange(allEntries.OrderByDescending(p => p.NetTotalBytesSec).ThenByDescending(p => p.ActiveConnections), 15);
-        AddRange(allEntries.OrderByDescending(p => p.CommitMb), 10);
-        AddRange(allEntries.OrderByDescending(p => p.IoReadMbSec + p.IoWriteMbSec), 10);
+        AppendUnique(topCpu, nCpu);
+        AppendUnique(topNet, nNet);
+        AppendUnique(topCommit, nCommit);
+        AppendUnique(topDisk, nDisk);
 
         return slice;
+    }
+
+    private static void InsertTopCpu(ProcessEntry[] arr, ref int count, int cap, ProcessEntry item)
+    {
+        if (count == cap)
+        {
+            var last = arr[count - 1];
+            if (item.CpuPct < last.CpuPct || (item.CpuPct == last.CpuPct && item.CommitMb <= last.CommitMb))
+                return;
+        }
+        int pos = count < cap ? count++ : count - 1;
+        while (pos > 0)
+        {
+            var prev = arr[pos - 1];
+            if (item.CpuPct < prev.CpuPct || (item.CpuPct == prev.CpuPct && item.CommitMb <= prev.CommitMb))
+                break;
+            arr[pos] = prev;
+            pos--;
+        }
+        arr[pos] = item;
+    }
+
+    private static void InsertTopNet(ProcessEntry[] arr, ref int count, int cap, ProcessEntry item)
+    {
+        if (count == cap)
+        {
+            var last = arr[count - 1];
+            if (item.NetTotalBytesSec < last.NetTotalBytesSec ||
+                (item.NetTotalBytesSec == last.NetTotalBytesSec && item.ActiveConnections <= last.ActiveConnections))
+                return;
+        }
+        int pos = count < cap ? count++ : count - 1;
+        while (pos > 0)
+        {
+            var prev = arr[pos - 1];
+            if (item.NetTotalBytesSec < prev.NetTotalBytesSec ||
+                (item.NetTotalBytesSec == prev.NetTotalBytesSec && item.ActiveConnections <= prev.ActiveConnections))
+                break;
+            arr[pos] = prev;
+            pos--;
+        }
+        arr[pos] = item;
+    }
+
+    private static void InsertTopCommit(ProcessEntry[] arr, ref int count, int cap, ProcessEntry item)
+    {
+        if (count == cap && item.CommitMb <= arr[count - 1].CommitMb)
+            return;
+        int pos = count < cap ? count++ : count - 1;
+        while (pos > 0 && item.CommitMb > arr[pos - 1].CommitMb)
+        {
+            arr[pos] = arr[pos - 1];
+            pos--;
+        }
+        arr[pos] = item;
+    }
+
+    private static void InsertTopDisk(ProcessEntry[] arr, ref int count, int cap, ProcessEntry item)
+    {
+        double io = item.IoReadMbSec + item.IoWriteMbSec;
+        if (count == cap && io <= (arr[count - 1].IoReadMbSec + arr[count - 1].IoWriteMbSec))
+            return;
+        int pos = count < cap ? count++ : count - 1;
+        while (pos > 0 && io > (arr[pos - 1].IoReadMbSec + arr[pos - 1].IoWriteMbSec))
+        {
+            arr[pos] = arr[pos - 1];
+            pos--;
+        }
+        arr[pos] = item;
     }
 
     public static bool IsNetSpikeCondition(double currentPhysMbps, double recent10sAvgMbps)
@@ -2781,17 +3055,35 @@ public sealed class SystemTelemetryEngine : IDisposable
     {
         if (cpu.TimePct >= 85.0 && procs.Count > 0)
         {
-            var top = procs.OrderByDescending(p => p.CpuPct).First();
+            var top = procs[0];
+            for (int i = 1; i < procs.Count; i++)
+            {
+                if (procs[i].CpuPct > top.CpuPct) top = procs[i];
+            }
             return new SpikeEvent(tsMs, timeLabel, "CPU", $"CPU 尖峰 {cpu.TimePct:0}% ({top.Name})", top.Name, top.Pid, cpu.TimePct);
         }
         if (mem.CommitPct >= 85.0 && procs.Count > 0)
         {
-            var top = procs.OrderByDescending(p => p.CommitMb).First();
+            var top = procs[0];
+            for (int i = 1; i < procs.Count; i++)
+            {
+                if (procs[i].CommitMb > top.CommitMb) top = procs[i];
+            }
             return new SpikeEvent(tsMs, timeLabel, "COMMIT", $"高虚拟提交 {mem.CommitPct:0}% ({top.Name})", top.Name, top.Pid, mem.CommitPct);
         }
         if (disk.TotalReadMbSec + disk.TotalWriteMbSec >= 400.0 && procs.Count > 0)
         {
-            var top = procs.OrderByDescending(p => p.IoReadMbSec + p.IoWriteMbSec).First();
+            var top = procs[0];
+            double topIo = top.IoReadMbSec + top.IoWriteMbSec;
+            for (int i = 1; i < procs.Count; i++)
+            {
+                double io = procs[i].IoReadMbSec + procs[i].IoWriteMbSec;
+                if (io > topIo)
+                {
+                    top = procs[i];
+                    topIo = io;
+                }
+            }
             double total = Math.Round(disk.TotalReadMbSec + disk.TotalWriteMbSec, 1);
             return new SpikeEvent(tsMs, timeLabel, "DISK", $"磁盘吞吐 {total} MB/s ({top.Name})", top.Name, top.Pid, total);
         }
@@ -2799,9 +3091,20 @@ public sealed class SystemTelemetryEngine : IDisposable
         double physNetMbps = Math.Round(net.PhysicalDownMbps + net.PhysicalUpMbps, 1);
         if (IsNetSpikeCondition(physNetMbps, recent10sAvgNetMbps))
         {
-            var topNet = procs.Count > 0
-                ? procs.OrderByDescending(p => p.NetTotalBytesSec).ThenByDescending(p => p.ActiveConnections).First()
-                : null;
+            ProcessEntry? topNet = null;
+            if (procs.Count > 0)
+            {
+                topNet = procs[0];
+                for (int i = 1; i < procs.Count; i++)
+                {
+                    var cand = procs[i];
+                    if (cand.NetTotalBytesSec > topNet.NetTotalBytesSec ||
+                        (cand.NetTotalBytesSec == topNet.NetTotalBytesSec && cand.ActiveConnections > topNet.ActiveConnections))
+                    {
+                        topNet = cand;
+                    }
+                }
+            }
             string culpritName = topNet?.Name ?? "整机网络";
             uint culpritPid = topNet?.Pid ?? 0;
             return new SpikeEvent(tsMs, timeLabel, "NET", $"网络流量尖峰 {physNetMbps:0.0} Mbps ({culpritName})", culpritName, culpritPid, physNetMbps);
@@ -2821,6 +3124,7 @@ public sealed class SystemTelemetryEngine : IDisposable
             _ring[_ringHead] = frame;
             _ringHead = (_ringHead + 1) % HistoryCapacity;
             if (_ringCount < HistoryCapacity) _ringCount++;
+            _timelineVersion++;
             if (spike != null)
             {
                 _spikes.Insert(0, spike);
@@ -2853,19 +3157,32 @@ public sealed class SystemTelemetryEngine : IDisposable
     {
         if (_prevProcs.Count > alive.Count + 64)
         {
-            var dead = _prevProcs.Keys.Where(k => !alive.Contains(k)).ToList();
-            foreach (var k in dead) _prevProcs.Remove(k);
+            _pruneProcKeysScratch.Clear();
+            foreach (var k in _prevProcs.Keys)
+            {
+                if (!alive.Contains(k)) _pruneProcKeysScratch.Add(k);
+            }
+            for (int i = 0; i < _pruneProcKeysScratch.Count; i++) _prevProcs.Remove(_pruneProcKeysScratch[i]);
         }
         if (_procHistory.Count > alive.Count + 64)
         {
-            var dead = _procHistory.Keys.Where(k => !alive.Contains(k)).ToList();
-            foreach (var k in dead) _procHistory.Remove(k);
+            _pruneProcKeysScratch.Clear();
+            foreach (var k in _procHistory.Keys)
+            {
+                if (!alive.Contains(k)) _pruneProcKeysScratch.Add(k);
+            }
+            for (int i = 0; i < _pruneProcKeysScratch.Count; i++) _procHistory.Remove(_pruneProcKeysScratch[i]);
         }
         if (_procIdentityCache.Count > alive.Count + 64)
         {
-            var dead = _procIdentityCache.Keys.Where(k => !alive.Contains(k)).ToList();
-            foreach (var k in dead) _procIdentityCache.Remove(k);
+            _pruneProcKeysScratch.Clear();
+            foreach (var k in _procIdentityCache.Keys)
+            {
+                if (!alive.Contains(k)) _pruneProcKeysScratch.Add(k);
+            }
+            for (int i = 0; i < _pruneProcKeysScratch.Count; i++) _procIdentityCache.Remove(_pruneProcKeysScratch[i]);
         }
+        _pruneProcKeysScratch.Clear();
     }
 
     private double RecordSampleDurationAndGetP95(double ms)
@@ -3254,6 +3571,8 @@ public sealed class SystemTelemetryEngine : IDisposable
 
     internal sealed class EtwRollingByteWindow
     {
+        private static readonly IReadOnlyDictionary<uint, PidNetRate> EmptyRates = new Dictionary<uint, PidNetRate>(0);
+
         private sealed record Slice(
             long StartTickMs,
             long EndTickMs,
@@ -3261,13 +3580,23 @@ public sealed class SystemTelemetryEngine : IDisposable
             long EventsInSlice);
 
         private readonly List<Slice> _slices = new(16);
+        private readonly Dictionary<uint, (long PhysDown, long PhysUp, long Loopback)> _totalsScratch = new();
         private long _prevTickMs;
+        private bool _dirty = true;
+        private double _lastSpanSec;
+        private double _lastEventsPerSec;
+        private IReadOnlyDictionary<uint, PidNetRate> _lastRates = EmptyRates;
         public double CurrentEventsPerSec { get; private set; }
 
         public void Clear()
         {
             _slices.Clear();
+            _totalsScratch.Clear();
             _prevTickMs = 0;
+            _dirty = true;
+            _lastSpanSec = 0;
+            _lastEventsPerSec = 0;
+            _lastRates = EmptyRates;
             CurrentEventsPerSec = 0;
         }
 
@@ -3277,10 +3606,17 @@ public sealed class SystemTelemetryEngine : IDisposable
                 ? _prevTickMs
                 : nowTickMs - Math.Clamp(defaultInitialSpanMs, 10, 1000);
             _prevTickMs = nowTickMs;
+            if (raw.PidDeltas.Count > 0 || raw.EventCountWindow > 0)
+            {
+                _dirty = true;
+            }
             _slices.Add(new Slice(startTick, nowTickMs, raw.PidDeltas, raw.EventCountWindow));
 
             while (_slices.Count > 1 && _slices[0].EndTickMs <= nowTickMs - 1000)
             {
+                var evicted = _slices[0];
+                if (evicted.Deltas.Count > 0 || evicted.EventsInSlice > 0)
+                    _dirty = true;
                 _slices.RemoveAt(0);
             }
         }
@@ -3289,6 +3625,9 @@ public sealed class SystemTelemetryEngine : IDisposable
         {
             while (_slices.Count > 1 && _slices[0].EndTickMs <= nowTickMs - 1000)
             {
+                var evicted = _slices[0];
+                if (evicted.Deltas.Count > 0 || evicted.EventsInSlice > 0)
+                    _dirty = true;
                 _slices.RemoveAt(0);
             }
 
@@ -3296,22 +3635,34 @@ public sealed class SystemTelemetryEngine : IDisposable
             {
                 eventsPerSec = 0;
                 CurrentEventsPerSec = 0;
-                return new Dictionary<uint, PidNetRate>(0);
+                _lastEventsPerSec = 0;
+                _lastSpanSec = 0;
+                _lastRates = EmptyRates;
+                _dirty = false;
+                return EmptyRates;
             }
 
             long earliest = _slices[0].StartTickMs;
             long latest = _slices[^1].EndTickMs;
             double spanSec = Math.Max(1.0, (latest - earliest) / 1000.0);
 
-            var totals = new Dictionary<uint, (long PhysDown, long PhysUp, long Loopback)>();
-            long totalEvents = 0;
-            foreach (var s in _slices)
+            if (!_dirty && spanSec == _lastSpanSec)
             {
+                eventsPerSec = _lastEventsPerSec;
+                CurrentEventsPerSec = _lastEventsPerSec;
+                return _lastRates;
+            }
+
+            _totalsScratch.Clear();
+            long totalEvents = 0;
+            for (int i = 0; i < _slices.Count; i++)
+            {
+                var s = _slices[i];
                 totalEvents += s.EventsInSlice;
                 foreach (var kv in s.Deltas)
                 {
-                    totals.TryGetValue(kv.Key, out var cur);
-                    totals[kv.Key] = (
+                    _totalsScratch.TryGetValue(kv.Key, out var cur);
+                    _totalsScratch[kv.Key] = (
                         cur.PhysDown + kv.Value.PhysDownBytes,
                         cur.PhysUp + kv.Value.PhysUpBytes,
                         cur.Loopback + kv.Value.LoopbackBytes);
@@ -3321,14 +3672,28 @@ public sealed class SystemTelemetryEngine : IDisposable
             eventsPerSec = Math.Round(totalEvents / spanSec, 1);
             CurrentEventsPerSec = eventsPerSec;
 
-            var rates = new Dictionary<uint, PidNetRate>(totals.Count);
-            foreach (var kv in totals)
+            IReadOnlyDictionary<uint, PidNetRate> rates;
+            if (_totalsScratch.Count == 0)
             {
-                double pd = kv.Value.PhysDown / spanSec;
-                double pu = kv.Value.PhysUp / spanSec;
-                double lp = kv.Value.Loopback / spanSec;
-                rates[kv.Key] = new PidNetRate(pd, pu, lp);
+                rates = EmptyRates;
             }
+            else
+            {
+                var dict = new Dictionary<uint, PidNetRate>(_totalsScratch.Count);
+                foreach (var kv in _totalsScratch)
+                {
+                    double pd = kv.Value.PhysDown / spanSec;
+                    double pu = kv.Value.PhysUp / spanSec;
+                    double lp = kv.Value.Loopback / spanSec;
+                    dict[kv.Key] = new PidNetRate(pd, pu, lp);
+                }
+                rates = dict;
+            }
+
+            _lastRates = rates;
+            _lastEventsPerSec = eventsPerSec;
+            _lastSpanSec = spanSec;
+            _dirty = false;
             return rates;
         }
     }

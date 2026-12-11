@@ -315,7 +315,8 @@ public sealed record TelemetrySnapshot(
     IReadOnlyList<SpikeEvent> Spikes,
     int SuspendedLedgerCount = 0,
     long FrameSeq = 0,
-    ProcessEntry? SelectedProcess = null);
+    ProcessEntry? SelectedProcess = null,
+    long TimelineVersion = 0);
 
 public sealed record FastTelemetrySnapshot(
     long FrameSeq,

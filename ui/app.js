@@ -348,9 +348,9 @@
   };
 
   const tables = {};
-  const rowDomMap = new Map(); // process key -> { tr, cells, fillerTd }
+  const rowDomMap = new Map(); // process key -> { tr, cells, fillerTd, _dirty, _rowIndex, ... }
   const keyedTableRows = new Map(); // tableId -> Map(rowKey -> { tr, cells, fillerTd })
-  const heatStateMap = new Map(); // heatCellKey -> { level, upTarget, upSince, downSince }
+  const heatStateMap = new Map(); // tablePrefix -> Map(rowKey -> Map(colId -> { level, upTarget, upSince, downSince }))
   const hwMemGridMap = new Map(); // key -> { box, labelEl, valEl }
   const hwGpuCardMap = new Map(); // key -> { box, nameEl, sourceEl, utilEl, vramEl, tempEl, powerEl }
   const netAdapterCardMap = new Map(); // key -> { box, iconWrap, nameEl, tagEl, descEl, downFill, downValEl, upFill, upValEl, footEl }
@@ -364,13 +364,44 @@
   let syncingHwCoreTempCol = false;
   let lastHwCoreTempColVisible = true;
 
-  // Unified single on-demand rAF scheduler for Overview canvases
+  const SLIMMED_PROCESS_COLS = ['spark', 'exePath', 'publisher', 'description'];
+  let lastVisibleProcessCols = new Set(PROCESS_COLUMNS.filter(c => c.defaultVisible !== false).map(c => c.id));
+
+  // Cached static DOM refs & ResizeObserver layout metrics (zero forced reflow / zero getElementById in rAF)
+  const uiRefs = {};
+  const layoutCache = {
+    procScrollClientH: 0,
+    memCardNarrow: false,
+    diskCardNarrow: false,
+    diskCardConciseMini: false,
+    netCardNarrow: false
+  };
+  let procWinStart = 0;
+  let procWinEnd = 30;
+  let procScrollRaf = 0;
+
+  // Hidden-tab snapshot coalescing
+  let pendingHiddenSnap = null;
+  let pendingHiddenPushHist = false;
+  let pendingHiddenForceText = false;
+  let pendingHiddenFast = false;
+
+  // Unified single on-demand rAF scheduler + 5-canvas independent dirty mask
+  const canvasDirty = { core: true, mem: true, disk: true, net: true, timeline: true };
   let rafId = 0;
   let lastRafTs = 0;
   let overviewPendingForceText = false;
   let lastTimelineSig = '';
   let timelineLastNeedsMore = false;
   let hasInitialTelemetryPainted = false;
+
+  function markAllCanvasesDirty() {
+    canvasDirty.core = true;
+    canvasDirty.mem = true;
+    canvasDirty.disk = true;
+    canvasDirty.net = true;
+    canvasDirty.timeline = true;
+  }
 
   function isOverviewCollapsed() {
     return getEffectiveHeaderMode() === 'collapsed';
@@ -382,7 +413,52 @@
   }
 
   function getOverviewMinFrameMs() {
-    return state.settings.hardwareGpuAccel ? 16.6 : 31.0;
+    if (core3D?.dragging || core3D?.isCameraMoving?.()) return 16.6;
+    const intervalMs = Number(state.settings.sampleIntervalMs) || 1000;
+    if (intervalMs < 500) return 31.0;
+    return state.settings.hardwareGpuAccel ? 40.0 : 62.0;
+  }
+
+  function initUiRefs() {
+    const ids = [
+      'cpuEquivTag', 'kpiCpuTime', 'kpiCpuSub', 'collapsedCpuVal', 'collapsedCpuFill',
+      'kpiMemPhys', 'kpiMemSub', 'collapsedMemVal', 'collapsedMemFill', 'memInversionTag',
+      'kpiDiskMini', 'collapsedDiskVal', 'collapsedDiskFill',
+      'kpiNetMini', 'collapsedNetVal', 'collapsedNetFill',
+      'procTableBody', 'procTableScroll', 'procEmptyState', 'procEmptyMessage',
+      'btnClearProcFilters', 'procFooterSummary', 'btnUnlockNetSpeed',
+      'railHealthTitle', 'railHealthDesc', 'selfCpuVal', 'selfTotalMemVal',
+      'badgeProcCount', 'badgeCoreCount', 'badgeNetConn', 'badgeSpikes',
+      'cpuBrandLabel', 'netAdapterSummary', 'netFooterSummary'
+    ];
+    for (const id of ids) {
+      uiRefs[id] = document.getElementById(id) || null;
+    }
+    if (uiRefs.railHealthTitle) {
+      uiRefs.railHealthSym = uiRefs.railHealthTitle.querySelector('.health-symbol');
+      uiRefs.railHealthText = uiRefs.railHealthTitle.querySelector('.health-text');
+    }
+    uiRefs.memCardEl = uiRefs.kpiMemSub?.closest('.card') || null;
+    uiRefs.diskCardEl = uiRefs.kpiDiskMini?.closest('.card') || null;
+    uiRefs.netCardEl = uiRefs.kpiNetMini?.closest('.card') || null;
+  }
+
+  function getProcRowHeightPx() {
+    return window.innerHeight <= 700 ? 32 : 36;
+  }
+
+  function computeProcViewportRange(scrollEl, total) {
+    if (total <= 0) return { firstIdx: 0, lastIdx: -1 };
+    const rowH = getProcRowHeightPx();
+    const clientH = layoutCache.procScrollClientH > 0
+      ? layoutCache.procScrollClientH
+      : Math.max(480, window.innerHeight || 720);
+    const rawScrollTop = scrollEl ? scrollEl.scrollTop : 0;
+    const maxScrollTop = Math.max(0, total * rowH - clientH + 40);
+    const scrollTop = Math.min(rawScrollTop, maxScrollTop);
+    const firstIdx = Math.max(0, Math.floor(scrollTop / rowH) - 5);
+    const lastIdx = Math.min(total - 1, Math.ceil((scrollTop + clientH) / rowH) + 5);
+    return { firstIdx, lastIdx };
   }
 
   function shouldUpdateDigitalText(nowMs = performance.now(), force = false) {
@@ -449,9 +525,9 @@
     let anyStillNeeds = false;
 
     if (!collapsed) {
-      if (core3D && state.snapshot.cpu?.cores) {
+      if (canvasDirty.core && core3D && state.snapshot.cpu?.cores) {
         core3D.compactMode = Boolean(compact3D);
-        const needs3D = core3D.render(state.snapshot.cpu.cores, pal, dtSec, effReduced, {
+        const needs3D = Boolean(core3D.render(state.snapshot.cpu.cores, pal, dtSec, effReduced, {
           dt: dtSec,
           sync: isSync,
           reducedMotion: effReduced,
@@ -459,51 +535,53 @@
           sampleIntervalMs,
           hardwareGpuAccel,
           compact: compact3D
-        });
-        if (needs3D) anyStillNeeds = true;
+        }));
+        canvasDirty.core = needs3D && !isSync && !effReduced;
+        if (canvasDirty.core) anyStillNeeds = true;
       }
 
-      if (memViz && state.snapshot.memory) {
-        const needsMem = memViz.render(state.snapshot.memory, pal, {
+      if (canvasDirty.mem && memViz && state.snapshot.memory) {
+        const needsMem = Boolean(memViz.render(state.snapshot.memory, pal, {
           dt: dtSec,
           sync: isSync,
           reducedMotion: effReduced,
           updateText,
           compact: compactPanels,
           hardwareGpuAccel
-        });
-        if (needsMem) anyStillNeeds = true;
+        }));
+        canvasDirty.mem = needsMem && !isSync && !effReduced;
+        if (canvasDirty.mem) anyStillNeeds = true;
       }
 
-      const diskCardNarrow = Boolean(document.getElementById('kpiDiskMini')?.closest('.card')?.classList.contains('is-narrow-card'));
-      if (diskViz && state.snapshot.disk) {
-        const needsDisk = diskViz.render(state.snapshot.disk, pal, {
+      if (canvasDirty.disk && diskViz && state.snapshot.disk) {
+        const needsDisk = Boolean(diskViz.render(state.snapshot.disk, pal, {
           dt: dtSec,
           sync: isSync,
           reducedMotion: effReduced,
           updateText,
           compact: compactPanels,
-          narrowCard: diskCardNarrow
-        });
-        if (needsDisk) anyStillNeeds = true;
+          narrowCard: layoutCache.diskCardNarrow
+        }));
+        canvasDirty.disk = needsDisk && !isSync && !effReduced;
+        if (canvasDirty.disk) anyStillNeeds = true;
       }
 
-      const netCardNarrow = Boolean(document.getElementById('kpiNetMini')?.closest('.card')?.classList.contains('is-narrow-card'));
-      if (netViz && state.snapshot.network) {
-        const needsNet = netViz.render(state.snapshot.network, pal, {
+      if (canvasDirty.net && netViz && state.snapshot.network) {
+        const needsNet = Boolean(netViz.render(state.snapshot.network, pal, {
           dt: dtSec,
           sync: isSync,
           reducedMotion: effReduced,
           updateText,
           compact: compactPanels,
-          narrowCard: netCardNarrow,
+          narrowCard: layoutCache.netCardNarrow,
           netRateUnit: state.settings.netRateUnit
-        });
-        if (needsNet) anyStillNeeds = true;
+        }));
+        canvasDirty.net = needsNet && !isSync && !effReduced;
+        if (canvasDirty.net) anyStillNeeds = true;
       }
     }
 
-    if (timelineViz) {
+    if (canvasDirty.timeline && timelineViz) {
       timelineViz.setMetric(state.timelineMetric);
       const sig = typeof timelineViz.getStateSignature === 'function'
         ? timelineViz.getStateSignature(state.snapshot.timeline, state.replayOffsetSec, state.timelineMetric, pal)
@@ -517,11 +595,20 @@
         }));
         lastTimelineSig = sig;
         timelineLastNeedsMore = needsTl;
-        if (needsTl) anyStillNeeds = true;
+        canvasDirty.timeline = needsTl && !isSync && !effReduced;
+        if (canvasDirty.timeline) anyStillNeeds = true;
+      } else {
+        canvasDirty.timeline = false;
       }
     }
 
     return anyStillNeeds && !isSync && !effReduced;
+  }
+
+  function hasAnyDirtyOverviewCanvas() {
+    if (canvasDirty.timeline) return true;
+    if (isOverviewCollapsed()) return false;
+    return canvasDirty.core || canvasDirty.mem || canvasDirty.disk || canvasDirty.net;
   }
 
   function wake3D(opts = {}) {
@@ -532,6 +619,10 @@
 
     if (opts.forceText) {
       overviewPendingForceText = true;
+    }
+
+    if (!hasAnyDirtyOverviewCanvas()) {
+      return;
     }
 
     if (isReducedMotionEffective() || opts.sync === true) {
@@ -591,7 +682,7 @@
   }
 
   function setText(id, text) {
-    const el = document.getElementById(id);
+    const el = uiRefs[id] || document.getElementById(id);
     if (el && el.textContent !== text) el.textContent = text;
   }
 
@@ -688,14 +779,38 @@
     return 1;
   }
 
-  function applyHeatHysteresis(cellKey, raw, belowCurrentThreshold, isReplay, nowMs) {
-    if (isReplay) return raw;
-
-    let st = heatStateMap.get(cellKey);
+  function getHeatState(prefix, rowKey, colId) {
+    let tableBucket = heatStateMap.get(prefix);
+    if (!tableBucket) {
+      tableBucket = new Map();
+      heatStateMap.set(prefix, tableBucket);
+    }
+    const rk = String(rowKey);
+    let rowBucket = tableBucket.get(rk);
+    if (!rowBucket) {
+      rowBucket = new Map();
+      tableBucket.set(rk, rowBucket);
+    }
+    let st = rowBucket.get(colId);
     if (!st) {
       st = { level: 0, upTarget: 0, upSince: 0, downSince: 0 };
-      heatStateMap.set(cellKey, st);
+      rowBucket.set(colId, st);
     }
+    return st;
+  }
+
+  function deleteHeatRow(prefix, rowKey) {
+    heatStateMap.get(prefix)?.delete(String(rowKey));
+  }
+
+  function clearHeatBucket(prefix) {
+    if (prefix) heatStateMap.delete(prefix);
+  }
+
+  function applyHeatHysteresis(prefix, rowKey, colId, raw, belowCurrentThreshold, isReplay, nowMs) {
+    if (isReplay) return raw;
+
+    const st = getHeatState(prefix, rowKey, colId);
 
     if (raw > st.level) {
       st.downSince = 0;
@@ -727,17 +842,17 @@
     return st.level;
   }
 
-  function evalCellHeat(cellKey, ruleKeyOrObj, val, isReplay, nowMs) {
+  function evalCellHeat(prefix, rowKey, colId, ruleKeyOrObj, val, isReplay, nowMs) {
     const rule = typeof ruleKeyOrObj === 'object' && ruleKeyOrObj ? ruleKeyOrObj : HEAT_RULES[ruleKeyOrObj];
     if (!rule || !Number.isFinite(val)) return 0;
     const raw = evalHeatRaw(rule, val);
-    return applyHeatHysteresis(cellKey, raw, (lvl) => {
+    return applyHeatHysteresis(prefix, rowKey, colId, raw, (lvl) => {
       const thresh = lvl === 3 ? rule.t3 : (lvl === 2 ? rule.t2 : rule.t1);
       return val < thresh * 0.95;
     }, isReplay, nowMs);
   }
 
-  function evalCommitInversionHeat(cellKey, ratio, commitMb, isReplay, nowMs) {
+  function evalCommitInversionHeat(prefix, rowKey, colId, ratio, commitMb, isReplay, nowMs) {
     const r = Number(ratio) || 0;
     const c = Number(commitMb) || 0;
     let raw = 0;
@@ -745,7 +860,7 @@
     else if ((r >= 6 && c >= 500) || c >= 4096) raw = 2;
     else if (r >= 3 && c >= 500) raw = 1;
 
-    return applyHeatHysteresis(cellKey, raw, (lvl) => {
+    return applyHeatHysteresis(prefix, rowKey, colId, raw, (lvl) => {
       if (lvl === 3) return !((r >= 19 && c >= 972.8) || c >= 11673.6);
       if (lvl === 2) return !((r >= 5.7 && c >= 475) || c >= 3891.2);
       return !(r >= 2.85 && c >= 475);
@@ -934,11 +1049,15 @@
 
     if (opts.sync) {
       root.classList.remove('theme-switching');
+      markAllCanvasesDirty();
+      markOffscreenProcRowsDirtyAndFlushVisible(true);
       wake3D({ sync: true, forceText: true });
     } else {
       requestAnimationFrame(() => {
         requestAnimationFrame(() => {
           root.classList.remove('theme-switching');
+          markAllCanvasesDirty();
+          markOffscreenProcRowsDirtyAndFlushVisible(true);
           wake3D({ forceText: true });
         });
       });
@@ -966,6 +1085,7 @@
     }
     if (patch && Object.prototype.hasOwnProperty.call(patch, 'sampleIntervalMs')) {
       updateMeterTransitionMs();
+      markAllCanvasesDirty();
       wake3D({ forceText: true });
     }
     syncSettingsControls();
@@ -1309,11 +1429,54 @@
     return 'standard';
   }
 
-  function updateOverviewHeaderNarrowCards() {
-    document.querySelectorAll('.overview-top-grid > .card, .overview-top-grid .viz-stack > .card').forEach(card => {
-      const w = card.clientWidth;
-      card.classList.toggle('is-narrow-card', w > 0 && w < 275);
+  function initLayoutObserver() {
+    if (typeof ResizeObserver !== 'function') return;
+    const procScroll = uiRefs.procTableScroll || document.getElementById('procTableScroll');
+    const cards = Array.from(document.querySelectorAll('.overview-top-grid > .card, .overview-top-grid .viz-stack > .card'));
+    const obs = new ResizeObserver((entries) => {
+      let procHeightChanged = false;
+      let kpiNarrowChanged = false;
+      for (const entry of entries) {
+        const target = entry.target;
+        if (target === procScroll) {
+          const h = entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect?.height ?? 0;
+          if (h > 0) {
+            const nextH = Math.round(h);
+            if (nextH !== layoutCache.procScrollClientH) {
+              layoutCache.procScrollClientH = nextH;
+              procHeightChanged = true;
+            }
+          }
+          continue;
+        }
+        const rawW = entry.borderBoxSize?.[0]?.inlineSize;
+        const w = rawW ? Math.round(rawW - 2) : Math.round((entry.contentRect?.width || 0) + 20);
+        const isNarrow = w > 0 && w < 275;
+        target.classList.toggle('is-narrow-card', isNarrow);
+        if (target === uiRefs.memCardEl) {
+          if (layoutCache.memCardNarrow !== isNarrow) kpiNarrowChanged = true;
+          layoutCache.memCardNarrow = isNarrow;
+        } else if (target === uiRefs.diskCardEl) {
+          const nextConcise = w > 0 && w < 340;
+          if (layoutCache.diskCardNarrow !== isNarrow || layoutCache.diskCardConciseMini !== nextConcise) {
+            kpiNarrowChanged = true;
+          }
+          layoutCache.diskCardNarrow = isNarrow;
+          layoutCache.diskCardConciseMini = nextConcise;
+        } else if (target === uiRefs.netCardEl) {
+          if (layoutCache.netCardNarrow !== isNarrow) kpiNarrowChanged = true;
+          layoutCache.netCardNarrow = isNarrow;
+        }
+      }
+      if (kpiNarrowChanged && state.snapshot && state.activeView === 'overview' && !document.hidden) {
+        updateOverviewKpis(state.snapshot, { updateText: true });
+      }
+      if (procHeightChanged && state.snapshot && state.activeView === 'overview' && !document.hidden) {
+        flushVisibleDirtyProcessRows(true);
+      }
     });
+    if (procScroll) obs.observe(procScroll);
+    for (const c of cards) obs.observe(c);
   }
 
   function updateCoreFilterBadge() {
@@ -1371,8 +1534,9 @@
       btnReset3D.hidden = Boolean(isCompactCanvasMode());
     }
 
-    updateOverviewHeaderNarrowCards();
     updateCoreFilterBadge();
+    markAllCanvasesDirty();
+    markOffscreenProcRowsDirtyAndFlushVisible(true);
     if (state.snapshot) updateOverviewKpis(state.snapshot, { updateText: true });
     wake3D({ sync: Boolean(opts.sync), forceText: true });
   }
@@ -1396,10 +1560,14 @@
     shell.classList.toggle('rail-expanded', isNarrow && !collapsed);
     if (btn) btn.setAttribute('aria-expanded', String(!collapsed));
 
-    // Re-fit visible tables and card headers after rail width transition
+    // Re-fit visible tables and overview canvases after rail width transition
     requestAnimationFrame(() => {
-      updateOverviewHeaderNarrowCards();
       Object.values(tables).forEach(ctrl => ctrl?.applyColWidths?.());
+      markAllCanvasesDirty();
+      if (state.snapshot && state.activeView === 'overview') {
+        updateOverviewKpis(state.snapshot, { updateText: true });
+      }
+      wake3D({ sync: true, forceText: true });
     });
   }
 
@@ -1907,13 +2075,20 @@
     return Boolean(tables.process?.isColumnVisible?.('spark'));
   }
 
+  function getVisibleProcessColumnIds() {
+    return tables.process
+      ? tables.process.getVisibleColumns().map(c => c.id)
+      : PROCESS_COLUMNS.filter(c => c.defaultVisible !== false).map(c => c.id);
+  }
+
   function syncHostViewState(opts = {}) {
     const seq = ++viewSyncSeq;
     const pinnedKeys = Array.isArray(opts.pinnedKeys)
       ? opts.pinnedKeys
       : (state.orderState === 'HOVER_LOCKED' ? state.lockedOrderKeys.slice(0, 100) : []);
     const netCtrl = tables.networkConn;
-    const includeCpuHist = isSparkColumnVisible();
+    const visibleColumns = getVisibleProcessColumnIds();
+    const includeCpuHist = visibleColumns.includes('spark');
     lastIncludeCpuHist = includeCpuHist;
 
     return Bridge.invoke('view.state', {
@@ -1934,6 +2109,7 @@
       netSortBy: netCtrl?.sortBy || 'downBytesSec',
       netSortDesc: netCtrl?.sortDesc ?? true,
       includeCpuHist,
+      visibleColumns,
       pinnedKeys,
       resetStabilizer: Boolean(opts.resetStabilizer)
     }).then(res => {
@@ -2095,11 +2271,26 @@
       const netBody = document.getElementById('netConnTableBody');
       if (netBody) netBody.replaceChildren();
       keyedTableRows.delete('netConnTableBody');
+      clearHeatBucket('conn');
+    }
+
+    if (prevView === 'startup' && viewName !== 'startup') {
+      clearServiceRefreshTimers();
+      const startupBody = document.getElementById('startupTableBody');
+      if (startupBody) startupBody.replaceChildren();
+      keyedTableRows.delete('startupTableBody');
+      const serviceBody = document.getElementById('serviceTableBody');
+      if (serviceBody) serviceBody.replaceChildren();
+      keyedTableRows.delete('serviceTableBody');
+      state.startupItems = [];
+      state.services = [];
     }
 
     if (viewName !== 'overview') {
       stopOverviewAnimRaf();
     } else {
+      markAllCanvasesDirty();
+      flushVisibleDirtyProcessRows(true);
       wake3D({ sync: true, forceText: true });
     }
 
@@ -2178,12 +2369,18 @@
     const layer1Fresh = fSeq === 0 || fSeq >= state.lastFastFrameSeq || Boolean(snap.isReplay) || Boolean(opts.forceTextUpdate);
     if (fSeq > state.lastFullFrameSeq) state.lastFullFrameSeq = fSeq;
 
+    const preserveTimeline = (opts.timelineUnchanged === true || snap.timelineUnchanged === true)
+      && Boolean(state.snapshot?.timeline?.length > 0);
+
     if (!state.snapshot || layer1Fresh) {
-      state.snapshot = snap;
+      state.snapshot = preserveTimeline
+        ? { ...snap, timeline: state.snapshot.timeline }
+        : snap;
     } else {
       // Preserve newer Layer-1 fast scalars/waveforms/health while updating Layer 2/3 payloads & thermal metadata
       state.snapshot = {
         ...snap,
+        timeline: preserveTimeline ? state.snapshot.timeline : snap.timeline,
         healthLevel: state.snapshot.healthLevel,
         healthReason: state.snapshot.healthReason,
         cpu: mergeCpuThermalPreservingFast(state.snapshot.cpu, snap.cpu),
@@ -2199,6 +2396,21 @@
       };
     }
     const activeSnap = state.snapshot;
+
+    if (document.hidden) {
+      pendingHiddenSnap = activeSnap;
+      pendingHiddenPushHist = pendingHiddenPushHist || Boolean(pushHistoryCharts);
+      pendingHiddenForceText = pendingHiddenForceText || Boolean(opts.forceTextUpdate);
+      return;
+    }
+
+    if (activeSnap.cpu?.cores) canvasDirty.core = true;
+    if (activeSnap.memory) canvasDirty.mem = true;
+    if (activeSnap.disk) canvasDirty.disk = true;
+    if (activeSnap.network) canvasDirty.net = true;
+    if (!preserveTimeline || opts.forceTextUpdate || snap.isReplay || !hasInitialTelemetryPainted) {
+      canvasDirty.timeline = true;
+    }
 
     if (snap.network) {
       const prevElev = state.isElevated;
@@ -2224,12 +2436,13 @@
       updateSuspendedPill(snap.suspendedLedgerCount);
     }
 
-    const brandEl = document.getElementById('cpuBrandLabel');
+    const brandEl = uiRefs.cpuBrandLabel || document.getElementById('cpuBrandLabel');
     if (brandEl && activeSnap.cpu) {
       const topoStr = activeSnap.cpu.isHeterogeneous
         ? `${activeSnap.cpu.pCoreCount}P+${activeSnap.cpu.eCoreCount}E (${activeSnap.cpu.logicalCores}核)`
         : `${activeSnap.cpu.logicalCores} 逻辑核`;
-      brandEl.textContent = `${activeSnap.cpu.brand} · ${topoStr}`;
+      const brandTxt = `${activeSnap.cpu.brand} · ${topoStr}`;
+      if (brandEl.textContent !== brandTxt) brandEl.textContent = brandTxt;
       syncCoreClusterButtonsVisibility(activeSnap.cpu.isHeterogeneous);
       updateCoreFilterBadge();
     }
@@ -2249,11 +2462,12 @@
     setText('badgeNetConn', String(snap.network?.totalConnectionCount ?? ((snap.network?.activeTcpCount || 0) + (snap.network?.activeUdpCount || 0))));
     setText('badgeSpikes', String((snap.spikes || []).length));
 
-    const rhTitle = document.getElementById('railHealthTitle');
+    const rhTitle = uiRefs.railHealthTitle || document.getElementById('railHealthTitle');
     if (rhTitle) {
-      rhTitle.className = `health-line health-${activeSnap.healthLevel || 'healthy'}`;
-      const symEl = rhTitle.querySelector('.health-symbol');
-      const txtEl = rhTitle.querySelector('.health-text');
+      const nextCls = `health-line health-${activeSnap.healthLevel || 'healthy'}`;
+      if (rhTitle.className !== nextCls) rhTitle.className = nextCls;
+      const symEl = uiRefs.railHealthSym || rhTitle.querySelector('.health-symbol');
+      const txtEl = uiRefs.railHealthText || rhTitle.querySelector('.health-text');
       const sym = activeSnap.healthLevel === 'crit' ? '●' : (activeSnap.healthLevel === 'warn' ? '▲' : '◆');
       const txt = activeSnap.healthLevel === 'crit' ? '负载危急' : (activeSnap.healthLevel === 'warn' ? '压力偏高' : '运行平稳');
       if (symEl && txtEl) {
@@ -2345,7 +2559,31 @@
       network: fast.network ? { ...prevNet, ...fast.network } : prevNet
     };
 
+    const pidRates = fast.pidNetRates;
+    if (document.hidden) {
+      if (pidRates && typeof pidRates === 'object') {
+        for (const entry of rowDomMap.values()) {
+          const p = entry.tr._lastProc;
+          if (!p) continue;
+          const tuple = pidRates[String(p.pid)];
+          if (!Array.isArray(tuple)) continue;
+          p.netDownBytesSec = Number(tuple[0]) || 0;
+          p.netUpBytesSec = Number(tuple[1]) || 0;
+          p.netLoopbackBytesSec = Number(tuple[2]) || 0;
+          p.netTotalBytesSec = p.netDownBytesSec + p.netUpBytesSec;
+          entry._dirty = true;
+        }
+      }
+      pendingHiddenFast = true;
+      return;
+    }
+
     const activeSnap = state.snapshot;
+    if (fast.cpu) canvasDirty.core = true;
+    if (fast.memory) canvasDirty.mem = true;
+    if (fast.disk) canvasDirty.disk = true;
+    if (fast.network) canvasDirty.net = true;
+
     if (diskViz && activeSnap.disk) {
       diskViz.pushSample(activeSnap.disk.totalReadMbSec, activeSnap.disk.totalWriteMbSec);
     }
@@ -2357,11 +2595,12 @@
       );
     }
 
-    const rhTitle = document.getElementById('railHealthTitle');
+    const rhTitle = uiRefs.railHealthTitle || document.getElementById('railHealthTitle');
     if (rhTitle) {
-      rhTitle.className = `health-line health-${activeSnap.healthLevel || 'healthy'}`;
-      const symEl = rhTitle.querySelector('.health-symbol');
-      const txtEl = rhTitle.querySelector('.health-text');
+      const nextCls = `health-line health-${activeSnap.healthLevel || 'healthy'}`;
+      if (rhTitle.className !== nextCls) rhTitle.className = nextCls;
+      const symEl = uiRefs.railHealthSym || rhTitle.querySelector('.health-symbol');
+      const txtEl = uiRefs.railHealthText || rhTitle.querySelector('.health-text');
       const sym = activeSnap.healthLevel === 'crit' ? '●' : (activeSnap.healthLevel === 'warn' ? '▲' : '◆');
       const txt = activeSnap.healthLevel === 'crit' ? '负载危急' : (activeSnap.healthLevel === 'warn' ? '压力偏高' : '运行平稳');
       if (symEl && txtEl) {
@@ -2378,8 +2617,7 @@
       updateOverviewKpis(activeSnap, { updateText: allowDigitalText });
       wake3D({ forceText: allowDigitalText });
 
-      // Patch only existing rowDomMap network rates in-place (NEVER add/remove/reorder rows!)
-      const pidRates = fast.pidNetRates;
+      // Patch only visible & clean rowDomMap network rates in-place; offscreen rows only update _lastProc & keep _dirty = true
       if (pidRates && typeof pidRates === 'object') {
         const netActive = activeSnap.network?.perProcessNetStatus === 'active';
         const visCols = tables.process ? tables.process.getVisibleColumns() : PROCESS_COLUMNS.slice(0, 8);
@@ -2395,9 +2633,14 @@
             p.netLoopbackBytesSec = Number(tuple[2]) || 0;
             // O-02: physical netTotal strictly excludes loopback traffic
             p.netTotalBytesSec = p.netDownBytesSec + p.netUpBytesSec;
-            for (const col of visNetCols) {
-              const td = entry.cells.get(col.id);
-              if (td) updateCellContent(col.id, td, p, false, true, true, nowMs, allowDigitalText);
+            const inWin = entry._rowIndex >= procWinStart && entry._rowIndex <= procWinEnd;
+            if (inWin && !entry._dirty) {
+              for (const col of visNetCols) {
+                const td = entry.cells.get(col.id);
+                if (td) updateCellContent(col.id, td, p, false, true, true, nowMs, allowDigitalText);
+              }
+            } else {
+              entry._dirty = true;
             }
           }
         }
@@ -2443,7 +2686,7 @@
     const net = snap.network;
 
     if (cpu) {
-      quantizeMeter(document.getElementById('collapsedCpuFill'), (cpu.timePct || 0) / 100, '_qMeter');
+      quantizeMeter(uiRefs.collapsedCpuFill || document.getElementById('collapsedCpuFill'), (cpu.timePct || 0) / 100, '_qMeter');
       if (updateText) {
         setText('cpuEquivTag', `${cpu.equivCores.toFixed(2)} / ${cpu.logicalCores} 核`);
         setText('kpiCpuTime', `${cpu.timePct.toFixed(1)}%`);
@@ -2453,23 +2696,23 @@
     }
 
     if (mem) {
-      quantizeMeter(document.getElementById('collapsedMemFill'), (mem.physicalUsedPct || 0) / 100, '_qMeter');
+      quantizeMeter(uiRefs.collapsedMemFill || document.getElementById('collapsedMemFill'), (mem.physicalUsedPct || 0) / 100, '_qMeter');
       if (updateText) {
         setText('kpiMemPhys', `${mem.physicalUsedPct.toFixed(1)}%`);
-        const memCard = document.getElementById('kpiMemSub')?.closest('.card');
-        const isNarrowMem = window.innerWidth <= 1060 || memCard?.classList.contains('is-narrow-card');
+        const isNarrowMem = window.innerWidth <= 1060 || layoutCache.memCardNarrow;
         const memSubStr = isNarrowMem
           ? `提交 ${mem.commitChargeGb.toFixed(1)}/${mem.commitLimitGb.toFixed(0)}G`
           : `物理 ${mem.physicalUsedGb.toFixed(1)}/${mem.physicalTotalGb.toFixed(0)}G · 提交 ${mem.commitChargeGb.toFixed(1)}/${mem.commitLimitGb.toFixed(0)}G`;
         setText('kpiMemSub', memSubStr);
         setText('collapsedMemVal', `${mem.physicalUsedPct.toFixed(1)}%`);
 
-        const invTag = document.getElementById('memInversionTag');
+        const invTag = uiRefs.memInversionTag || document.getElementById('memInversionTag');
         if (invTag) {
           if (mem.inversionCount > 0) {
-            invTag.hidden = false;
-            invTag.textContent = `▲ ${mem.inversionCount} 高提交`;
-          } else {
+            if (invTag.hidden) invTag.hidden = false;
+            const invTxt = `▲ ${mem.inversionCount} 高提交`;
+            if (invTag.textContent !== invTxt) invTag.textContent = invTxt;
+          } else if (!invTag.hidden) {
             invTag.hidden = true;
           }
         }
@@ -2478,12 +2721,11 @@
 
     if (disk) {
       const diskRate = (disk.totalReadMbSec || 0) + (disk.totalWriteMbSec || 0);
-      quantizeMeter(document.getElementById('collapsedDiskFill'), logScaleDiskMb(diskRate), '_qMeter');
+      quantizeMeter(uiRefs.collapsedDiskFill || document.getElementById('collapsedDiskFill'), logScaleDiskMb(diskRate), '_qMeter');
       if (updateText) {
         const diskStr = fmtDiskRate(diskRate);
         const effMode = getEffectiveHeaderMode();
-        const diskCardW = document.getElementById('kpiDiskMini')?.closest('.card')?.clientWidth || 0;
-        const conciseDiskMini = effMode === 'compact' || (diskCardW > 0 && diskCardW < 340);
+        const conciseDiskMini = effMode === 'compact' || layoutCache.diskCardConciseMini;
         setText('kpiDiskMini', conciseDiskMini ? diskStr : `${diskStr} · ${(disk.maxLatencyMs || 0).toFixed(1)}ms`);
         setText('collapsedDiskVal', diskStr);
       }
@@ -2491,7 +2733,7 @@
 
     if (net) {
       const physMbps = (net.physicalDownMbps || 0) + (net.physicalUpMbps || 0);
-      quantizeMeter(document.getElementById('collapsedNetFill'), logScaleNetBytes((physMbps * 1_000_000) / 8), '_qMeter');
+      quantizeMeter(uiRefs.collapsedNetFill || document.getElementById('collapsedNetFill'), logScaleNetBytes((physMbps * 1_000_000) / 8), '_qMeter');
       if (updateText) {
         const physStr = fmtNetRateMbps(physMbps, state.settings.netRateUnit);
         const loopStr = fmtNetRateMbps((net.loopbackDownMbps || 0) + (net.loopbackUpMbps || 0), state.settings.netRateUnit);
@@ -2503,6 +2745,7 @@
   }
 
   function redrawEventDrivenCanvases(opts = {}) {
+    markAllCanvasesDirty();
     wake3D({ sync: Boolean(opts.sync), forceText: opts.updateText !== false });
   }
 
@@ -2547,19 +2790,8 @@
       wrap.append(dot, nameSpan, svcSpan, badge);
       td.appendChild(wrap);
       td._refs = { dot, nameSpan, svcSpan, badge, badgeLabel, badgeVal };
-      Portal.attachTooltip(nameSpan, () => td.closest('tr')?._lastProc?.name || '', {
-        shouldShow: Portal.isElementTruncated,
-        preferY: 'bottom'
-      });
-      Portal.attachTooltip(svcSpan, () => td.closest('tr')?._lastProc?.servicesSummary || '', {
-        shouldShow: Portal.isElementTruncated,
-        preferY: 'bottom'
-      });
     } else if (colId === 'publisher' || colId === 'services' || colId === 'exePath' || colId === 'netConns') {
-      Portal.attachTooltip(td, () => td.textContent && td.textContent !== '-' ? td.textContent : '', {
-        shouldShow: Portal.isElementTruncated,
-        preferY: 'bottom'
-      });
+      td.dataset.procTipCol = colId;
     } else if (colId === 'spark') {
       const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
       svg.setAttribute('class', 'spark-svg');
@@ -2626,11 +2858,63 @@
     fillerTd.setAttribute('aria-hidden', 'true');
     tr.appendChild(fillerTd);
 
-    const entry = { tr, cells, fillerTd };
+    const entry = {
+      tr,
+      cells,
+      fillerTd,
+      _dirty: true,
+      _rowIndex: -1,
+      _sel: false,
+      _susp: false,
+      _leaving: false,
+      _exited: false
+    };
     syncRowVisibleColumns(entry);
+    return entry;
+  }
 
-    tr.addEventListener('click', () => {
-      const current = (state.snapshot?.processes || []).find(x => x.key === tr.dataset.key) || tr._lastProc;
+  const PROC_TIP_NAME = {
+    getContent: (el) => el.closest('tr')?._lastProc?.name || '',
+    shouldShow: Portal.isElementTruncated,
+    preferY: 'bottom',
+    delayMs: 500
+  };
+  const PROC_TIP_SVC = {
+    getContent: (el) => el.closest('tr')?._lastProc?.servicesSummary || '',
+    shouldShow: Portal.isElementTruncated,
+    preferY: 'bottom',
+    delayMs: 500
+  };
+  const PROC_TIP_CELL = {
+    getContent: (el) => (el.textContent && el.textContent !== '-' ? el.textContent : ''),
+    shouldShow: Portal.isElementTruncated,
+    preferY: 'bottom',
+    delayMs: 500
+  };
+
+  function findProcTooltipTarget(node) {
+    if (!node || node.nodeType !== 1) return null;
+    return node.closest?.('.proc-name-main, .proc-svc-inline, td[data-proc-tip-col]') || null;
+  }
+
+  function getProcTooltipSpec(target) {
+    if (target.classList.contains('proc-name-main')) return PROC_TIP_NAME;
+    if (target.classList.contains('proc-svc-inline')) return PROC_TIP_SVC;
+    return PROC_TIP_CELL;
+  }
+
+  function bindProcessTableDelegation() {
+    const procTbody = uiRefs.procTableBody || document.getElementById('procTableBody');
+    if (!procTbody || procTbody._delegatedBound) return;
+    procTbody._delegatedBound = true;
+    let activeProcTipEl = null;
+
+    procTbody.addEventListener('click', (e) => {
+      const tr = e.target?.closest?.('tr');
+      if (!tr || !procTbody.contains(tr)) return;
+      const key = tr.dataset.key;
+      if (!key) return;
+      const current = (state.snapshot?.processes || []).find(x => x.key === key) || tr._lastProc;
       if (!current) return;
       if (current.rowState === 'grace_exited') {
         showToast(`进程「${current.name}」已退出，仅作悬停锁定期间展示。`, 'warn');
@@ -2639,10 +2923,14 @@
       openInspectorDrawer(current, tr);
     });
 
-    tr.addEventListener('contextmenu', (e) => {
+    procTbody.addEventListener('contextmenu', (e) => {
+      const tr = e.target?.closest?.('tr');
+      if (!tr || !procTbody.contains(tr)) return;
       e.preventDefault();
       e.stopPropagation();
-      const current = (state.snapshot?.processes || []).find(x => x.key === tr.dataset.key) || tr._lastProc;
+      const key = tr.dataset.key;
+      if (!key) return;
+      const current = (state.snapshot?.processes || []).find(x => x.key === key) || tr._lastProc;
       if (!current) return;
       const isExited = current.rowState === 'grace_exited';
       const isL3 = isExited || current.riskLevel === 'L3' || current.isSelfOrOwned || current.isCritical;
@@ -2692,9 +2980,13 @@
         },
         {
           label: '打开文件所在位置',
-          disabled: !current.exePath,
+          disabled: isExited || current.pid <= 4,
           onClick: () => {
-            Bridge.invoke('process.openLocation', { exePath: current.exePath }).then(res => showToast(res.message || res.errorCode, res.ok ? 'ok' : 'err'));
+            Bridge.invoke('process.openLocation', {
+              exePath: current.exePath || '',
+              pid: current.pid,
+              createTime: ct
+            }).then(res => showToast(res.message || res.errorCode, res.ok ? 'ok' : 'err'));
           }
         },
         { separator: true },
@@ -2718,7 +3010,47 @@
       });
     });
 
-    return entry;
+    procTbody.addEventListener('pointerover', (e) => {
+      const target = findProcTooltipTarget(e.target);
+      if (!target) {
+        if (activeProcTipEl) {
+          Portal.cancelTooltip(activeProcTipEl);
+          activeProcTipEl = null;
+        }
+        return;
+      }
+      if (target === activeProcTipEl && e.relatedTarget && target.contains(e.relatedTarget)) return;
+      if (activeProcTipEl && activeProcTipEl !== target) {
+        Portal.cancelTooltip(activeProcTipEl);
+      }
+      activeProcTipEl = target;
+      Portal.triggerTooltip(target, getProcTooltipSpec(target), e.clientX, e.clientY);
+    });
+
+    procTbody.addEventListener('pointerout', (e) => {
+      if (!activeProcTipEl) return;
+      const nextTarget = findProcTooltipTarget(e.relatedTarget);
+      if (nextTarget === activeProcTipEl) return;
+      if (e.relatedTarget && activeProcTipEl.contains(e.relatedTarget)) return;
+      Portal.cancelTooltip(activeProcTipEl);
+      activeProcTipEl = null;
+    });
+
+    procTbody.addEventListener('focusin', (e) => {
+      const target = findProcTooltipTarget(e.target);
+      if (!target || !target.matches?.(':focus-visible')) return;
+      activeProcTipEl = target;
+      const r = target.getBoundingClientRect();
+      Portal.triggerTooltip(target, getProcTooltipSpec(target), r.left + r.width / 2, r.bottom);
+    });
+
+    procTbody.addEventListener('focusout', (e) => {
+      const target = findProcTooltipTarget(e.target);
+      if (target && (!e.relatedTarget || !target.contains(e.relatedTarget))) {
+        Portal.cancelTooltip(target);
+        if (activeProcTipEl === target) activeProcTipEl = null;
+      }
+    });
   }
 
   function syncRowVisibleColumns(entry) {
@@ -2747,75 +3079,97 @@
     }
   }
 
+  function setStyleColor(el, color) {
+    if (el._cachedColor !== color) {
+      el._cachedColor = color;
+      el.style.color = color;
+    }
+  }
+
+  function setStyleOpacity(el, opacity) {
+    if (el._cachedOpacity !== opacity) {
+      el._cachedOpacity = opacity;
+      el.style.opacity = opacity;
+    }
+  }
+
+  function setElHidden(el, hidden) {
+    if (el && el.hidden !== hidden) el.hidden = hidden;
+  }
+
+  function setElClassName(el, cls) {
+    if (el && el.className !== cls) el.className = cls;
+  }
+
   function updateCellContent(colId, td, p, isReplay, netActive, replayNetRecorded, nowMs = performance.now(), allowText = true) {
     if (isReplay && REPLAY_UNSUPPORTED_COLS.has(colId)) {
       applyHeatAttrAndGlyph(td, td._refs?.glyphEl, 0);
       if (colId === 'status' || colId === 'risk') {
-        td._refs.tag.className = 'tag';
-        td._refs.tag.textContent = '-';
+        setElClassName(td._refs.tag, 'tag');
+        if (td._refs.tag.textContent !== '-') td._refs.tag.textContent = '-';
       } else if (td._refs?.textEl) {
         if (td._refs.textEl.textContent !== '-') td._refs.textEl.textContent = '-';
-        td.style.color = 'var(--text-muted)';
+        setStyleColor(td, 'var(--text-muted)');
         quantizeMeter(td._refs.fill, 0, '_qFill');
         if (td._refs.fillSec) quantizeMeter(td._refs.fillSec, 0, '_qSec');
       } else {
         if (td.textContent !== '-') td.textContent = '-';
-        td.style.color = 'var(--text-muted)';
+        setStyleColor(td, 'var(--text-muted)');
       }
       return;
     }
 
     const shouldWriteText = allowText || !td._hasTextInit;
     td._hasTextInit = true;
-    td.style.color = '';
+    setStyleColor(td, '');
 
     switch (colId) {
       case 'name': {
         const { dot, nameSpan, svcSpan, badge, badgeLabel, badgeVal } = td._refs;
-        dot.className = `risk-dot risk-${p.riskLevel || 'L0'}`;
+        setElClassName(dot, `risk-dot risk-${p.riskLevel || 'L0'}`);
         if (nameSpan.textContent !== p.name) nameSpan.textContent = p.name;
 
         if (p.servicesSummary) {
           const svcTxt = `· ${p.servicesSummary}`;
           if (svcSpan.textContent !== svcTxt) svcSpan.textContent = svcTxt;
-          svcSpan.hidden = false;
+          setElHidden(svcSpan, false);
         } else {
-          svcSpan.hidden = true;
+          setElHidden(svcSpan, true);
         }
 
         if (p.rowState === 'grace_exited') {
-          badge.hidden = false;
-          badge.className = 'tag warn';
-          badgeLabel.hidden = true;
+          setElHidden(badge, false);
+          setElClassName(badge, 'tag warn');
+          setElHidden(badgeLabel, true);
           if (badgeLabel.textContent !== '') badgeLabel.textContent = '';
           if (badgeVal.textContent !== '已退出') badgeVal.textContent = '已退出';
           if (badge.hasAttribute('title')) badge.removeAttribute('title');
         } else if (p.rowState === 'grace_leaving') {
-          badge.hidden = false;
-          badge.className = 'tag';
-          badgeLabel.hidden = true;
+          setElHidden(badge, false);
+          setElClassName(badge, 'tag');
+          setElHidden(badgeLabel, true);
           if (badgeLabel.textContent !== '') badgeLabel.textContent = '';
           if (badgeVal.textContent !== '静默') badgeVal.textContent = '静默';
           if (badge.hasAttribute('title')) badge.removeAttribute('title');
         } else if (p.isSuspended) {
-          badge.hidden = false;
-          badge.className = 'tag info';
-          badgeLabel.hidden = true;
+          setElHidden(badge, false);
+          setElClassName(badge, 'tag info');
+          setElHidden(badgeLabel, true);
           if (badgeLabel.textContent !== '') badgeLabel.textContent = '';
           if (badgeVal.textContent !== '已挂起') badgeVal.textContent = '已挂起';
           if (badge.hasAttribute('title')) badge.removeAttribute('title');
         } else if (p.isCommitInversion) {
           const ratioTxt = `${(p.commitRatio || 0).toFixed(1)}×`;
           const fullTitle = `高提交 ${ratioTxt}`;
-          badge.hidden = false;
-          badge.className = 'tag warn';
-          badgeLabel.hidden = false;
+          setElHidden(badge, false);
+          setElClassName(badge, 'tag warn');
+          setElHidden(badgeLabel, false);
           if (badgeLabel.textContent !== '高提交 ') badgeLabel.textContent = '高提交 ';
           if (badgeVal.textContent !== ratioTxt) badgeVal.textContent = ratioTxt;
           if (badge.title !== fullTitle) badge.title = fullTitle;
         } else {
-          badge.hidden = true;
-          badgeLabel.hidden = true;
+          setElHidden(badge, true);
+          setElHidden(badgeLabel, true);
           if (badgeLabel.textContent !== '') badgeLabel.textContent = '';
           if (badgeVal.textContent !== '') badgeVal.textContent = '';
           if (badge.hasAttribute('title')) badge.removeAttribute('title');
@@ -2830,7 +3184,7 @@
         break;
       case 'cpu': {
         const pct = p.cpuPct || 0;
-        const heat = evalCellHeat(`proc:${p.key}:cpu`, 'cpu', pct, isReplay, nowMs);
+        const heat = evalCellHeat('proc', p.key, 'cpu', 'cpu', pct, isReplay, nowMs);
         applyHeatAttrAndGlyph(td, td._refs.glyphEl, heat);
         quantizeMeter(td._refs.fill, pct / 100, '_qFill');
         if (shouldWriteText) {
@@ -2846,9 +3200,14 @@
         }
         break;
       }
-      case 'spark':
-        td._refs.poly.setAttribute('points', buildSparklinePoints(p.cpuHist));
+      case 'spark': {
+        const pts = buildSparklinePoints(p.cpuHist);
+        if (td._cachedPoints !== pts) {
+          td._cachedPoints = pts;
+          td._refs.poly.setAttribute('points', pts);
+        }
         break;
+      }
       case 'mem': {
         const wsMb = p.privateWsMb || 0;
         const hostMb = Math.max(1024, (state.snapshot?.memory?.physicalTotalGb || 16) * 1024);
@@ -2857,7 +3216,7 @@
           t2: Math.max(hostMb * 0.15, 4096),
           t3: Math.max(hostMb * 0.30, 12288)
         };
-        const heat = evalCellHeat(`proc:${p.key}:mem`, memRule, wsMb, isReplay, nowMs);
+        const heat = evalCellHeat('proc', p.key, 'mem', memRule, wsMb, isReplay, nowMs);
         applyHeatAttrAndGlyph(td, td._refs.glyphEl, heat);
         const rawRatio = clamp(wsMb / hostMb, 0, 1);
         const barRatio = hostMb >= 32768 ? Math.sqrt(rawRatio) : Math.min(1, wsMb / Math.min(hostMb, 8192));
@@ -2878,7 +3237,7 @@
       case 'commit': {
         const wsRatio = clamp(Math.log10(1 + (p.privateWsMb || 0) / 64) / 2.6, 0, 1);
         const comRatio = clamp(Math.log10(1 + (p.commitMb || 0) / 64) / 2.6, 0, 1);
-        const heat = evalCommitInversionHeat(`proc:${p.key}:commitRatio`, p.commitRatio || 1, p.commitMb || 0, isReplay, nowMs);
+        const heat = evalCommitInversionHeat('proc', p.key, 'commitRatio', p.commitRatio || 1, p.commitMb || 0, isReplay, nowMs);
         applyHeatAttrAndGlyph(td, td._refs.glyphEl, heat);
         quantizeMeter(td._refs.fill, wsRatio, '_qFill');
         quantizeMeter(td._refs.fillSec, Math.max(wsRatio, comRatio), '_qSec');
@@ -2891,7 +3250,7 @@
       case 'commitRatio': {
         const txt = `${(p.commitRatio || 1).toFixed(2)}×`;
         if (td.textContent !== txt) td.textContent = txt;
-        td.style.color = p.isCommitInversion ? 'var(--warning)' : '';
+        setStyleColor(td, p.isCommitInversion ? 'var(--warning)' : '');
         break;
       }
       case 'disk':
@@ -2900,7 +3259,7 @@
         const rRate = p.ioReadMbSec || 0;
         const wRate = p.ioWriteMbSec || 0;
         const rate = colId === 'ioRead' ? rRate : (colId === 'ioWrite' ? wRate : (rRate + wRate));
-        const heat = evalCellHeat(`proc:${p.key}:${colId}`, 'disk', rate, isReplay, nowMs);
+        const heat = evalCellHeat('proc', p.key, colId, 'disk', rate, isReplay, nowMs);
         applyHeatAttrAndGlyph(td, td._refs.glyphEl, heat);
         const totScale = logScaleDiskMb(rate);
         if (colId === 'disk' && td._refs.fillSec) {
@@ -2910,20 +3269,20 @@
         } else {
           quantizeMeter(td._refs.fill, totScale, '_qFill');
         }
-        if (td._refs.iconEl) td._refs.iconEl.hidden = rate < 0.05;
+        setElHidden(td._refs.iconEl, rate < 0.05);
         if (td._refs.dirEl) {
           let arrow = '';
           if (rate >= 0.05) {
             arrow = wRate > rRate * 1.5 && wRate >= 0.05 ? '↗' : (rRate > wRate * 1.5 && rRate >= 0.05 ? '↘' : '⇅');
           }
           if (td._refs.dirEl.textContent !== arrow) td._refs.dirEl.textContent = arrow;
-          td._refs.dirEl.hidden = !arrow;
+          setElHidden(td._refs.dirEl, !arrow);
         }
         if (shouldWriteText) {
           const txt = fmtDiskRate(rate);
           if (td._refs.textEl.textContent !== txt) td._refs.textEl.textContent = txt;
         }
-        td.style.color = (rate < 0.05 && heat === 0) ? 'var(--text-muted)' : '';
+        setStyleColor(td, (rate < 0.05 && heat === 0) ? 'var(--text-muted)' : '');
         break;
       }
       case 'netTotal':
@@ -2935,12 +3294,12 @@
           applyHeatAttrAndGlyph(td, td._refs.glyphEl, 0);
           quantizeMeter(td._refs.fill, 0, '_qFill');
           if (td._refs.fillSec) quantizeMeter(td._refs.fillSec, 0, '_qSec');
-          if (td._refs.iconEl) td._refs.iconEl.hidden = true;
-          if (td._refs.dirEl) td._refs.dirEl.hidden = true;
+          setElHidden(td._refs.iconEl, true);
+          setElHidden(td._refs.dirEl, true);
           const fallbackTxt = isReplay ? '未记录' : '需管理员';
           if (td._refs.textEl.textContent !== fallbackTxt) td._refs.textEl.textContent = fallbackTxt;
-          td.style.color = 'var(--text-muted)';
-          td.style.opacity = '1';
+          setStyleColor(td, 'var(--text-muted)');
+          setStyleOpacity(td, '1');
         } else {
           const dVal = p.netDownBytesSec || 0;
           const uVal = p.netUpBytesSec || 0;
@@ -2948,7 +3307,7 @@
             : (colId === 'netUp' ? uVal
               : (colId === 'netLoopback' ? (p.netLoopbackBytesSec || 0) : (p.netTotalBytesSec || 0)));
           const mbSec = val / (1024 * 1024);
-          const heat = evalCellHeat(`proc:${p.key}:${colId}`, 'netRate', mbSec, isReplay, nowMs);
+          const heat = evalCellHeat('proc', p.key, colId, 'netRate', mbSec, isReplay, nowMs);
           applyHeatAttrAndGlyph(td, td._refs.glyphEl, heat);
           const totScale = logScaleNetBytes(val);
           if (colId === 'netTotal' && td._refs.fillSec) {
@@ -2959,21 +3318,21 @@
           } else {
             quantizeMeter(td._refs.fill, totScale, '_qFill');
           }
-          if (td._refs.iconEl) td._refs.iconEl.hidden = val < 1024;
+          setElHidden(td._refs.iconEl, val < 1024);
           if (td._refs.dirEl) {
             let arrow = '';
             if (val >= 1024) {
               arrow = dVal > uVal * 1.5 && dVal >= 1024 ? '↓' : (uVal > dVal * 1.5 && uVal >= 1024 ? '↑' : '⇅');
             }
             if (td._refs.dirEl.textContent !== arrow) td._refs.dirEl.textContent = arrow;
-            td._refs.dirEl.hidden = !arrow;
+            setElHidden(td._refs.dirEl, !arrow);
           }
           if (shouldWriteText) {
             const txt = fmtNetRateBytes(val, state.settings.netRateUnit);
             if (td._refs.textEl.textContent !== txt) td._refs.textEl.textContent = txt;
           }
-          td.style.color = (val < 1024 && heat === 0) ? 'var(--text-muted)' : '';
-          td.style.opacity = '';
+          setStyleColor(td, (val < 1024 && heat === 0) ? 'var(--text-muted)' : '');
+          setStyleOpacity(td, '');
         }
         break;
       }
@@ -2987,60 +3346,55 @@
           txt = parts.join(' ');
         }
         if (td.textContent !== txt) td.textContent = txt;
-        td.style.color = p.activeConnections > 0 ? '' : 'var(--text-muted)';
+        setStyleColor(td, p.activeConnections > 0 ? '' : 'var(--text-muted)');
         break;
       }
       case 'threads': {
-        const thHeat = evalCellHeat(`proc:${p.key}:threads`, 'threads', p.threads || 0, isReplay, nowMs);
+        const thHeat = evalCellHeat('proc', p.key, 'threads', 'threads', p.threads || 0, isReplay, nowMs);
         applyHeatAttrAndGlyph(td, null, thHeat);
-        td.style.color = '';
         if (td.textContent !== String(p.threads || 0)) td.textContent = String(p.threads || 0);
         break;
       }
       case 'handles': {
-        const hHeat = evalCellHeat(`proc:${p.key}:handles`, 'handles', p.handles || 0, isReplay, nowMs);
+        const hHeat = evalCellHeat('proc', p.key, 'handles', 'handles', p.handles || 0, isReplay, nowMs);
         applyHeatAttrAndGlyph(td, null, hHeat);
-        td.style.color = '';
         if (td.textContent !== String(p.handles || 0)) td.textContent = String(p.handles || 0);
         break;
       }
       case 'status': {
         const tag = td._refs.tag;
+        let cls, txt;
         if (p.rowState === 'grace_exited') {
-          tag.className = 'tag warn';
-          tag.textContent = '已退出';
+          cls = 'tag warn'; txt = '已退出';
         } else if (p.rowState === 'grace_leaving') {
-          tag.className = 'tag';
-          tag.textContent = '静默';
+          cls = 'tag'; txt = '静默';
         } else if (p.isSuspended) {
-          tag.className = 'tag info';
-          tag.textContent = '已挂起';
+          cls = 'tag info'; txt = '已挂起';
         } else if (p.isEcoMode) {
-          tag.className = 'tag ok';
-          tag.textContent = '效率模式';
+          cls = 'tag ok'; txt = '效率模式';
         } else {
-          tag.className = 'tag';
-          tag.textContent = '运行中';
+          cls = 'tag'; txt = '运行中';
         }
+        setElClassName(tag, cls);
+        if (tag.textContent !== txt) tag.textContent = txt;
         break;
       }
       case 'risk': {
         const tag = td._refs.tag;
         const lv = p.riskLevel || 'L0';
         const lbl = lv === 'L3' ? '● 核心保护' : (lv === 'L2' ? '▲ 系统服务' : (lv === 'L1' ? '■ 桌面外壳' : '◆ 普通应用'));
-        tag.className = `tag ${lv === 'L3' ? 'danger' : (lv === 'L2' ? 'warn' : (lv === 'L1' ? 'info' : 'ok'))}`;
-        tag.textContent = lbl;
+        const cls = `tag ${lv === 'L3' ? 'danger' : (lv === 'L2' ? 'warn' : (lv === 'L1' ? 'info' : 'ok'))}`;
+        setElClassName(tag, cls);
+        if (tag.textContent !== lbl) tag.textContent = lbl;
         break;
       }
       case 'priority': {
-        td.style.color = '';
         const bp = p.basePriority ?? 8;
         const lbl = bp >= 13 ? '高' : (bp >= 10 ? '高于标准' : (bp <= 4 ? '低' : (bp <= 6 ? '低于标准' : '标准')));
         if (td.textContent !== lbl) td.textContent = lbl;
         break;
       }
       case 'startTime': {
-        td.style.color = '';
         const txt = fmtFileTime(p.createTime);
         if (td.textContent !== txt) td.textContent = txt;
         break;
@@ -3048,19 +3402,19 @@
       case 'publisher': {
         const txt = p.publisher || '-';
         if (td.textContent !== txt) td.textContent = txt;
-        td.style.color = p.publisher ? '' : 'var(--text-muted)';
+        setStyleColor(td, p.publisher ? '' : 'var(--text-muted)');
         break;
       }
       case 'services': {
         const txt = p.servicesSummary || '-';
         if (td.textContent !== txt) td.textContent = txt;
-        td.style.color = p.servicesSummary ? '' : 'var(--text-muted)';
+        setStyleColor(td, p.servicesSummary ? '' : 'var(--text-muted)');
         break;
       }
       case 'exePath': {
         const txt = p.exePath || '-';
         if (td.textContent !== txt) td.textContent = txt;
-        td.style.color = p.exePath ? '' : 'var(--text-muted)';
+        setStyleColor(td, p.exePath ? '' : 'var(--text-muted)');
         break;
       }
       default:
@@ -3071,10 +3425,15 @@
   function updateProcessRowContent(entry, p, visCols, isReplay, netActive, replayNetRecorded, nowMs, allowText) {
     const { tr, cells } = entry;
     tr._lastProc = p;
-    tr.classList.toggle('selected', state.selectedKey === p.key);
-    tr.classList.toggle('suspended-row', Boolean(p.isSuspended));
-    tr.classList.toggle('row-grace-leaving', p.rowState === 'grace_leaving');
-    tr.classList.toggle('row-grace-exited', p.rowState === 'grace_exited');
+    const isSel = state.selectedKey === p.key;
+    const isSusp = Boolean(p.isSuspended);
+    const isLeaving = p.rowState === 'grace_leaving';
+    const isExited = p.rowState === 'grace_exited';
+
+    if (entry._sel !== isSel) { entry._sel = isSel; tr.classList.toggle('selected', isSel); }
+    if (entry._susp !== isSusp) { entry._susp = isSusp; tr.classList.toggle('suspended-row', isSusp); }
+    if (entry._leaving !== isLeaving) { entry._leaving = isLeaving; tr.classList.toggle('row-grace-leaving', isLeaving); }
+    if (entry._exited !== isExited) { entry._exited = isExited; tr.classList.toggle('row-grace-exited', isExited); }
 
     for (const col of visCols) {
       const td = cells.get(col.id);
@@ -3082,9 +3441,88 @@
     }
   }
 
+  function getProcessReplayNetFlags(snap) {
+    const isReplay = Boolean(snap?.isReplay);
+    const netActive = snap?.network?.perProcessNetStatus === 'active';
+    let replayNetRecorded = false;
+    if (isReplay && Array.isArray(snap.timeline) && snap.timeline.length > 0) {
+      const idx = clamp((snap.timeline.length - 1) - (snap.ReplayOffsetSec ?? snap.replayOffsetSec ?? state.replayOffsetSec), 0, snap.timeline.length - 1);
+      replayNetRecorded = Boolean(snap.timeline[idx]?.perProcessNetRecorded);
+    }
+    return { isReplay, netActive, replayNetRecorded };
+  }
+
+  function flushVisibleDirtyProcessRows(forceText = true) {
+    if (!state.snapshot || state.activeView !== 'overview') return;
+    const tbody = uiRefs.procTableBody || document.getElementById('procTableBody');
+    const scrollEl = uiRefs.procTableScroll || document.getElementById('procTableScroll');
+    if (!tbody) return;
+    const rows = tbody.rows;
+    const total = rows.length;
+    if (total === 0) return;
+    const { firstIdx, lastIdx } = computeProcViewportRange(scrollEl, total);
+    procWinStart = firstIdx;
+    procWinEnd = lastIdx;
+    const visCols = tables.process ? tables.process.getVisibleColumns() : PROCESS_COLUMNS.slice(0, 8);
+    const { isReplay, netActive, replayNetRecorded } = getProcessReplayNetFlags(state.snapshot);
+    const nowMs = performance.now();
+    for (let i = firstIdx; i <= lastIdx; i++) {
+      const key = rows[i]?.dataset?.key;
+      if (!key) continue;
+      const entry = rowDomMap.get(key);
+      if (!entry || !entry._dirty || !entry.tr._lastProc) continue;
+      updateProcessRowContent(entry, entry.tr._lastProc, visCols, isReplay, netActive, replayNetRecorded, nowMs, forceText);
+      entry._dirty = false;
+    }
+  }
+
+  function flushTopDirtyProcessRows(limit = 60) {
+    if (!state.snapshot) return;
+    const tbody = uiRefs.procTableBody || document.getElementById('procTableBody');
+    if (!tbody) return;
+    const rows = tbody.rows;
+    const maxN = Math.min(rows.length, limit);
+    if (maxN === 0) return;
+    const visCols = tables.process ? tables.process.getVisibleColumns() : PROCESS_COLUMNS.slice(0, 8);
+    const { isReplay, netActive, replayNetRecorded } = getProcessReplayNetFlags(state.snapshot);
+    const nowMs = performance.now();
+    for (let i = 0; i < maxN; i++) {
+      const key = rows[i]?.dataset?.key;
+      if (!key) continue;
+      const entry = rowDomMap.get(key);
+      if (!entry || !entry._dirty || !entry.tr._lastProc) continue;
+      updateProcessRowContent(entry, entry.tr._lastProc, visCols, isReplay, netActive, replayNetRecorded, nowMs, true);
+      entry._dirty = false;
+    }
+  }
+
+  function markOffscreenProcRowsDirtyAndFlushVisible(forceText = true) {
+    if (rowDomMap.size === 0) return;
+    for (const entry of rowDomMap.values()) {
+      entry._dirty = true;
+    }
+    if (state.snapshot && state.activeView === 'overview' && !document.hidden) {
+      flushVisibleDirtyProcessRows(forceText);
+    }
+  }
+
+  function bindProcScrollLazyPatch() {
+    const scrollEl = uiRefs.procTableScroll || document.getElementById('procTableScroll');
+    if (!scrollEl || scrollEl._lazyScrollBound) return;
+    scrollEl._lazyScrollBound = true;
+    scrollEl.addEventListener('scroll', () => {
+      if (procScrollRaf) return;
+      procScrollRaf = requestAnimationFrame(() => {
+        procScrollRaf = 0;
+        flushVisibleDirtyProcessRows(true);
+      });
+    }, { passive: true });
+  }
+
   function syncAllProcessRowColumns() {
     for (const entry of rowDomMap.values()) {
       syncRowVisibleColumns(entry);
+      entry._dirty = true;
     }
     if (state.snapshot) {
       patchProcessTable(state.snapshot, { updateText: true });
@@ -3092,9 +3530,9 @@
   }
 
   function patchProcessTable(snap, opts = {}) {
-    const tbody = document.getElementById('procTableBody');
-    const scrollEl = document.getElementById('procTableScroll');
-    const emptyEl = document.getElementById('procEmptyState');
+    const tbody = uiRefs.procTableBody || document.getElementById('procTableBody');
+    const scrollEl = uiRefs.procTableScroll || document.getElementById('procTableScroll');
+    const emptyEl = uiRefs.procEmptyState || document.getElementById('procEmptyState');
     if (!tbody || !snap) return;
 
     const nowMs = performance.now();
@@ -3104,13 +3542,7 @@
     const byKey = new Map(rawProcs.map(p => [p.key, p]));
 
     const visCols = tables.process ? tables.process.getVisibleColumns() : PROCESS_COLUMNS.slice(0, 8);
-    const isReplay = Boolean(snap.isReplay);
-    const netActive = snap.network?.perProcessNetStatus === 'active';
-    let replayNetRecorded = false;
-    if (isReplay && Array.isArray(snap.timeline) && snap.timeline.length > 0) {
-      const idx = clamp((snap.timeline.length - 1) - (snap.ReplayOffsetSec ?? snap.replayOffsetSec ?? state.replayOffsetSec), 0, snap.timeline.length - 1);
-      replayNetRecorded = Boolean(snap.timeline[idx]?.perProcessNetRecorded);
-    }
+    const { isReplay, netActive, replayNetRecorded } = getProcessReplayNetFlags(snap);
 
     let orderedProcs;
     const isLocked = state.orderState === 'HOVER_LOCKED' && state.lockedOrderKeys.length > 0;
@@ -3143,17 +3575,42 @@
       state.lockedOrderKeys = rawProcs.map(p => p.key);
     }
 
+    const { firstIdx, lastIdx } = computeProcViewportRange(scrollEl, orderedProcs.length);
+    procWinStart = firstIdx;
+    procWinEnd = lastIdx;
+
     const activeKeys = new Set();
     let prevNode = null;
 
-    for (const p of orderedProcs) {
+    for (let idx = 0; idx < orderedProcs.length; idx++) {
+      const p = orderedProcs[idx];
       activeKeys.add(p.key);
       let entry = rowDomMap.get(p.key);
-      if (!entry) {
+      const isNew = !entry;
+      if (isNew) {
         entry = createProcessRow(p);
         rowDomMap.set(p.key, entry);
       }
-      updateProcessRowContent(entry, p, visCols, isReplay, netActive, replayNetRecorded, nowMs, allowText);
+      entry._rowIndex = idx;
+
+      if (idx >= firstIdx && idx <= lastIdx) {
+        const rowAllowText = allowText || Boolean(entry._dirty);
+        updateProcessRowContent(entry, p, visCols, isReplay, netActive, replayNetRecorded, nowMs, rowAllowText);
+        entry._dirty = false;
+      } else {
+        entry.tr._lastProc = p;
+        entry._dirty = true;
+        if (isNew) {
+          const nameTd = entry.cells.get('name');
+          if (nameTd?._refs?.nameSpan && nameTd._refs.nameSpan.textContent !== p.name) {
+            nameTd._refs.nameSpan.textContent = p.name;
+          }
+          const pidTd = entry.cells.get('pid');
+          if (pidTd && pidTd.textContent !== String(p.pid)) {
+            pidTd.textContent = String(p.pid);
+          }
+        }
+      }
 
       const expectedNext = prevNode ? prevNode.nextSibling : tbody.firstChild;
       if (entry.tr !== expectedNext) {
@@ -3169,27 +3626,25 @@
       if (!activeKeys.has(k)) {
         if (entry.tr.parentNode === tbody) tbody.removeChild(entry.tr);
         rowDomMap.delete(k);
-        const prefix = `proc:${k}:`;
-        for (const hk of heatStateMap.keys()) {
-          if (hk.startsWith(prefix)) heatStateMap.delete(hk);
-        }
+        deleteHeatRow('proc', k);
       }
     }
 
-    if (!isLocked && scrollEl) {
+    if (!isLocked && scrollEl && scrollEl.scrollTop !== prevScrollTop) {
       scrollEl.scrollTop = prevScrollTop;
     }
 
     if (emptyEl) {
-      emptyEl.hidden = orderedProcs.length > 0;
+      setElHidden(emptyEl, orderedProcs.length > 0);
       if (orderedProcs.length === 0) {
-        const msgEl = document.getElementById('procEmptyMessage');
+        const msgEl = uiRefs.procEmptyMessage || document.getElementById('procEmptyMessage');
         if (msgEl) {
-          msgEl.textContent = state.restoredFilters.proc
+          const msgTxt = state.restoredFilters.proc
             ? '当前显示的是上次保存的筛选条件，未匹配到进程'
             : '没有匹配的进程';
+          if (msgEl.textContent !== msgTxt) msgEl.textContent = msgTxt;
         }
-        const clearBtn = document.getElementById('btnClearProcFilters');
+        const clearBtn = uiRefs.btnClearProcFilters || document.getElementById('btnClearProcFilters');
         if (clearBtn) clearBtn.classList.toggle('primary', Boolean(state.restoredFilters.proc));
       }
     }
@@ -3212,9 +3667,9 @@
     }
     setText('procFooterSummary', summary);
 
-    const btnUnlock = document.getElementById('btnUnlockNetSpeed');
+    const btnUnlock = uiRefs.btnUnlockNetSpeed || document.getElementById('btnUnlockNetSpeed');
     if (btnUnlock) {
-      btnUnlock.hidden = state.isElevated || netActive;
+      setElHidden(btnUnlock, state.isElevated || netActive);
     }
   }
 
@@ -3704,6 +4159,7 @@
             const entry = rowDomMap.get(p.key);
             if (entry && entry.tr.parentNode) entry.tr.parentNode.removeChild(entry.tr);
             rowDomMap.delete(p.key);
+            deleteHeatRow('proc', p.key);
             if (state.selectedKey === p.key) closeInspectorDrawer(false);
             syncHostViewState({ resetStabilizer: true });
           } else {
@@ -4077,6 +4533,7 @@
 
     if (list.length === 0) {
       rowMap.clear();
+      if (opts.heatPrefix) clearHeatBucket(opts.heatPrefix);
       if (opts.externalEmptyEl) {
         tbody.replaceChildren();
         opts.externalEmptyEl.hidden = false;
@@ -4130,12 +4587,7 @@
       if (!activeKeys.has(k)) {
         if (entry.tr.parentNode === tbody) tbody.removeChild(entry.tr);
         rowMap.delete(k);
-        if (opts.heatPrefix) {
-          const pfx = `${opts.heatPrefix}:${k}:`;
-          for (const hk of heatStateMap.keys()) {
-            if (hk.startsWith(pfx)) heatStateMap.delete(hk);
-          }
-        }
+        if (opts.heatPrefix) deleteHeatRow(opts.heatPrefix, k);
       }
     }
   }
@@ -4386,7 +4838,7 @@
           const k = c.kernelPurePct || 0;
           const d = (c.dpcPct || 0) + (c.isrPct || 0);
           const tot = c.totalPct || 0;
-          const heat = evalCellHeat(`core:${c.index}:load`, 'coreLoad', tot, isReplay, nowMs);
+          const heat = evalCellHeat('core', String(c.index), 'load', 'coreLoad', tot, isReplay, nowMs);
           applyHeatAttrAndGlyph(td, td._refs.glyphEl, heat);
           quantizeMeter(td._refs.fill, u / 100, '_qFill');
           quantizeMeter(td._refs.fillSec, (u + k) / 100, '_qSec');
@@ -4421,7 +4873,7 @@
         case 'dpcPct':
         case 'isrPct': {
           const v = colId === 'dpcPct' ? (c.dpcPct || 0) : (c.isrPct || 0);
-          const heat = evalCellHeat(`core:${c.index}:${colId}`, 'coreDpc', v, isReplay, nowMs);
+          const heat = evalCellHeat('core', String(c.index), colId, 'coreDpc', v, isReplay, nowMs);
           applyHeatAttrAndGlyph(td, td._refs.glyphEl, heat);
           quantizeMeter(td._refs.fill, Math.min(1, v / 15), '_qFill');
           if (canSetText) {
@@ -4443,7 +4895,7 @@
         }
         case 'tempC': {
           if (c.tempC != null) {
-            const heat = evalCellHeat(`core:${c.index}:temp`, 'coreTemp', c.tempC, isReplay, nowMs);
+            const heat = evalCellHeat('core', String(c.index), 'temp', 'coreTemp', c.tempC, isReplay, nowMs);
             applyHeatAttrAndGlyph(td, td._refs.glyphEl, heat);
             quantizeMeter(td._refs.fill, c.tempC / 105, '_qFill');
             td.style.color = '';
@@ -4673,7 +5125,7 @@
         }
         case 'readMbSec': {
           const v = d.readMbSec || 0;
-          const heat = evalCellHeat(`disk:${d.name}:r`, 'diskBw', v, isReplay, nowMs);
+          const heat = evalCellHeat('disk', d.name, 'r', 'diskBw', v, isReplay, nowMs);
           applyHeatAttrAndGlyph(td, td._refs.glyphEl, heat);
           quantizeMeter(td._refs.fill, logScaleDiskMb(v), '_qFill');
           if (canSetText) {
@@ -4685,7 +5137,7 @@
         }
         case 'writeMbSec': {
           const v = d.writeMbSec || 0;
-          const heat = evalCellHeat(`disk:${d.name}:w`, 'diskBw', v, isReplay, nowMs);
+          const heat = evalCellHeat('disk', d.name, 'w', 'diskBw', v, isReplay, nowMs);
           applyHeatAttrAndGlyph(td, td._refs.glyphEl, heat);
           quantizeMeter(td._refs.fill, logScaleDiskMb(v), '_qFill');
           if (canSetText) {
@@ -4705,7 +5157,7 @@
         }
         case 'latencyMs': {
           const ms = d.avgLatencyMs || 0;
-          const heat = evalCellHeat(`disk:${d.name}:lat`, 'diskLat', ms, isReplay, nowMs);
+          const heat = evalCellHeat('disk', d.name, 'lat', 'diskLat', ms, isReplay, nowMs);
           applyHeatAttrAndGlyph(td, td._refs.glyphEl, heat);
           quantizeMeter(td._refs.fill, Math.min(1, ms / 60), '_qFill');
           if (canSetText) {
@@ -4716,7 +5168,7 @@
           break;
         }
         case 'queueDepth': {
-          const qHeat = evalCellHeat(`disk:${d.name}:q`, 'diskQueue', d.queueDepth || 0, isReplay, nowMs);
+          const qHeat = evalCellHeat('disk', d.name, 'q', 'diskQueue', d.queueDepth || 0, isReplay, nowMs);
           applyHeatAttrAndGlyph(td, null, qHeat);
           if (canSetText) {
             td._hasText = true;
@@ -4766,7 +5218,7 @@
         case 'capacity': {
           if (d.totalGb > 0) {
             const usedPct = clamp((1 - d.freeGb / d.totalGb) * 100, 0, 100);
-            const heat = evalCellHeat(`disk:${d.name}:cap`, 'volUsedPct', usedPct, isReplay, nowMs);
+            const heat = evalCellHeat('disk', d.name, 'cap', 'volUsedPct', usedPct, isReplay, nowMs);
             applyHeatAttrAndGlyph(td, td._refs.glyphEl, heat);
             quantizeMeter(td._refs.fill, usedPct / 100, '_qFill');
             td.style.color = '';
@@ -5048,8 +5500,7 @@
               if (td._refs.textEl.textContent !== '需管理员') td._refs.textEl.textContent = '需管理员';
             } else {
               const val = colId === 'upBytesSec' ? (c.upBytesSec || 0) : (c.downBytesSec || 0);
-              const connHeatKey = `conn:${wrap.stableKey}:${colId}`;
-              const heat = evalCellHeat(connHeatKey, 'connRate', val / (1024 * 1024), isReplay, nowMs);
+              const heat = evalCellHeat('conn', wrap.stableKey, colId, 'connRate', val / (1024 * 1024), isReplay, nowMs);
               applyHeatAttrAndGlyph(td, td._refs.glyphEl, heat);
               quantizeMeter(td._refs.fill, logScaleNetBytes(val), '_qFill');
               td.style.color = val < 1024 && heat === 0 ? 'var(--text-muted)' : '';
@@ -5133,6 +5584,15 @@
     } else if (ht.kind === 'process' && ht.id) {
       targetEl = Array.from(document.querySelectorAll('#procTableBody tr[data-key]'))
         .find(r => r.dataset.key === ht.id || r.dataset.key.startsWith(`${ht.id}:`));
+      if (targetEl && state.snapshot) {
+        const entry = rowDomMap.get(targetEl.dataset.key);
+        if (entry && entry._dirty && entry.tr._lastProc) {
+          const visCols = tables.process ? tables.process.getVisibleColumns() : PROCESS_COLUMNS.slice(0, 8);
+          const { isReplay, netActive, replayNetRecorded } = getProcessReplayNetFlags(state.snapshot);
+          updateProcessRowContent(entry, entry.tr._lastProc, visCols, isReplay, netActive, replayNetRecorded, performance.now(), true);
+          entry._dirty = false;
+        }
+      }
     } else if (ht.kind === 'sort' && ht.id) {
       targetEl = document.querySelector(`#procHeadRow th[data-col-id="${ht.id}"]`);
     }
@@ -5148,6 +5608,7 @@
     renderStartupElevationBar();
     renderServiceElevationBar();
     const pStartup = Bridge.invoke('startup.list').then(res => {
+      if (state.activeView !== 'startup') return res;
       if (res.ok && Array.isArray(res.data)) {
         state.startupItems = res.data;
         setText('badgeStartup', String(res.data.length));
@@ -5157,6 +5618,7 @@
       return res;
     });
     const pService = Bridge.invoke('service.list').then(res => {
+      if (state.activeView !== 'startup') return res;
       if (res.ok && Array.isArray(res.data)) {
         state.services = res.data;
         renderServiceTable();
@@ -5919,6 +6381,8 @@
       if (core3D) core3D.setFilterMode('all');
     }
     if (core3D) core3D.selectedCore = nextIdx;
+    canvasDirty.core = true;
+    wake3D();
     updateCoreFilterBadge();
     if (!opts.skipSave) {
       saveWorkspacePatch({
@@ -5961,6 +6425,8 @@
       core3D.selectedCore = null;
       core3D.setFilterMode('all');
     }
+    canvasDirty.core = true;
+    wake3D();
     updateCoreFilterBadge();
     updateSearchClearButtons();
     saveWorkspacePatch({
@@ -6024,10 +6490,20 @@
         const prevCol = tables.process?.getColumn?.(prevSortBy);
         showToast(`当前排序列「${prevCol?.label || prevSortBy}」已隐藏，自动按「${fbCol?.label || sortBy}」排序`, 'info');
       },
+      onBeforeAutoFit: () => flushTopDirtyProcessRows(60),
       onLayoutChange: () => {
         syncAllProcessRowColumns();
-        const nextSpark = isSparkColumnVisible();
-        if (nextSpark !== lastIncludeCpuHist) {
+        const nextCols = new Set(getVisibleProcessColumnIds());
+        let needHostSync = false;
+        for (const colId of SLIMMED_PROCESS_COLS) {
+          if (nextCols.has(colId) && !lastVisibleProcessCols.has(colId)) {
+            needHostSync = true;
+            break;
+          }
+        }
+        const nextSpark = nextCols.has('spark');
+        lastVisibleProcessCols = nextCols;
+        if (needHostSync || nextSpark !== lastIncludeCpuHist) {
           syncHostViewState({ resetStabilizer: false });
         }
       },
@@ -6372,7 +6848,11 @@
 
   // ---------- Main Event Wiring ----------
   function initUI() {
+    initUiRefs();
+    initLayoutObserver();
     initTables();
+    bindProcessTableDelegation();
+    bindProcScrollLazyPatch();
     bindPortalTooltips();
     initOverviewResizer();
 
@@ -6447,7 +6927,7 @@
 
     // Visualizers
     core3D = new Viz.CoreMatrix3D(document.getElementById('canvasCore3D'), {
-      onWake: wake3D,
+      onWake: () => { canvasDirty.core = true; wake3D(); },
       onCameraChange: ({ yaw, pitch, zoom, immediate }) => {
         saveWorkspacePatch({ cameraYaw: yaw, cameraPitch: pitch, cameraZoom: zoom }, { immediate: Boolean(immediate) });
       },
@@ -6479,9 +6959,15 @@
       onSelect: (coreIdx) => selectSingleCoreFilter(coreIdx)
     });
 
-    memViz = new Viz.MemoryDualChamberViz(document.getElementById('canvasMemChamber'));
-    diskViz = new Viz.DiskOscilloscopeViz(document.getElementById('canvasDiskScope'));
-    netViz = new Viz.NetworkSpectrumViz(document.getElementById('canvasNetSpec'));
+    memViz = new Viz.MemoryDualChamberViz(document.getElementById('canvasMemChamber'), {
+      onResize: () => { canvasDirty.mem = true; wake3D(); }
+    });
+    diskViz = new Viz.DiskOscilloscopeViz(document.getElementById('canvasDiskScope'), {
+      onResize: () => { canvasDirty.disk = true; wake3D(); }
+    });
+    netViz = new Viz.NetworkSpectrumViz(document.getElementById('canvasNetSpec'), {
+      onResize: () => { canvasDirty.net = true; wake3D(); }
+    });
 
     const timelineCanvas = document.getElementById('timelineCanvas');
     timelineViz = new Viz.TimelineScrubberViz(timelineCanvas, (offsetSec) => {
@@ -6490,6 +6976,8 @@
       } else {
         enterReplay(offsetSec);
       }
+    }, {
+      onResize: () => { canvasDirty.timeline = true; wake3D(); }
     });
 
     // Hover summary + spike culprit tooltip + T-01 spike marker jump on 60s timeline
@@ -6576,6 +7064,7 @@
           b.setAttribute('aria-pressed', String(b === btn));
         });
         timelineViz?.setMetric(m);
+        canvasDirty.timeline = true;
         redrawEventDrivenCanvases();
         saveWorkspacePatch({ timelineMetric: m });
       });
@@ -6657,6 +7146,8 @@
           core3D.selectedCore = null;
           core3D.setFilterMode(cl);
         }
+        canvasDirty.core = true;
+        wake3D();
         state.clusterFilter = cl === 'all' ? null : cl;
         updateCoreFilterBadge();
         saveWorkspacePatch({ clusterFilter: cl, coreFilterIndex: null });
@@ -6806,6 +7297,7 @@
             b.setAttribute('aria-pressed', String(b.dataset.metric === targetMetric));
           });
           timelineViz?.setMetric(targetMetric);
+          canvasDirty.timeline = true;
           saveWorkspacePatch({ timelineMetric: targetMetric });
         }
         enterReplay(replayOffsetSec);
@@ -7203,6 +7695,7 @@
       applyOverviewHeaderMode();
       clearTimeout(resizeTimer);
       resizeTimer = setTimeout(() => {
+        markAllCanvasesDirty();
         redrawEventDrivenCanvases();
         wake3D();
         Object.values(tables).forEach(ctrl => ctrl?.applyColWidths?.());
@@ -7210,8 +7703,62 @@
     });
 
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden) stopOverviewAnimRaf();
-      else wake3D();
+      if (document.hidden) {
+        stopOverviewAnimRaf();
+      } else {
+        const snap = pendingHiddenSnap;
+        const pushHist = pendingHiddenPushHist;
+        const forceText = pendingHiddenForceText;
+        const hadFast = pendingHiddenFast;
+        pendingHiddenSnap = null;
+        pendingHiddenPushHist = false;
+        pendingHiddenForceText = false;
+        pendingHiddenFast = false;
+        markAllCanvasesDirty();
+        if (snap) {
+          const flushSnap = (hadFast && state.streamState === 'LIVE' && state.snapshot) ? state.snapshot : snap;
+          const keepTimeline = !(flushSnap.timeline && flushSnap.timeline.length > 0);
+          onTelemetrySnapshot(flushSnap, pushHist, { forceTextUpdate: forceText || true, timelineUnchanged: keepTimeline });
+        } else if (hadFast && state.snapshot) {
+          const activeSnap = state.snapshot;
+          if (diskViz && activeSnap.disk) {
+            diskViz.pushSample(activeSnap.disk.totalReadMbSec, activeSnap.disk.totalWriteMbSec);
+          }
+          if (netViz && activeSnap.network) {
+            netViz.pushSample(
+              activeSnap.network.physicalDownMbps,
+              activeSnap.network.physicalUpMbps,
+              (activeSnap.network.loopbackDownMbps || 0) + (activeSnap.network.loopbackUpMbps || 0)
+            );
+          }
+          const rhTitle = uiRefs.railHealthTitle || document.getElementById('railHealthTitle');
+          if (rhTitle) {
+            const nextCls = `health-line health-${activeSnap.healthLevel || 'healthy'}`;
+            if (rhTitle.className !== nextCls) rhTitle.className = nextCls;
+            const symEl = uiRefs.railHealthSym || rhTitle.querySelector('.health-symbol');
+            const txtEl = uiRefs.railHealthText || rhTitle.querySelector('.health-text');
+            const sym = activeSnap.healthLevel === 'crit' ? '●' : (activeSnap.healthLevel === 'warn' ? '▲' : '◆');
+            const txt = activeSnap.healthLevel === 'crit' ? '负载危急' : (activeSnap.healthLevel === 'warn' ? '压力偏高' : '运行平稳');
+            if (symEl && txtEl) {
+              if (symEl.textContent !== sym) symEl.textContent = sym;
+              if (txtEl.textContent !== txt) txtEl.textContent = txt;
+            }
+          }
+          setText('railHealthDesc', activeSnap.healthReason || '');
+          if (state.activeView === 'overview') {
+            updateOverviewKpis(activeSnap, { updateText: true });
+            flushVisibleDirtyProcessRows(true);
+          } else if (state.activeView === 'hardware') {
+            patchHardwareFromFast(activeSnap, true);
+          }
+          if (state.selectedKey && state.selectedProc) {
+            patchOpenDrawerLiveNumbers(state.selectedProc, true);
+          }
+        } else {
+          flushVisibleDirtyProcessRows(true);
+        }
+        wake3D({ sync: true, forceText: true });
+      }
     });
 
     window.addEventListener('pagehide', () => {
@@ -7240,7 +7787,10 @@
         const isForce = msg.forceRefresh === true;
         if (state.streamState === 'LIVE' || (isForce && state.streamState !== 'REPLAY')) {
           try {
-            onTelemetrySnapshot(msg.data, state.streamState === 'LIVE', isForce ? { forceTextUpdate: true } : {});
+            onTelemetrySnapshot(msg.data, state.streamState === 'LIVE', {
+              forceTextUpdate: isForce,
+              timelineUnchanged: msg.timelineUnchanged === true
+            });
           } catch (err) {
             liveStats.errors = (liveStats.errors || 0) + 1;
             liveStats.lastError = String(err && err.stack ? err.stack : err);
@@ -8955,6 +9505,7 @@
         syncAllProcessRowColumns();
       }
       lastIncludeCpuHist = isSparkColumnVisible();
+      lastVisibleProcessCols = new Set(getVisibleProcessColumnIds());
 
       // Strict 3-tier merge: ElevatedHandoffSnapshot (hc) > WorkspaceState (ws) > defaults
       // Note: When hc != null, hc-owned fields NEVER fall back to ws even if empty string or null.
@@ -9043,6 +9594,7 @@
         if (hc?.highlightTarget?.kind === 'sort' && hc.highlightTarget.id) {
           if (tables.process.setColumnVisible?.(hc.highlightTarget.id, true)) {
             syncAllProcessRowColumns();
+            lastVisibleProcessCols = new Set(getVisibleProcessColumnIds());
           }
         }
         const canUseTargetSort = Boolean(targetSortBy && (hc || tables.process.isColumnVisible(targetSortBy)));
@@ -9067,13 +9619,15 @@
       updateCoreFilterBadge();
       updateMeterTransitionMs();
 
+      const hasSlimmedVisible = SLIMMED_PROCESS_COLS.some(id => lastVisibleProcessCols.has(id));
       const hasActiveFilters = Boolean(state.search || state.category !== 'all' || state.clusterFilter || state.coreFilterIndex !== null || state.netSearch || state.netDomain !== 'ALL');
       if (hasNonDefaultView) {
         switchView(targetView, { skipSave: true });
-      } else if (hc || hasActiveFilters || sortFellBackOnLoad || state.sortBy !== 'cpu' || state.sortDesc !== true || isSparkColumnVisible()) {
+      } else if (hc || hasActiveFilters || sortFellBackOnLoad || state.sortBy !== 'cpu' || state.sortDesc !== true || hasSlimmedVisible) {
         syncHostViewState({ resetStabilizer: true });
       }
 
+      markAllCanvasesDirty();
       if (data.snapshot) {
         onTelemetrySnapshot(data.snapshot, true, { forceTextUpdate: true });
       }

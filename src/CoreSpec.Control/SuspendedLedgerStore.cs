@@ -17,11 +17,14 @@ public sealed class SuspendedLedgerStore
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase
     };
 
+    private const long CountMtimeThrottleMs = 5000;
+
     private readonly string _path;
     private readonly object _lock = new();
     private List<SuspendedLedgerEntry>? _cachedEntries;
     private DateTime _cachedLastWriteUtc = DateTime.MinValue;
     private bool _cachedExists;
+    private long _lastCountCheckTickMs;
 
     public SuspendedLedgerStore(string? path = null)
     {
@@ -34,7 +37,17 @@ public sealed class SuspendedLedgerStore
     {
         lock (_lock)
         {
-            return EnsureCacheLoadedLocked().Count;
+            long now = Environment.TickCount64;
+            if (_cachedEntries != null &&
+                _lastCountCheckTickMs != 0 &&
+                (now - _lastCountCheckTickMs) < CountMtimeThrottleMs)
+            {
+                return _cachedEntries.Count;
+            }
+
+            var list = EnsureCacheLoadedLocked();
+            _lastCountCheckTickMs = now;
+            return list.Count;
         }
     }
 
@@ -147,12 +160,14 @@ public sealed class SuspendedLedgerStore
                 _cachedLastWriteUtc = DateTime.MinValue;
                 _cachedEntries ??= new List<SuspendedLedgerEntry>();
                 if (_cachedEntries.Count > 0) _cachedEntries = new List<SuspendedLedgerEntry>();
+                _lastCountCheckTickMs = Environment.TickCount64;
                 return _cachedEntries;
             }
 
             DateTime writeUtc = File.GetLastWriteTimeUtc(_path);
             if (_cachedEntries != null && _cachedExists && writeUtc == _cachedLastWriteUtc)
             {
+                _lastCountCheckTickMs = Environment.TickCount64;
                 return _cachedEntries;
             }
 
@@ -161,6 +176,7 @@ public sealed class SuspendedLedgerStore
             _cachedEntries = items;
             _cachedExists = true;
             _cachedLastWriteUtc = writeUtc;
+            _lastCountCheckTickMs = Environment.TickCount64;
             return _cachedEntries;
         }
         catch
@@ -182,6 +198,7 @@ public sealed class SuspendedLedgerStore
             _cachedEntries = new List<SuspendedLedgerEntry>(entries);
             _cachedExists = true;
             _cachedLastWriteUtc = File.GetLastWriteTimeUtc(_path);
+            _lastCountCheckTickMs = Environment.TickCount64;
         }
         catch
         {

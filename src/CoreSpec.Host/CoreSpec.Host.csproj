@@ -26,8 +26,15 @@
     <FileDescription>核鉴 (CoreSpec) 低功耗精密系统监视器与进程控制台</FileDescription>
     <Copyright>Copyright (c) 2026 Lixing</Copyright>
 
-    <PublishTrimmed>false</PublishTrimmed>
-    <DebugType>embedded</DebugType>
+    <SatelliteResourceLanguages>zh-Hans;en</SatelliteResourceLanguages>
+    <WebView2NeverCopyLoaderDllToOutputDirectory>true</WebView2NeverCopyLoaderDllToOutputDirectory>
+    <PublishTrimmed Condition="'$(CoreSpecSingleFile)' != 'true' and '$(PublishTrimmed)' == ''">false</PublishTrimmed>
+    <DebugType Condition="'$(Configuration)' != 'Release'">embedded</DebugType>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(CoreSpecSingleFile)' == 'true'">
@@ -37,7 +44,32 @@
     <PublishSingleFile>true</PublishSingleFile>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+
+    <!-- Assembly-Level Trimming: drop unused BCL/WPF assemblies while keeping every referenced assembly's members 100% intact -->
+    <PublishTrimmed Condition="'$(PublishTrimmed)' == ''">true</PublishTrimmed>
+    <_SuppressWinFormsTrimError>true</_SuppressWinFormsTrimError>
+    <TrimMode>copyused</TrimMode>
+    <TrimmerDefaultAction>copyused</TrimmerDefaultAction>
+    <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
+    <DebuggerSupport>false</DebuggerSupport>
+    <EventSourceSupport>false</EventSourceSupport>
+    <EnableUnsafeBinaryFormatterSerialization>false</EnableUnsafeBinaryFormatterSerialization>
+    <EnableUnsafeBinaryFormatterInDesigntimeLicenseContextSerialization>false</EnableUnsafeBinaryFormatterInDesigntimeLicenseContextSerialization>
+    <HttpActivityPropagationSupport>false</HttpActivityPropagationSupport>
+    <MetadataUpdaterSupport>false</MetadataUpdaterSupport>
+    <EnableUnsafeUTF7Encoding>false</EnableUnsafeUTF7Encoding>
+    <StartupHookSupport>false</StartupHookSupport>
+    <CustomResourceTypesSupport>false</CustomResourceTypesSupport>
   </PropertyGroup>
+
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="7" />
+    <RuntimeHostConfigurationOption Include="System.GC.RetainVM" Value="false" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(CoreSpecSingleFile)' == 'true'">
+    <TrimmerRootAssembly Include="System.Text.Json" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
@@ -58,4 +90,31 @@
     <EmbeddedResource Include="..\..\ui\**\*.*" LogicalName="ui/%(RecursiveDir)%(Filename)%(Extension)" />
     <EmbeddedResource Include="..\..\assets\corespec-logo.svg" LogicalName="ui/assets/corespec-logo.svg" />
   </ItemGroup>
+
+  <Target Name="RemoveUnusedWebView2Wpf" BeforeTargets="ResolveAssemblyReferences">
+    <ItemGroup>
+      <_UnusedWebView2WpfRef Include="@(Reference)"
+                             Condition="'%(Reference.Filename)' == 'Microsoft.Web.WebView2.Wpf' or '%(Reference.Identity)' == 'Microsoft.Web.WebView2.Wpf'" />
+      <Reference Remove="@(_UnusedWebView2WpfRef)" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="PruneUnusedWpfAndDesignFromSingleFile"
+          AfterTargets="ComputeResolvedFilesToPublishList;ILLink"
+          BeforeTargets="GeneratePublishDependencyFile;GenerateSingleFileBundle"
+          Condition="'$(CoreSpecSingleFile)' == 'true'">
+    <PropertyGroup>
+      <_PruneSingleFileExactNames>|d3dcompiler_47_cor3.dll|wpfgfx_cor3.dll|presentationnative_cor3.dll|penimc_cor3.dll|vcruntime140_cor3.dll|system.windows.forms.design.dll|system.design.dll|system.windows.forms.design.editors.dll|</_PruneSingleFileExactNames>
+      <_PruneSingleFileExactNames Condition="'$(PublishTrimmed)' == 'false'">$(_PruneSingleFileExactNames)directwriteforwarder.dll|presentationcore.dll|presentationframework.dll|presentationframework.aero.dll|presentationframework.aero2.dll|presentationframework.aerolite.dll|presentationframework.classic.dll|presentationframework.luna.dll|presentationframework.royale.dll|presentationframework-systemcore.dll|presentationframework-systemdata.dll|presentationframework-systemdrawing.dll|presentationframework-systemxml.dll|presentationframework-systemxmllinq.dll|presentationui.dll|reachframework.dll|system.printing.dll|system.windows.controls.ribbon.dll|system.windows.input.manipulations.dll|system.windows.presentation.dll|system.xaml.dll|uiautomationclient.dll|uiautomationclientsideproviders.dll|uiautomationprovider.dll|uiautomationtypes.dll|windowsbase.dll|windowsformsintegration.dll|</_PruneSingleFileExactNames>
+    </PropertyGroup>
+    <ItemGroup>
+      <_PruneRuntimePackAssets Include="@(RuntimePackAsset)"
+                               Condition="$(_PruneSingleFileExactNames.Contains($([System.String]::Concat('|', '%(RuntimePackAsset.Filename)%(RuntimePackAsset.Extension)', '|').ToLowerInvariant()))) or (('%(RuntimePackAsset.Culture)' == 'zh-Hans' or $([System.String]::Copy('%(RuntimePackAsset.DestinationSubPath)').Replace('\', '/').ToLowerInvariant().StartsWith('zh-hans/'))) and '%(RuntimePackAsset.Filename)%(RuntimePackAsset.Extension)' != 'System.Windows.Forms.resources.dll' and '%(RuntimePackAsset.Filename)%(RuntimePackAsset.Extension)' != 'System.Windows.Forms.Primitives.resources.dll')" />
+      <RuntimePackAsset Remove="@(_PruneRuntimePackAssets)" />
+
+      <_PruneResolvedFilesToPublish Include="@(ResolvedFileToPublish)"
+                                    Condition="$(_PruneSingleFileExactNames.Contains($([System.String]::Concat('|', '%(ResolvedFileToPublish.Filename)%(ResolvedFileToPublish.Extension)', '|').ToLowerInvariant()))) or (('%(ResolvedFileToPublish.Culture)' == 'zh-Hans' or $([System.String]::Copy('%(ResolvedFileToPublish.RelativePath)').Replace('\', '/').ToLowerInvariant().StartsWith('zh-hans/')) or $([System.String]::Copy('%(ResolvedFileToPublish.DestinationSubPath)').Replace('\', '/').ToLowerInvariant().StartsWith('zh-hans/'))) and '%(ResolvedFileToPublish.Filename)%(ResolvedFileToPublish.Extension)' != 'System.Windows.Forms.resources.dll' and '%(ResolvedFileToPublish.Filename)%(ResolvedFileToPublish.Extension)' != 'System.Windows.Forms.Primitives.resources.dll')" />
+      <ResolvedFileToPublish Remove="@(_PruneResolvedFilesToPublish)" />
+    </ItemGroup>
+  </Target>
 </Project>

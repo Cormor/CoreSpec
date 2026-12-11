@@ -1644,6 +1644,10 @@ table.proc-table td:not(.num-col) .lx-meter-readout {
   background: var(--lx-meter-fill-tert-color, var(--warning));
 }
 
+table.proc-table :is(.lx-meter-fill, .lx-meter-fill-sec, .lx-meter-fill-tert) {
+  will-change: auto;
+}
+
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
   :root:not([data-lx-reduced-motion]):not(.theme-switching) .app-shell:not([data-stream-mode="replay"]) :is(.lx-meter-fill, .lx-meter-fill-sec, .lx-meter-fill-tert),
   :root:not([data-lx-reduced-motion]):not(.theme-switching) .app-shell:not([data-stream-mode="replay"]) ~ .inspector-drawer :is(.lx-meter-fill, .lx-meter-fill-sec, .lx-meter-fill-tert) {
