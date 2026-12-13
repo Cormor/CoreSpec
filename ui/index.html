@@ -1055,6 +1055,75 @@
           </div>
         </div>
 
+        <!-- Signed Release Update Card (Direct child .card of #view-about) -->
+        <div class="card about-update-card" id="aboutUpdateCard">
+          <div class="card-head">
+            <div class="about-update-title-group">
+              <div class="card-title">版本与检查更新</div>
+              <span class="tag info mono" id="aboutUpdateVersionTag">v2.0.0</span>
+              <span class="tag mono about-cert-tag" id="aboutCertFingerprintTag" title="内置发布证书 SHA-256 指纹：18433d307b60c6962508c20e35e36206851bf69e2683a24fa43b2ec689ae69ca">证书指纹 18433d30…ae69ca</span>
+            </div>
+            <div class="card-head-actions">
+              <button type="button" class="tool-btn primary" id="btnCheckUpdate">检查更新</button>
+              <button type="button" class="tool-btn" id="btnDownloadUpdate" hidden>下载更新</button>
+              <button type="button" class="tool-btn primary" id="btnApplyUpdate" hidden>安装并重启</button>
+              <button type="button" class="tool-btn" id="btnOpenReleaseUrl">查看 Release 页</button>
+            </div>
+          </div>
+          <div class="about-update-body">
+            <div class="about-update-status" id="aboutUpdateStatus">按需连接 GitHub 官方发布通道（Cormor/CoreSpec），仅在通过内置 RSA-3072 公钥证书验签与防降级校验后允许下载与应用。</div>
+            <div class="about-update-progress" id="aboutUpdateProgressWrap" hidden>
+              <div class="about-update-progress-track">
+                <div class="about-update-progress-fill" id="aboutUpdateProgressFill"></div>
+              </div>
+              <span class="mono about-update-progress-text" id="aboutUpdateProgressText">0%</span>
+            </div>
+            <div class="about-update-notice" id="aboutUpdateNotice" hidden></div>
+            <details class="lx-disclosure about-release-history" id="aboutReleaseHistoryDisclosure" data-lx-component="C03" hidden>
+              <summary>
+                <span id="aboutReleaseHistoryTitle">版本历史与更新说明</span>
+                <svg class="lx-icon lx-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
+              </summary>
+              <div class="lx-disclosure-body" id="aboutReleaseHistoryBody"></div>
+            </details>
+          </div>
+        </div>
+
+        <!-- Voluntary Support Card (Direct child .card of #view-about) -->
+        <div class="card support-card-shell" id="aboutSupportCard">
+          <div class="card-head support-heading">
+            <div class="support-heading-copy">
+              <div class="card-title">支持开发</div>
+              <span class="card-sub">完全自愿，请使用对应付款应用扫码完成</span>
+            </div>
+            <div class="card-head-actions">
+              <button type="button" class="tool-btn" id="btnSupportStandard" aria-pressed="false">标准扫码</button>
+            </div>
+          </div>
+          <div class="support-cards">
+            <article class="support-card">
+              <h3 class="support-card-title">支付宝</h3>
+              <div class="support-code">
+                <div class="support-qr">
+                  <img class="support-code-pattern" src="assets/support/alipay-code.png" width="862" height="862" alt="支付宝收款码">
+                  <img class="support-code-marks" src="assets/support/alipay-marks.png" width="862" height="862" alt="" aria-hidden="true">
+                </div>
+              </div>
+              <p class="support-amount">¥5.98</p>
+            </article>
+            <article class="support-card">
+              <h3 class="support-card-title">微信</h3>
+              <div class="support-code">
+                <div class="support-qr">
+                  <img class="support-code-pattern" src="assets/support/wechat-code.png" width="576" height="576" alt="微信赞赏码，建议金额6元">
+                  <img class="support-code-marks" src="assets/support/wechat-marks.png" width="576" height="576" alt="" aria-hidden="true">
+                </div>
+              </div>
+              <p class="support-amount">建议 ¥6</p>
+            </article>
+          </div>
+        </div>
+
         <!-- C03 Disclosure: Technical Details & Runtime Diagnostics -->
         <details class="lx-disclosure" id="aboutTechDisclosure" data-lx-component="C03">
           <summary>

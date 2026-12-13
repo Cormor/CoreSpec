@@ -3601,3 +3601,204 @@ details.lx-disclosure:not([open]) > summary .lx-chevron {
     display: none;
   }
 }
+
+/* ---------- About View: Signed Update & Voluntary Support Cards ---------- */
+.about-update-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.about-cert-tag {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.about-update-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.about-update-status {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-muted);
+}
+
+.about-update-progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.about-update-progress-track {
+  flex: 1 1 auto;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--data-track);
+  overflow: hidden;
+}
+
+.about-update-progress-fill {
+  width: 0%;
+  height: 100%;
+  background: var(--accent-fill);
+  transition: width 120ms ease-out;
+}
+
+.about-update-progress-text {
+  font-size: 12px;
+  color: var(--text-muted);
+  min-width: 84px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.about-update-notice {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-raised);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.55;
+  word-break: break-word;
+}
+
+.about-update-notice.is-warn {
+  border-color: var(--warning);
+}
+
+.about-update-notice.is-danger {
+  border-color: var(--danger);
+}
+
+.about-release-history-item {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.about-release-history-item:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.about-release-history-ver {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  margin-bottom: 4px;
+}
+
+.about-release-history-notes {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-muted);
+}
+
+.support-card-shell {
+  --support-code-bg: #ffffff;
+  --support-code-filter: invert(0);
+}
+
+html[data-theme="dark"] .support-card-shell:not(.support-standard) {
+  --support-code-bg: #000000;
+  --support-code-filter: invert(1);
+}
+
+html[data-theme="light"] #btnSupportStandard {
+  display: none;
+}
+
+.support-heading {
+  align-items: center;
+}
+
+.support-heading-copy {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.support-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 280px));
+  gap: 20px;
+  align-items: start;
+  justify-content: center;
+  padding-block: 4px;
+}
+
+.support-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  min-width: 0;
+  padding: 14px 16px 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-raised);
+}
+
+.support-card-title {
+  margin: 0 0 12px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.support-code {
+  width: 100%;
+  background: var(--support-code-bg);
+  padding: 24px;
+  aspect-ratio: 1;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  overflow: hidden;
+  forced-color-adjust: none;
+}
+
+.support-qr {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1;
+}
+
+.support-qr img {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.support-code-pattern {
+  filter: var(--support-code-filter);
+}
+
+.support-amount {
+  color: var(--accent);
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+  margin: 14px 0 0;
+}
+
+@media (max-width: 720px) {
+  .support-cards {
+    grid-template-columns: minmax(0, 280px);
+  }
+}

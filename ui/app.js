@@ -9009,9 +9009,200 @@
     document.getElementById('btnClearServiceFilters')?.addEventListener('click', clearServiceFilter);
 
     // About technical details disclosure persistence
-    document.querySelector('#view-about details.lx-disclosure')?.addEventListener('toggle', (e) => {
+    document.getElementById('aboutTechDisclosure')?.addEventListener('toggle', (e) => {
       state.aboutTechExpanded = Boolean(e.currentTarget.open);
       saveWorkspacePatch({ aboutTechExpanded: state.aboutTechExpanded });
+    });
+
+    // About: Voluntary Support standard QR toggle (dark theme only)
+    const supportCardEl = document.getElementById('aboutSupportCard');
+    const btnSupportStd = document.getElementById('btnSupportStandard');
+    btnSupportStd?.addEventListener('click', () => {
+      if (!supportCardEl) return;
+      const enabled = supportCardEl.classList.toggle('support-standard');
+      btnSupportStd.setAttribute('aria-pressed', String(enabled));
+    });
+
+    // About: Signed release update workflow
+    const updateState = {
+      busy: false,
+      releaseUrl: 'https://github.com/Cormor/CoreSpec/releases',
+      latest: null,
+      staged: null
+    };
+
+    function formatUpdateBytes(bytes) {
+      if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+      const mb = bytes / (1024 * 1024);
+      if (mb >= 1) return mb.toFixed(1) + ' MB';
+      return (bytes / 1024).toFixed(0) + ' KB';
+    }
+
+    function renderReleaseHistory(entries) {
+      const det = document.getElementById('aboutReleaseHistoryDisclosure');
+      const body = document.getElementById('aboutReleaseHistoryBody');
+      if (!det || !body) return;
+      body.textContent = '';
+      if (!Array.isArray(entries) || entries.length === 0) {
+        det.hidden = true;
+        return;
+      }
+      entries.forEach(item => {
+        const row = document.createElement('div');
+        row.className = 'about-release-history-item';
+        const ver = document.createElement('div');
+        ver.className = 'about-release-history-ver mono';
+        ver.textContent = 'v' + String(item.version || '');
+        const pre = document.createElement('pre');
+        pre.className = 'about-release-history-notes';
+        pre.textContent = String(item.notes || '');
+        row.appendChild(ver);
+        row.appendChild(pre);
+        body.appendChild(row);
+      });
+      det.hidden = false;
+    }
+
+    function setUpdateNotice(text, level) {
+      const el = document.getElementById('aboutUpdateNotice');
+      if (!el) return;
+      el.classList.remove('is-warn', 'is-danger');
+      if (!text) {
+        el.hidden = true;
+        el.textContent = '';
+        return;
+      }
+      if (level === 'warn') el.classList.add('is-warn');
+      else if (level === 'danger') el.classList.add('is-danger');
+      el.textContent = text;
+      el.hidden = false;
+    }
+
+    function syncUpdateButtons() {
+      const btnCheck = document.getElementById('btnCheckUpdate');
+      const btnDownload = document.getElementById('btnDownloadUpdate');
+      const btnApply = document.getElementById('btnApplyUpdate');
+      if (btnCheck) btnCheck.disabled = updateState.busy;
+      if (btnDownload) {
+        const showDownload = Boolean(updateState.latest && updateState.latest.verified && updateState.latest.canDownload && !updateState.staged);
+        btnDownload.hidden = !showDownload;
+        btnDownload.disabled = updateState.busy;
+      }
+      if (btnApply) {
+        btnApply.hidden = !updateState.staged;
+        btnApply.disabled = updateState.busy;
+      }
+    }
+
+    Bridge.on('update.progress', (msg) => {
+      const wrap = document.getElementById('aboutUpdateProgressWrap');
+      const fill = document.getElementById('aboutUpdateProgressFill');
+      const txt = document.getElementById('aboutUpdateProgressText');
+      if (!wrap || !fill || !txt) return;
+      const received = Number(msg.received) || 0;
+      const total = Number(msg.total) || 0;
+      wrap.hidden = false;
+      if (total > 0) {
+        const pct = Math.min(100, Math.max(0, Math.round((received / total) * 100)));
+        fill.style.width = pct + '%';
+        txt.textContent = `${pct}% (${formatUpdateBytes(received)}/${formatUpdateBytes(total)})`;
+      } else {
+        txt.textContent = formatUpdateBytes(received);
+      }
+    });
+
+    document.getElementById('btnCheckUpdate')?.addEventListener('click', () => {
+      if (updateState.busy) return;
+      updateState.busy = true;
+      updateState.staged = null;
+      syncUpdateButtons();
+      setUpdateNotice('', '');
+      const progWrap = document.getElementById('aboutUpdateProgressWrap');
+      if (progWrap) progWrap.hidden = true;
+      setText('aboutUpdateStatus', '正在连接 GitHub 官方发布通道并校验签名清单...');
+
+      Bridge.invoke('update.check', {}, 35000).then(res => {
+        updateState.busy = false;
+        if (!res.ok || !res.data) {
+          setText('aboutUpdateStatus', res.message || '检查更新失败，请检查网络连接或代理设置。');
+          setUpdateNotice(res.message || '检查更新失败。', 'danger');
+          syncUpdateButtons();
+          return;
+        }
+        const info = res.data;
+        updateState.latest = info;
+        if (info.releaseUrl) updateState.releaseUrl = info.releaseUrl;
+        if (info.verified) {
+          renderReleaseHistory(info.versionHistory || []);
+          if (info.available) {
+            setText('aboutUpdateStatus', `发现已签名验证的新版本 v${info.latestVersion}（${info.assetName}，${formatUpdateBytes(info.assetSize)}）。`);
+            setUpdateNotice('', '');
+          } else {
+            setText('aboutUpdateStatus', `当前 v${info.currentVersion} 已是最新官方签名版本（最近发布 v${info.latestVersion} 已验签通过）。`);
+            setUpdateNotice('', '');
+          }
+        } else {
+          renderReleaseHistory([]);
+          setText('aboutUpdateStatus', `检测到发布 v${info.latestVersion || '--'}，但未通过签名或信任锚校验，已禁止应用内下载。`);
+          setUpdateNotice(info.trustError || '未通过签名校验，请点击「查看 Release 页」人工核验。', 'warn');
+        }
+        syncUpdateButtons();
+      });
+    });
+
+    document.getElementById('btnDownloadUpdate')?.addEventListener('click', () => {
+      if (updateState.busy) return;
+      updateState.busy = true;
+      syncUpdateButtons();
+      setUpdateNotice('', '');
+      const progWrap = document.getElementById('aboutUpdateProgressWrap');
+      const progFill = document.getElementById('aboutUpdateProgressFill');
+      if (progWrap) progWrap.hidden = false;
+      if (progFill) progFill.style.width = '0%';
+      setText('aboutUpdateProgressText', '0%');
+      setText('aboutUpdateStatus', '正在下载并实时校验 SHA-256 哈希...');
+
+      Bridge.invoke('update.download', {}, 190000).then(res => {
+        updateState.busy = false;
+        if (!res.ok || !res.data) {
+          setText('aboutUpdateStatus', res.message || '下载更新失败。');
+          setUpdateNotice(res.message || '下载或哈希校验失败。', 'danger');
+          syncUpdateButtons();
+          return;
+        }
+        updateState.staged = res.data;
+        if (progFill) progFill.style.width = '100%';
+        setText('aboutUpdateProgressText', `100% (${formatUpdateBytes(res.data.size)})`);
+        setText('aboutUpdateStatus', `v${res.data.version} 已下载至受控暂存目录并通过签名与 SHA-256 校验，点击「安装并重启」完成无窗原子替换。`);
+        syncUpdateButtons();
+      });
+    });
+
+    document.getElementById('btnApplyUpdate')?.addEventListener('click', () => {
+      if (updateState.busy || !updateState.staged) return;
+      updateState.busy = true;
+      syncUpdateButtons();
+      setUpdateNotice('', '');
+      setText('aboutUpdateStatus', '正在执行二次验签、目录写权限核验并移交无窗更新...');
+
+      Bridge.invoke('update.apply', {}, 30000).then(res => {
+        updateState.busy = false;
+        if (!res.ok) {
+          setText('aboutUpdateStatus', '未能启动更新应用，请查看下方提示。');
+          setUpdateNotice(res.message || '应用更新失败。', res.errorCode === 'UPDATE_WRITE_DENIED' ? 'warn' : 'danger');
+          syncUpdateButtons();
+          return;
+        }
+        setText('aboutUpdateStatus', res.message || '正在退出当前实例并启动新版本...');
+      });
+    });
+
+    document.getElementById('btnOpenReleaseUrl')?.addEventListener('click', () => {
+      Bridge.invoke('update.openReleaseUrl', { url: updateState.releaseUrl }).then(res => {
+        if (!res.ok) {
+          showToast(res.message || '打开 Release 页面失败', 'warn');
+        }
+      });
     });
 
     // Settings C07 / C19 / C20 controls (Switch clicks handled directly by LixingComponents.Switch)
@@ -11174,7 +11365,17 @@
       acceptGovernance(data.governance);
 
       if (data.appVersion) {
-        setText('aboutVersionTag', 'v' + String(data.appVersion).replace(/^v/i, ''));
+        const verLabel = 'v' + String(data.appVersion).replace(/^v/i, '');
+        setText('aboutVersionTag', verLabel);
+        setText('aboutUpdateVersionTag', verLabel);
+      }
+      if (data.updateCertificateFingerprint) {
+        const fp = String(data.updateCertificateFingerprint);
+        const fpEl = document.getElementById('aboutCertFingerprintTag');
+        if (fpEl) {
+          fpEl.textContent = `证书指纹 ${fp.slice(0, 8)}…${fp.slice(-6)}`;
+          fpEl.title = `内置发布证书 SHA-256 指纹：${fp}`;
+        }
       }
       const hc = data.handoffContext && data.handoffContext.fromHandoff ? data.handoffContext : null;
       const ws = data.workspace && typeof data.workspace === 'object' ? data.workspace : null;
@@ -11281,7 +11482,7 @@
         }
         if (typeof ws.aboutTechExpanded === 'boolean') {
           state.aboutTechExpanded = ws.aboutTechExpanded;
-          const det = document.querySelector('#view-about details.lx-disclosure');
+          const det = document.getElementById('aboutTechDisclosure');
           if (det) det.open = ws.aboutTechExpanded;
         }
       }

@@ -24,7 +24,7 @@
     <Product>CoreSpec 核鉴系统资源与进程监视器</Product>
     <Company>Lixing 砺行</Company>
     <FileDescription>核鉴 (CoreSpec) 低功耗精密系统监视器与进程控制台</FileDescription>
-    <Copyright>Copyright (c) 2026 Lixing</Copyright>
+    <Copyright>Copyright (c) 2026 Cormor</Copyright>
 
     <SatelliteResourceLanguages>zh-Hans;en</SatelliteResourceLanguages>
     <WebView2NeverCopyLoaderDllToOutputDirectory>true</WebView2NeverCopyLoaderDllToOutputDirectory>

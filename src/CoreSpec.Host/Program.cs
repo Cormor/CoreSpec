@@ -29,6 +29,19 @@ internal static class Program
             return TaskOpHandler.Execute(args, Environment.ProcessPath, new ComElevatedTaskStore());
         }
 
+        // 1.5 --apply-update MUST execute before ApplicationConfiguration.Initialize() and SingleInstanceManager
+        if (SelfUpdateApplier.HasApplyUpdateFlag(args))
+        {
+            return SelfUpdateApplier.ExecuteApplyUpdate(args);
+        }
+
+        // 1.6 Post-update stage cleanup runs asynchronously without blocking launch
+        string? cleanupStagePath = SelfUpdateApplier.ExtractCleanupStageArg(args);
+        if (!string.IsNullOrWhiteSpace(cleanupStagePath))
+        {
+            SelfUpdateApplier.TryScheduleCleanupStage(cleanupStagePath);
+        }
+
         ApplicationConfiguration.Initialize();
         // Explicitly install WindowsFormsSynchronizationContext on the STA main thread BEFORE any
         // ToolStripItem/Component constructor runs (which otherwise installs base SynchronizationContext
@@ -1045,6 +1058,53 @@ internal static class Program
                 await Snap("09_l2_overview_cv_dark.png", "(() => { window.__coreSpecTest?.setThemeAndView?.('telemetry', 'dark', 'overview', 'color-vision'); document.documentElement.dataset.palette = 'telemetry'; document.documentElement.dataset.theme = 'dark'; document.documentElement.dataset.a11y = 'color-vision'; const b = document.getElementById('btnA11y'); if (b) b.setAttribute('aria-pressed', 'true'); window.dispatchEvent(new Event('resize')); })()", 600);
                 await Snap("10_l2_overview_cv_light.png", "(() => { window.__coreSpecTest?.setThemeAndView?.('telemetry', 'light', 'overview', 'color-vision'); document.documentElement.dataset.palette = 'telemetry'; document.documentElement.dataset.theme = 'light'; document.documentElement.dataset.a11y = 'color-vision'; const b = document.getElementById('btnA11y'); if (b) b.setAttribute('aria-pressed', 'true'); window.dispatchEvent(new Event('resize')); })()", 600);
 
+                // About view & Support QR 3-theme visual + DOM gate (telemetry dark / gold dark / telemetry light)
+                const string aboutQrAuditJs = @"(() => {
+                    const card = document.getElementById('aboutSupportCard');
+                    const btn = document.getElementById('btnSupportStandard');
+                    const patterns = Array.from(document.querySelectorAll('#aboutSupportCard .support-code-pattern'));
+                    const marks = Array.from(document.querySelectorAll('#aboutSupportCard .support-code-marks'));
+                    const codes = Array.from(document.querySelectorAll('#aboutSupportCard .support-code'));
+                    const imgs = [...patterns, ...marks];
+                    const imgsOk = imgs.length === 4 && imgs.every(i => i.complete && i.naturalWidth > 0 && i.naturalHeight > 0);
+                    const theme = document.documentElement.dataset.theme;
+                    const marksUnfiltered = marks.length === 2 && marks.every(m => getComputedStyle(m).filter === 'none');
+                    const btnVisible = Boolean(btn && getComputedStyle(btn).display !== 'none');
+                    let themeBehaviorOk = false;
+                    let stdToggleOk = true;
+                    if (theme === 'dark') {
+                        const darkInverted = patterns.length === 2 && patterns.every(p => getComputedStyle(p).filter.includes('invert(1)'));
+                        const darkBg = codes.length === 2 && codes.every(c => getComputedStyle(c).backgroundColor === 'rgb(0, 0, 0)');
+                        if (btn && btnVisible) {
+                            btn.click();
+                            const pressedAfter = btn.getAttribute('aria-pressed') === 'true';
+                            const stdPatternsClear = patterns.every(p => { const f = getComputedStyle(p).filter; return f === 'none' || f.includes('invert(0)'); });
+                            const stdBgWhite = codes.every(c => getComputedStyle(c).backgroundColor === 'rgb(255, 255, 255)');
+                            btn.click();
+                            const restored = btn.getAttribute('aria-pressed') === 'false' && patterns.every(p => getComputedStyle(p).filter.includes('invert(1)'));
+                            stdToggleOk = pressedAfter && stdPatternsClear && stdBgWhite && restored;
+                        } else {
+                            stdToggleOk = false;
+                        }
+                        themeBehaviorOk = btnVisible && darkInverted && darkBg && stdToggleOk;
+                    } else {
+                        const lightClear = patterns.length === 2 && patterns.every(p => { const f = getComputedStyle(p).filter; return f === 'none' || f.includes('invert(0)'); });
+                        const lightBgWhite = codes.length === 2 && codes.every(c => getComputedStyle(c).backgroundColor === 'rgb(255, 255, 255)');
+                        themeBehaviorOk = !btnVisible && lightClear && lightBgWhite;
+                    }
+                    const clip = window.__coreSpecTest?.verifyZeroClipping?.() || { ok: false };
+                    const noHOverflow = Boolean(card && card.scrollWidth <= card.clientWidth + 1);
+                    return { ok: imgsOk && marksUnfiltered && themeBehaviorOk && clip.ok && noHOverflow, theme, imgsOk, marksUnfiltered, btnVisible, stdToggleOk, themeBehaviorOk, noHOverflow, clip };
+                })()";
+
+                await Snap("09_l2_about_dark.png", "(() => { window.__coreSpecTest?.setThemeAndView?.('telemetry', 'dark', 'about', 'standard'); document.documentElement.dataset.a11y = 'standard'; const b = document.getElementById('btnA11y'); if (b) b.setAttribute('aria-pressed', 'false'); const m = document.querySelector('.main-area'); const sc = document.getElementById('aboutSupportCard'); if (m && sc) m.scrollTop = Math.max(0, sc.offsetTop + sc.offsetHeight - m.clientHeight + 16); })()", 650);
+                string aboutAuditDark = await consoleHost.EvaluateScriptAsync(aboutQrAuditJs);
+                await Snap("09b_l2_about_gold.png", "(() => { window.__coreSpecTest?.setThemeAndView?.('gold', 'dark', 'about', 'standard'); const m = document.querySelector('.main-area'); const sc = document.getElementById('aboutSupportCard'); if (m && sc) m.scrollTop = Math.max(0, sc.offsetTop + sc.offsetHeight - m.clientHeight + 16); })()", 550);
+                string aboutAuditGold = await consoleHost.EvaluateScriptAsync(aboutQrAuditJs);
+                await Snap("09c_l2_about_light.png", "(() => { window.__coreSpecTest?.setThemeAndView?.('telemetry', 'light', 'about', 'standard'); const m = document.querySelector('.main-area'); const sc = document.getElementById('aboutSupportCard'); if (m && sc) m.scrollTop = Math.max(0, sc.offsetTop + sc.offsetHeight - m.clientHeight + 16); })()", 550);
+                string aboutAuditLight = await consoleHost.EvaluateScriptAsync(aboutQrAuditJs);
+                await consoleHost.EvaluateScriptAsync("(() => { const m = document.querySelector('.main-area'); if (m) m.scrollTop = 0; })()");
+
                 // Reset back to telemetry/dark/standard for responsive resolution checks
                 await consoleHost.EvaluateScriptAsync("(() => { window.__coreSpecTest?.setThemeAndView?.('telemetry', 'dark', 'overview', 'standard'); document.documentElement.dataset.palette = 'telemetry'; document.documentElement.dataset.theme = 'dark'; document.documentElement.dataset.a11y = 'standard'; const b = document.getElementById('btnA11y'); if (b) b.setAttribute('aria-pressed', 'false'); window.dispatchEvent(new Event('resize')); })()");
                 await Task.Delay(350);
@@ -1380,7 +1440,8 @@ internal static class Program
                 int residualWebViewCount = CountWebViewDescendants();
 
                 bool ruleEditorOk = IsHookOk(ruleEditorAudit ?? "");
-                bool allGatesPassed = ready && allCyclesClean && advancedControlsOk && governanceRoundtripOk && ruleEditorOk &&
+                bool aboutSupportQrOk = IsHookOk(aboutAuditDark) && IsHookOk(aboutAuditGold) && IsHookOk(aboutAuditLight);
+                bool allGatesPassed = ready && allCyclesClean && advancedControlsOk && governanceRoundtripOk && ruleEditorOk && aboutSupportQrOk &&
                     focusPreserved && zeroGpuAudit.Ok && stickyHeadersOk && IsHookOk(clipGpuCockpit) &&
                     residualWebViewCount == 0 &&
                     p0ControlOk &&
@@ -1414,7 +1475,7 @@ internal static class Program
                     residualWebViewCount,
                     hardGates = new
                     {
-                        allCyclesClean, advancedControlsOk, governanceRoundtripOk, ruleEditorOk, zeroGpuOk = zeroGpuAudit.Ok, stickyHeadersOk,
+                        allCyclesClean, advancedControlsOk, governanceRoundtripOk, ruleEditorOk, aboutSupportQrOk, zeroGpuOk = zeroGpuAudit.Ok, stickyHeadersOk,
                         p0ControlOk,
                         zeroClippingOk,
                         headerStabilityOk,
@@ -1427,7 +1488,7 @@ internal static class Program
                         latticeSmoothnessOk,
                         controlStateMatrixOk
                     },
-                    zeroClippingDetails = new { clip1440Std, clip1440Compact, clip1440Collapsed, clipHw, clipGpuCockpit, clipNet, clipGov, ruleEditorAudit, clipStartup, clipSettings, clip1280, clip960 },
+                    zeroClippingDetails = new { clip1440Std, clip1440Compact, clip1440Collapsed, clipHw, clipGpuCockpit, clipNet, clipGov, ruleEditorAudit, clipStartup, clipSettings, clip1280, clip960, aboutAuditDark, aboutAuditGold, aboutAuditLight },
                     horizontalScrollbarDetails = new
                     {
                         ok = horizontalScrollbarOk,

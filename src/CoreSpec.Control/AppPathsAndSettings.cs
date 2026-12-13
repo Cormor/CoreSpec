@@ -10,11 +10,13 @@ public static class CoreSpecPaths
 
     public static string SettingsFilePath => Path.Combine(UserConfigDir, "settings.json");
     public static string SuspendedLedgerFilePath => Path.Combine(UserConfigDir, "suspended-ledger.json");
+    public static string UpdateTrustDir => Path.Combine(UserConfigDir, "update-trust", "win32-x64-stable");
 
     public static string LocalAppDir =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Lixing", "CoreSpec");
 
     public static string LogsDir => Path.Combine(LocalAppDir, "logs");
+    public static string UpdatesStageDir => Path.Combine(LocalAppDir, "updates");
     public static string WebView2UserDataDir => Path.Combine(LocalAppDir, "WebView2");
     public static string WebView2ElevatedUserDataDir => Path.Combine(LocalAppDir, "WebView2-Elevated");
     public static string AutostartTakeoverFilePath => Path.Combine(LocalAppDir, "autostart-takeover.json");

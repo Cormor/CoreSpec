@@ -16,6 +16,9 @@
     <InternalsVisibleTo Include="CoreSpec.Tests" />
   </ItemGroup>
   <ItemGroup>
+    <EmbeddedResource Include="..\..\assets\release-certificate.cer" LogicalName="CoreSpec.Control.release-certificate.cer" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\CoreSpec.Native\CoreSpec.Native.csproj" />
     <ProjectReference Include="..\CoreSpec.Telemetry\CoreSpec.Telemetry.csproj" />
   </ItemGroup>

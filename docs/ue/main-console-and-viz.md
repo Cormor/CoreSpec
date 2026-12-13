@@ -64,6 +64,18 @@
   - 全站面向终端用户的界面提示与错误文案彻底清除内部技术黑话（保留诊断细节于技术字段、日志及关于页可折叠运行诊断中）。
 - **一次性 `handoffContext` 全现场还原**：`ui.ready` 同时兼容返回 `autoStart` / `autoStartStatus`（脱敏 DTO，不含命令行）、`elevationCapability`、`autoElevateDeclined` 与一次性 `handoffContext`，无损恢复活动视图、排序、搜索/筛选/核心定位、选中检查器抽屉 Tab、`wasReplayReset` 轻提示及 2 秒柔和定位高亮 `highlightTarget`，**严禁自动重放写操作**。
 
+## 4.5 「关于与说明」视图：签名检查更新与支持开发契约
+
+- **「版本与检查更新」卡片（`#view-about` 直接子级 `.card`）**：
+  - 展示当前版本（`v2.0.0`）、内置 Lixing 发布证书 SHA-256 指纹锚点（`18433d307b60c6962508c20e35e36206851bf69e2683a24fa43b2ec689ae69ca`）及公开仓库地址（`Cormor/CoreSpec`）；
+  - 交互状态机：提供「检查更新」（`update.check`）、「下载更新」（`update.download`，实时推送 `update.progress` 进度条）、「安装并重启」（`update.apply`）与「查看 Release 页」（`update.openReleaseUrl`，后端白名单仅放行 `https://github.com/Cormor/CoreSpec/releases/...` 且拒 `UserInfo`/控制字符），并附 C03 折叠区展示已签名验证的跨版本更新日志（纯 `textContent` 渲染，零 HTML 拼接）；
+  - 安全与零常驻开销契约：`ReleaseUpdateService` 惰性按需调用、单次请求 `using` 立即释放 `HttpClient`/`SocketsHttpHandler`（托盘常驻零 `HttpClient`、零后台轮询、日志禁记代理 URL）；手工校验重定向（最多 4 跳，首跳仅限 GitHub Release API，重定向仅允许 `objects.githubusercontent.com` / `release-assets.githubusercontent.com`，拒非 HTTPS / 非 443 / `UserInfo` / `Fragment`）；基于内嵌 `release-certificate.cer`（`X509Chain CustomRootTrust` + UTC 有效期 + RSA-3072 PKCS#1 SHA-256）验签 `schema == 2` 清单与唯一 `kind == "portable"` 资产绑定；防降级与同版本防篡改信任锚落 `%USERPROFILE%\.lixing\corespec\update-trust\win32-x64-stable\<version>.sha256`（全链拒 `ReparsePoint`，同版本文件先读比对一致放行、不一致拒绝，绝不盲目覆盖）；
+  - 安全无窗自更新：`update.apply` 前对内存原始清单/签名与磁盘暂存包执行二次验签与单句柄长度/SHA-256 核验，并对目标 EXE 目录执行临时文件写权限探针（无写权限时 Fail-Closed 引导先切管理员或手动替换）；在 `Program.cs` 最早阶段拦截 `--apply-update`（校验暂存路径严格位于 `%LOCALAPPDATA%\Lixing\CoreSpec\updates\`、双路径全父链无 `ReparsePoint`、目标 PE `CoreSpec` 身份、`(parentPid, parentCt)` `GetProcessTimes` 等待、复制到目标同目录刷盘复核 SHA-256、同卷 `.bak` 原子切换与回滚、无窗脱离拉起目标并携带 `--cleanup-update-stage` 清理暂存包），父进程确认更新器启动后执行 `ExitCleanly(isHandoff: false)` 完整释放治理、WebView2 与单实例 Mutex。
+- **「支持开发」卡片（`#view-about` 直接子级 `.card`）**：
+  - 沿用公司授权 4 层图资（`ui/assets/support/{alipay,wechat}-{code,marks}.png`，内嵌单文件 `CoreSpec.exe`），展示「支付宝（`¥5.98`）」与「微信（`建议 ¥6`）」双码卡及完全自愿说明；
+  - 码面 `.support-code` 声明 `forced-color-adjust: none;` 与 `24px` 等效静区；暗色主题（冷青/黑金 `html[data-theme="dark"]`）仅对 `.support-code-pattern` 施加 `filter: invert(1)` 且底色 `#000`，**严禁**对 `.support-code-marks` 施加任何 `filter`；
+  - 暗色主题提供「标准扫码」切换按钮（`aria-pressed`）切回白底黑码；铂白浅色主题（`html[data-theme="light"]`）自动隐藏「标准扫码」按钮。
+
 ## 5. 交互与控制「状态—关联影响矩阵」
 
 | 受影响控件/入口 | 全状态与数据可得性 | 对关联模块/后台/相邻控件的影响 | 跨层传输与视觉动态边界 | 最小真实装配验收路径 |
@@ -77,3 +89,4 @@
 | 启动项与服务全宽 C25 双页签 | 启动项启用/禁用/文件断链三态 / 服务启动类型（含延迟启动）/ `ServiceDll` 可读与不可读 | 进入该页或刷新时后台一次异步加载、按规范路径缓存；`ServiceDll` 不可读绝不借用 `svchost.exe` 签名；操作列 `⋯` 菜单防裁切 | `startup.list` / `service.list` 扩展字段向后兼容；原位展示 `宿主 EXE` vs `服务 DLL` 验签目标 | L2 `WinVerifyTrust`/`ServiceDll` 负例单测 + L5 `960–1440px` 零裁切验收 |
 | 治理顶部粘性栏 / `ExcludeForeground` / Watchdog I/O | `MasterEnabled` 即时态 / 三卡草稿未改与已改 N 项 / 关闭前台排除警示 / Watchdog I/O 降权与 5s 回落 | 总开关与三卡草稿分别仅发局部载荷经 `governance.saveConfig` 串行合并（拒空 `{}`）；`ExcludeForeground` 贯穿 4 处门控不破 L3；Watchdog 触发/恢复在规则表、抽屉与日志三处同步且支持 `[立即恢复]` 边沿抑制 | `governance.saveConfig` 局部合并 + `governance.restoreProBalanceNow` 单目标必带 `(pid, createTime)` | L2 Watchdog 10 场景与 `saveConfig` 单测 + L5 粘性栏交互实测 |
 | CPU 拓扑亲和力矩阵与 C21 目标选择器 + `[浏览…]` | 对称核（藏 P/E）/ 异构核 / 多处理器组 / `BigInt` 64 位 Hex / 同名异径 / 受保护命中 / 浏览选文件·取消·重入·关窗 | CPU Sets 存原生 `CpuSetIds`；硬掩码附 `AffinityGroup` 并核对目标组，`ReloadConfig` 硬切软恢复合法 `SystemAffinityMask`；C21 与后端 `Match` 同语义区分命中数与受保护数；`dialog.pickExecutable` 经 `BeginInvoke` 脱离回调弹模态框 | 64 位掩码规范化 `0x` Hex（兼读十进制）+ `BigInt` 无损；C21 全走 `textContent` 防 XSS；单在途防重入 | L2 多组拓扑与 `ReloadConfig` 单测 + L5 隔离桌面弹窗 4 路径实测 |
+| 关于页：签名检查更新与支持开发双码卡 | 检查中/已是最新/有更新/验签或信任失败/下载中/就绪待应用/无写权限拒绝；冷青暗色/黑金暗色/标准扫码态/铂白浅色 | 惰性 `HttpClient` 单次释放零常驻；`update.apply` 写探针与二次验签后经 `ExitCleanly(false)` 移交 `--apply-update` 同卷原子替换；支持码切主题仅反色 `.support-code-pattern` 不动 `.support-code-marks` | `update.check`/`download`/`apply`/`openReleaseUrl` + `update.progress`；`.support-code` 声明 `forced-color-adjust: none` 与 24px 静区；铂白自动隐藏「标准扫码」 | L2 证书/清单/重放/重定向/自更新单测 + L5 离屏三主题 4 图加载与反色/标准扫码实拍 |

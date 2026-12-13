@@ -5,14 +5,14 @@
 ## 当前版本与架构基线
 
 - **版本**：`v2.0.0`（PE `2.0.0.0`）
-- **交付形态**：Windows x64 自包含免安装单文件 `CoreSpec.exe`（`.NET 6.0` `net6.0-windows` x64 `WinExe`，无黑框，通过 `-p:CoreSpecSingleFile=true` 启用 `<SelfContained>true</SelfContained>` + `<PublishSingleFile>true</PublishSingleFile>` + `<IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>`，常规 `dotnet test` 可直接引用宿主项目零冲突），内嵌前端资源（含薄模块 `ui/modules/gpu.js` 与 `ui/modules/rule-editor.js`，零重写 `ui/table-engine.js`）、`LixingComponents` 锁定导出包（Web 与 Design 双包同 Revision `0.3.2` / `0167c52`，仅 C34/C20/C21/C38 Sparkline 四项精准增强，严守 `C01–C40` 不增伪公共组件）及 `ui/corespec-theme-overrides.css` 纯 Hex 高对比主题覆写层，复用 Windows 11 自带 WebView2 Runtime。
-- **IPC 极简约束**：`AllowedViews` 保持既有 7 项（绝不新增 `"gpu"`，显卡专页走 `hardwareSubTab="gpu"`）；相对既有基线仅新增 2 个业务 IPC：`process.setGpuPriority` 与 `dialog.pickExecutable`，其余视图需求、遥测推帧、进程检查、启动/服务列表与治理保存/恢复均在既有 IPC 通道向后兼容演进。
+- **交付形态**：Windows x64 自包含免安装单文件 `CoreSpec.exe`（`.NET 6.0` `net6.0-windows` x64 `WinExe`，无黑框，通过 `-p:CoreSpecSingleFile=true` 启用 `<SelfContained>true</SelfContained>` + `<PublishSingleFile>true</PublishSingleFile>` + `<IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>`，常规 `dotnet test` 可直接引用宿主项目零冲突），内嵌前端资源（含薄模块 `ui/modules/gpu.js` 与 `ui/modules/rule-editor.js`，零重写 `ui/table-engine.js`）、支持开发 4 层图资（`ui/assets/support/`）、内置 Lixing 发布证书（`assets/release-certificate.cer`）、`LixingComponents` 锁定导出包（Web 与 Design 双包同 Revision `0.3.2` / `4441098`，仅 C34/C20/C21/C38 Sparkline 四项精准增强，严守 `C01–C40` 不增伪公共组件）及 `ui/corespec-theme-overrides.css` 纯 Hex 高对比主题覆写层，复用 Windows 11 自带 WebView2 Runtime。
+- **IPC 极简约束**：`AllowedViews` 保持既有 7 项（绝不新增 `"gpu"`，显卡专页走 `hardwareSubTab="gpu"`）；在既有遥测、进程控制、启动/服务与治理 IPC 通道基础上提供 `process.setGpuPriority`、`dialog.pickExecutable` 以及签名更新通道 `update.check`、`update.download`、`update.apply`、`update.openReleaseUrl`。
 - **技术栈选型依据（对齐 `delivery.md` 第 5 节）**：
   - 不选 Compose Desktop/JVM：作为系统级资源监视器，常驻托盘态必须满足 `< 0.10% CPU`、`0% GPU`、`< 40 MB` 内存，而 JVM + Skiko 启动即驻留 150+ MB 与常驻 GPU 合成上下文，关窗难以释放且易与后台 GPU 图形大户冲突；
   - 选用 C# `.NET 6` WinForms 纯原生托盘/L1 外壳 + P/Invoke 零分配非托管内核采集（含纯 P/Invoke ETW 实时单进程网速引擎）+ L2 按需创建/关闭销毁 WebView2（默认 `--disable-gpu --disable-gpu-compositing`），实现托盘态 0 WebView2 / 0 GPU 与主控台 3D 光学可视化双赢；严禁引入 WPF。
 - **用户数据与运行缓存落点**：
-  - 用户配置、挂起恢复账本与进程治理规则：`%USERPROFILE%\.lixing\corespec\`（`settings.json`、`suspended-ledger.json`、`governance.json`）
-  - WebView2 运行数据、一次性交接文件、治理恢复账本与有界轮转日志：普通权限 `%LOCALAPPDATA%\Lixing\CoreSpec\WebView2\`、提权运行 `%LOCALAPPDATA%\Lixing\CoreSpec\WebView2-Elevated\`（跨 IL 物理隔离）、一次性现场交接与任务操作状态文件（`handoff-<32hex>.json` / `autostart-takeover.json` / `taskop-<32hex>.json`，读后即焚）、崩溃自愈治理恢复账本 `governance-recovery.json`、日志 `%LOCALAPPDATA%\Lixing\CoreSpec\logs\`（`corespec.log` 与 `governance-actions.jsonl`，有界轮转，不记敏感命令行）
+  - 用户配置、挂起恢复账本、治理规则与更新信任锚：`%USERPROFILE%\.lixing\corespec\`（`settings.json`、`suspended-ledger.json`、`governance.json`、`update-trust\win32-x64-stable\<version>.sha256`）
+  - WebView2 运行数据、一次性交接文件、治理恢复账本、更新暂存包与有界轮转日志：普通权限 `%LOCALAPPDATA%\Lixing\CoreSpec\WebView2\`、提权运行 `%LOCALAPPDATA%\Lixing\CoreSpec\WebView2-Elevated\`（跨 IL 物理隔离）、一次性现场交接与任务操作状态文件（`handoff-<32hex>.json` / `autostart-takeover.json` / `taskop-<32hex>.json`，读后即焚）、崩溃自愈治理恢复账本 `governance-recovery.json`、签名更新暂存目录 `%LOCALAPPDATA%\Lixing\CoreSpec\updates\`、日志 `%LOCALAPPDATA%\Lixing\CoreSpec\logs\`（`corespec.log` 与 `governance-actions.jsonl`，有界轮转，不记敏感命令行）
   - 自身可执行路径统一使用 `Environment.ProcessPath`，禁止 `Assembly.Location`；清单保持 `asInvoker`，按需通过 Task Scheduler 2.0 COM 管理员自启（`\Lixing\CoreSpec_ElevatedAutoStart_<UserSid>`）与一次性全现场无损移交实现跨 IL 无缝体验。
 
 ## 模块索引

@@ -284,6 +284,7 @@ public sealed class MainConsoleHost
 {
     public const string VirtualHost = "corespec.localhost";
     public const string VirtualOrigin = "https://corespec.localhost";
+    public const string AppVersion = "2.0.0";
     private const string StrictCsp =
         "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; frame-ancestors 'none'";
 
@@ -361,6 +362,11 @@ public sealed class MainConsoleHost
 
     internal Action<string>? OutboundMessageObserverForTest { get; set; }
     internal Func<string, ControlActionResult>? OpenLogDirLauncherForTest { get; set; }
+    internal Func<string, ControlActionResult>? OpenReleaseUrlLauncherForTest { get; set; }
+    internal Func<ApplyUpdatePlan, ControlActionResult>? LaunchUpdateApplierForTest { get; set; }
+    internal ReleaseUpdateService? ReleaseUpdateServiceOverrideForTest { get; set; }
+    private ReleaseUpdateService? _releaseUpdateService;
+    private int _updateOpInFlight;
     internal Func<string?, string?, string?, ControlActionResult>? StartupOpenLocationHookForTest { get; set; }
     internal Func<string?, ControlActionResult>? ProcessOpenLocationHookForTest { get; set; }
     internal bool WindowMinimizedForTest => _windowMinimized;
@@ -1666,7 +1672,8 @@ public sealed class MainConsoleHost
 
                     PostReply(reqId, true, "OK", 0, "ready", new
                     {
-                        appVersion = "2.0.0",
+                        appVersion = AppVersion,
+                        updateCertificateFingerprint = ReleaseUpdateService.EmbeddedCertificateSha256,
                         governance = Governance == null ? null : GovernanceState(Governance),
                         settings,
                         workspace = settings.Workspace,
@@ -2494,6 +2501,109 @@ public sealed class MainConsoleHost
                     break;
                 }
 
+                case "update.check":
+                {
+                    if (Interlocked.CompareExchange(ref _updateOpInFlight, 1, 0) != 0)
+                    {
+                        PostReply(reqId, false, "UPDATE_BUSY", 0, "正在执行检查或下载更新，请稍候。");
+                        break;
+                    }
+                    try
+                    {
+                        var svc = GetOrCreateUpdateService();
+                        var res = await svc.CheckForUpdatesAsync();
+                        _logger.Info("Update", $"Check complete latest={res.LatestVersion ?? "-"} available={res.Available} verified={res.Verified} err={res.TrustError ?? "none"}");
+                        PostReply(reqId, true, "OK", 0, res.Verified ? (res.Available ? $"发现已验证的新版本 v{res.LatestVersion}" : "当前已是最新版本") : (res.TrustError ?? "更新校验未通过"), res);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.Warn("Update", $"Check failed: {ex.Message}");
+                        PostReply(reqId, false, "UPDATE_CHECK_FAILED", 0, $"检查更新失败：{ex.Message}");
+                    }
+                    finally
+                    {
+                        Interlocked.Exchange(ref _updateOpInFlight, 0);
+                    }
+                    break;
+                }
+
+                case "update.download":
+                {
+                    if (Interlocked.CompareExchange(ref _updateOpInFlight, 1, 0) != 0)
+                    {
+                        PostReply(reqId, false, "UPDATE_BUSY", 0, "正在执行更新操作，请稍候。");
+                        break;
+                    }
+                    try
+                    {
+                        var svc = GetOrCreateUpdateService();
+                        var dl = await svc.DownloadUpdateAsync((received, total) =>
+                        {
+                            PostJsonToUi(new { type = "update.progress", received, total });
+                        });
+                        _logger.Info("Update", $"Downloaded & verified v{dl.Version} size={dl.Size}");
+                        PostReply(reqId, true, "OK", 0, $"v{dl.Version} 更新包下载并校验通过。", dl);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.Warn("Update", $"Download failed: {ex.Message}");
+                        PostReply(reqId, false, "UPDATE_DOWNLOAD_FAILED", 0, $"下载更新失败：{ex.Message}");
+                    }
+                    finally
+                    {
+                        Interlocked.Exchange(ref _updateOpInFlight, 0);
+                    }
+                    break;
+                }
+
+                case "update.apply":
+                {
+                    if (Interlocked.CompareExchange(ref _updateOpInFlight, 1, 0) != 0)
+                    {
+                        PostReply(reqId, false, "UPDATE_BUSY", 0, "正在执行更新操作，请稍候。");
+                        break;
+                    }
+                    try
+                    {
+                        var svc = GetOrCreateUpdateService();
+                        ApplyUpdatePlan plan = await Task.Run(() => svc.PrepareApplyUpdate(Environment.ProcessPath));
+                        CaptureFormGeometry(debouncePersist: false);
+                        FlushPendingWorkspaceState();
+                        var launchRes = await Task.Run(() => LaunchUpdateApplierSafe(plan));
+                        if (!launchRes.Ok)
+                        {
+                            PostControlResult(reqId, launchRes);
+                            break;
+                        }
+                        _logger.Info("Update", $"Updater launched for v{plan.TargetVersion}; requesting clean exit.");
+                        PostReply(reqId, true, "OK", 0, $"正在应用 v{plan.TargetVersion} 更新并重启...", new { applying = true, version = plan.TargetVersion });
+                        _uiSync.Post(_ => _onRequestExit(), null);
+                    }
+                    catch (UnauthorizedAccessException uex)
+                    {
+                        _logger.Warn("Update", $"Apply blocked (permission): {uex.Message}");
+                        PostReply(reqId, false, "UPDATE_WRITE_DENIED", 5, uex.Message);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.Warn("Update", $"Apply failed: {ex.Message}");
+                        PostReply(reqId, false, "UPDATE_APPLY_FAILED", 0, $"应用更新失败：{ex.Message}");
+                    }
+                    finally
+                    {
+                        Interlocked.Exchange(ref _updateOpInFlight, 0);
+                    }
+                    break;
+                }
+
+                case "update.openReleaseUrl":
+                {
+                    string rawUrl = GetString(payload, "url");
+                    var res = await Task.Run(() => OpenReleaseUrlSafe(rawUrl));
+                    PostControlResult(reqId, res);
+                    break;
+                }
+
                 default:
                     PostReply(reqId, false, "UNKNOWN_COMMAND", 0, $"未知指令：{cmd}");
                     break;
@@ -3228,6 +3338,78 @@ public sealed class MainConsoleHost
         catch (Exception ex)
         {
             return ControlActionResult.Fail("OPEN_LOG_DIR_FAILED", 0, $"打开日志目录失败：{ex.Message}");
+        }
+    }
+
+    private ReleaseUpdateService GetOrCreateUpdateService()
+    {
+        if (ReleaseUpdateServiceOverrideForTest != null)
+            return ReleaseUpdateServiceOverrideForTest;
+        return _releaseUpdateService ??= new ReleaseUpdateService(AppVersion);
+    }
+
+    internal ControlActionResult OpenReleaseUrlSafe(string? rawUrl)
+    {
+        string candidate = string.IsNullOrWhiteSpace(rawUrl)
+            ? $"https://github.com/{ReleaseUpdateService.DefaultRepo}/releases"
+            : rawUrl;
+        if (!ReleaseUpdateService.TryValidateReleaseUrl(candidate, out string validUrl))
+        {
+            return ControlActionResult.Fail("INVALID_RELEASE_URL", 0, "仅允许打开 CoreSpec 官方 GitHub Release 页面。");
+        }
+        try
+        {
+            if (OpenReleaseUrlLauncherForTest != null)
+            {
+                return OpenReleaseUrlLauncherForTest(validUrl);
+            }
+            Process.Start(new ProcessStartInfo(validUrl) { UseShellExecute = true });
+            return ControlActionResult.Success("已在浏览器中打开官方发布页面。", new { url = validUrl });
+        }
+        catch (Exception ex)
+        {
+            return ControlActionResult.Fail("OPEN_RELEASE_URL_FAILED", 0, $"打开浏览器失败：{ex.Message}");
+        }
+    }
+
+    private ControlActionResult LaunchUpdateApplierSafe(ApplyUpdatePlan plan)
+    {
+        try
+        {
+            if (LaunchUpdateApplierForTest != null)
+            {
+                return LaunchUpdateApplierForTest(plan);
+            }
+            if (!Kernel32Api.GetProcessTimes(Kernel32Api.GetCurrentProcess(), out var ct, out _, out _, out _) ||
+                ct.ToInt64() <= 0)
+            {
+                return ControlActionResult.Fail("UPDATE_LAUNCH_FAILED", 0, "无法读取当前进程创建时间，已中止自更新。");
+            }
+            long selfCt = ct.ToInt64();
+
+            var psi = new ProcessStartInfo(plan.StagedExePath)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WorkingDirectory = Path.GetDirectoryName(plan.StagedExePath)!
+            };
+            psi.ArgumentList.Add("--apply-update");
+            psi.ArgumentList.Add($"--target={plan.TargetExePath}");
+            psi.ArgumentList.Add($"--parent-pid={Environment.ProcessId}");
+            psi.ArgumentList.Add($"--parent-ct={selfCt}");
+            psi.ArgumentList.Add($"--expected-sha256={plan.ExpectedSha256}");
+            psi.ArgumentList.Add("--relaunch");
+
+            using var proc = Process.Start(psi);
+            if (proc == null)
+            {
+                return ControlActionResult.Fail("UPDATE_LAUNCH_FAILED", 0, "无法启动签名更新程序。");
+            }
+            return ControlActionResult.Success("已启动更新程序。", new { updaterPid = proc.Id });
+        }
+        catch (Exception ex)
+        {
+            return ControlActionResult.Fail("UPDATE_LAUNCH_FAILED", 0, $"启动更新程序失败：{ex.Message}");
         }
     }
 

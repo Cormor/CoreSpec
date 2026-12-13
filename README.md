@@ -42,10 +42,35 @@
   .\scripts\build.ps1 -DisableTrim
   ```
 - **数据与缓存落点**：
-  - 用户配置、挂起账本与治理规则：`%USERPROFILE%\.lixing\corespec\`（`settings.json`、`suspended-ledger.json`、`governance.json`）
-  - WebView2 运行缓存、一次性交接文件、治理恢复账本与有界轮转日志：`%LOCALAPPDATA%\Lixing\CoreSpec\`（`governance-recovery.json`、`logs/governance-actions.jsonl`）
+  - 用户配置、挂起账本、治理规则与更新信任锚：`%USERPROFILE%\.lixing\corespec\`（`settings.json`、`suspended-ledger.json`、`governance.json`、`update-trust\win32-x64-stable\<version>.sha256`）
+  - WebView2 运行缓存、一次性交接文件、治理恢复账本、更新暂存包与有界轮转日志：`%LOCALAPPDATA%\Lixing\CoreSpec\`（`governance-recovery.json`、`updates\`、`logs/governance-actions.jsonl`）
   - 免安装移除：执行 `CoreSpec.exe --uninstall`（支持 `--no-uac`）或在设置页点击「清理自启与本机缓存」，双清 `HKCU\...\Run\CoreSpec`、Task Scheduler 计划任务 `\Lixing\CoreSpec_ElevatedAutoStart_<UserSid>` 与双套 WebView2 缓存，保留用户配置目录。
+
+## 公开仓库、签名检查更新与首次安装校验
+
+- **官方公开仓库**：`https://github.com/Cormor/CoreSpec`（稳定版发布通道 `win32 / x64 / stable`）。
+- **应用内签名检查更新与安全无窗自更新**：在「关于与说明」页点击「检查更新」可按需连接 GitHub Release API（托盘常驻态零 `HttpClient`、零后台轮询）；客户端通过内嵌发布公钥证书（`assets/release-certificate.cer`，RSA-3072 PKCS#1 SHA-256 + `CustomRootTrust` 自签验证与有效期核对）验证 `lixing-update-manifest.json` / `lixing-update-manifest.sig`（`schema == 2`），校验唯一 `portable` 资产名称/大小/SHA-256 与跨版本更新日志，并在 `%USERPROFILE%\.lixing\corespec\update-trust\win32-x64-stable\` 落盘防降级与同版本防篡改信任锚；用户显式点击「安装并重启」后执行二次验签、目录写权限探针与同卷原子替换重启。
+- **首次安装离线校验（推荐）**：
+  - 内置发布证书 SHA-256 指纹：`18433d307b60c6962508c20e35e36206851bf69e2683a24fa43b2ec689ae69ca`
+  - 核对发布包 SHA-256（与 Release 中的 `SHA256SUMS.txt` 一致）：
+    ```powershell
+    Get-FileHash -Algorithm SHA256 .\CoreSpec-v2.0.0-win-x64.exe
+    ```
+  - 使用仓库内的公钥证书离线核验 `lixing-update-manifest.json` 与 `lixing-update-manifest.sig`：
+    ```powershell
+    $cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new((Resolve-Path .\assets\release-certificate.cer))
+    $certHash = [Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($cert.RawData)).ToLowerInvariant()
+    if ($certHash -ne '18433d307b60c6962508c20e35e36206851bf69e2683a24fa43b2ec689ae69ca') { throw 'Certificate fingerprint mismatch' }
+    $rsa = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($cert)
+    $ok = $rsa.VerifyData([IO.File]::ReadAllBytes('.\lixing-update-manifest.json'), [IO.File]::ReadAllBytes('.\lixing-update-manifest.sig'), [Security.Cryptography.HashAlgorithmName]::SHA256, [Security.Cryptography.RSASignaturePadding]::Pkcs1)
+    Write-Host "Manifest signature verified: $ok"
+    ```
+
+## 许可证与第三方声明
+
+- 本项目原创源码与文档采用非商业源码可见许可 **CoreSpec Non-Commercial Source-Available License 1.0**（非 OSI 开源许可证），详见 [LICENSE](LICENSE)。
+- 第三方组件与共用资源归属详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 ## 项目维护规则
 
-详见 [AGENTS.md](AGENTS.md)。公共控件消费锁定版本 `LixingComponents`（Web 与 Design 双包 `0.3.2`，Git 提交 `0167c52`），归属声明见 [ui/vendor/lixing-components/NOTICE.txt](ui/vendor/lixing-components/NOTICE.txt)。
+详见 [AGENTS.md](AGENTS.md)。公共控件消费锁定版本 `LixingComponents`（Web 与 Design 双包 `0.3.2`，Git 提交 `4441098`），归属声明见 [ui/vendor/lixing-components/NOTICE.txt](ui/vendor/lixing-components/NOTICE.txt)。
