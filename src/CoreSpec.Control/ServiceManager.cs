@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using CoreSpec.Native;
+using Microsoft.Win32;
 
 namespace CoreSpec.Control;
 
@@ -49,6 +50,8 @@ public sealed class ServiceManager
                 return list;
 
             IntPtr buf = Marshal.AllocHGlobal((int)bytesNeeded);
+            const uint cfgBufCap = 8192;
+            IntPtr cfgBuf = Marshal.AllocHGlobal((int)cfgBufCap);
             try
             {
                 resumeHandle = 0;
@@ -77,6 +80,7 @@ public sealed class ServiceManager
                     var ssp = items[i].ServiceStatusProcess;
                     bool isCrit = IsCriticalService(name);
                     bool acceptsStop = (ssp.dwControlsAccepted & 0x00000001) != 0; // SERVICE_ACCEPT_STOP
+                    var meta = ReadServiceMetadata(scm, name, cfgBuf, cfgBufCap);
 
                     list.Add(new WindowsServiceEntry(
                         Name: name,
@@ -84,11 +88,21 @@ public sealed class ServiceManager
                         Status: MapState(ssp.dwCurrentState),
                         Pid: ssp.dwProcessId,
                         IsCritical: isCrit,
-                        CanStop: !isCrit && acceptsStop && ssp.dwCurrentState == 4));
+                        CanStop: !isCrit && acceptsStop && ssp.dwCurrentState == 4,
+                        StartType: meta.StartType,
+                        Account: meta.Account,
+                        Description: meta.Description,
+                        ImagePath: meta.ImagePath,
+                        ServiceDll: meta.ServiceDll,
+                        SignatureStatus: meta.SignatureStatus,
+                        SignatureTarget: meta.SignatureTarget,
+                        IsMicrosoftSigned: meta.IsMicrosoftSigned,
+                        DependentCount: meta.DependentCount));
                 }
             }
             finally
             {
+                Marshal.FreeHGlobal(cfgBuf);
                 Marshal.FreeHGlobal(buf);
             }
         }
@@ -411,4 +425,105 @@ public sealed class ServiceManager
         7 => "Paused",
         _ => "Unknown"
     };
+
+    /// <summary>
+    /// Resolves which binary owns a service's Authenticode trust.
+    /// For svchost.exe hosted services, NEVER falls back to svchost.exe when ServiceDll is unreadable/missing.
+    /// </summary>
+    public static (string TargetLabel, string? TargetPath) ResolveServiceSignatureTarget(string? imagePath, string? serviceDll)
+    {
+        string? hostExe = StartupManager.TryExtractExecutablePath(imagePath, out string? parsed) ? parsed : null;
+        bool isSvchost = !string.IsNullOrEmpty(hostExe) &&
+                         Path.GetFileName(hostExe).Equals("svchost.exe", StringComparison.OrdinalIgnoreCase);
+        if (isSvchost)
+        {
+            if (string.IsNullOrWhiteSpace(serviceDll)) return ("服务 DLL", null);
+            try
+            {
+                string exp = Environment.ExpandEnvironmentVariables(serviceDll.Trim().Trim('"'));
+                return Path.IsPathRooted(exp) ? ("服务 DLL", exp) : ("服务 DLL", null);
+            }
+            catch { return ("服务 DLL", null); }
+        }
+        return ("宿主 EXE", hostExe);
+    }
+
+    private readonly record struct ServiceMeta(
+        string StartType, string Account, string Description, string ImagePath, string? ServiceDll,
+        string SignatureStatus, string SignatureTarget, bool IsMicrosoftSigned, int DependentCount);
+
+    private static unsafe ServiceMeta ReadServiceMetadata(IntPtr scm, string serviceName, IntPtr buf, uint bufSize)
+    {
+        string startType = "未知", account = "", desc = "", imagePath = "";
+        int depCount = 0;
+        IntPtr svc = Advapi32Api.OpenServiceW(scm, serviceName, NativeConstants.SERVICE_QUERY_CONFIG | NativeConstants.SERVICE_ENUMERATE_DEPENDENTS);
+        bool canEnumDep = svc != IntPtr.Zero;
+        if (!canEnumDep) svc = Advapi32Api.OpenServiceW(scm, serviceName, NativeConstants.SERVICE_QUERY_CONFIG);
+        if (svc != IntPtr.Zero)
+        {
+            try
+            {
+                if (Advapi32Api.QueryServiceConfigW(svc, buf, bufSize, out _))
+                {
+                    var cfg = *(QUERY_SERVICE_CONFIGW*)buf;
+                    imagePath = Marshal.PtrToStringUni(cfg.lpBinaryPathName) ?? "";
+                    account = Marshal.PtrToStringUni(cfg.lpServiceStartName) ?? "";
+                    bool delayed = cfg.dwStartType == NativeConstants.SERVICE_AUTO_START &&
+                                   Advapi32Api.QueryServiceConfig2W(svc, NativeConstants.SERVICE_CONFIG_DELAYED_AUTO_START_INFO, buf, bufSize, out _) &&
+                                   (*(SERVICE_DELAYED_AUTO_START_INFO*)buf).fDelayedAutostart != 0;
+                    startType = cfg.dwStartType switch
+                    {
+                        NativeConstants.SERVICE_BOOT_START => "引导",
+                        NativeConstants.SERVICE_SYSTEM_START => "系统",
+                        NativeConstants.SERVICE_AUTO_START => delayed ? "自动（延迟启动）" : "自动",
+                        NativeConstants.SERVICE_DEMAND_START => "手动",
+                        NativeConstants.SERVICE_DISABLED => "禁用",
+                        _ => "未知"
+                    };
+                }
+                if (Advapi32Api.QueryServiceConfig2W(svc, NativeConstants.SERVICE_CONFIG_DESCRIPTION, buf, bufSize, out _))
+                {
+                    var sd = *(SERVICE_DESCRIPTIONW*)buf;
+                    if (sd.lpDescription != IntPtr.Zero)
+                        desc = FileTrustReader.ResolveIndirectString(Marshal.PtrToStringUni(sd.lpDescription));
+                }
+                if (canEnumDep)
+                {
+                    if (Advapi32Api.EnumDependentServicesW(svc, NativeConstants.SERVICE_STATE_ALL, buf, bufSize, out uint depNeed, out uint depRet))
+                        depCount = (int)depRet;
+                    else if (Marshal.GetLastWin32Error() == NativeConstants.ERROR_MORE_DATA && depNeed > bufSize && depNeed <= 262_144)
+                    {
+                        IntPtr depBuf = Marshal.AllocHGlobal((int)depNeed);
+                        try { if (Advapi32Api.EnumDependentServicesW(svc, NativeConstants.SERVICE_STATE_ALL, depBuf, depNeed, out _, out depRet)) depCount = (int)depRet; }
+                        finally { Marshal.FreeHGlobal(depBuf); }
+                    }
+                }
+            }
+            catch { }
+            finally { Advapi32Api.CloseServiceHandle(svc); }
+        }
+
+        string? serviceDll = null;
+        if (imagePath.Contains("svchost.exe", StringComparison.OrdinalIgnoreCase))
+            serviceDll = ReadServiceDllFromRegistry(serviceName);
+
+        var (sigTarget, sigPath) = ResolveServiceSignatureTarget(imagePath, serviceDll);
+        var trust = string.IsNullOrWhiteSpace(sigPath) ? CachedBinaryMeta.Missing : BinaryMetaCache.Inspect(sigPath);
+        if (string.IsNullOrEmpty(desc) && !string.IsNullOrEmpty(trust.Description)) desc = trust.Description;
+        return new ServiceMeta(startType, account, desc, imagePath, serviceDll, trust.SignatureStatus, sigTarget, trust.IsMicrosoftSigned, depCount);
+    }
+
+    private static string? ReadServiceDllFromRegistry(string serviceName)
+    {
+        try
+        {
+            using var pKey = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Services\{serviceName}\Parameters", false);
+            string? dll = pKey?.GetValue("ServiceDll") as string;
+            if (!string.IsNullOrWhiteSpace(dll)) return Environment.ExpandEnvironmentVariables(dll.Trim());
+            using var rKey = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Services\{serviceName}", false);
+            dll = rKey?.GetValue("ServiceDll") as string;
+            return !string.IsNullOrWhiteSpace(dll) ? Environment.ExpandEnvironmentVariables(dll.Trim()) : null;
+        }
+        catch { return null; }
+    }
 }

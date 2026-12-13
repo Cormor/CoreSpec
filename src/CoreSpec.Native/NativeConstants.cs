@@ -2,10 +2,28 @@ namespace CoreSpec.Native;
 
 public static class NativeConstants
 {
+    public const int ProcessMemoryPriority = 0;
+    public const int ProcessIoPriority = 33;
+    public const uint PROCESS_SET_QUOTA = 0x0100u;
+    public const uint PROCESS_SET_LIMITED_INFORMATION = 0x2000u;
+    public const uint ACCESS_SCHEME = 16u;
+    public const int TokenUser = 1;
+    public const int TokenType = 8;
+    public const int TokenSessionId = 12;
+    public const int TokenIntegrityLevel = 25;
+    public const uint SECURITY_MANDATORY_MEDIUM_RID = 0x2000u;
+    public const uint WM_QUIT = 0x0012u;
+    public const uint PM_NOREMOVE = 0;
+    public const uint CREATE_NO_WINDOW = 0x08000000;
+
     public const int STATUS_SUCCESS = 0;
     public const int STATUS_INFO_LENGTH_MISMATCH = unchecked((int)0xC0000004);
+    public const int STATUS_INVALID_PARAMETER = unchecked((int)0xC000000D);
+    public const int STATUS_ACCESS_DENIED = unchecked((int)0xC0000022);
     public const int STATUS_BUFFER_OVERFLOW = unchecked((int)0x80000005);
     public const int STATUS_BUFFER_TOO_SMALL = unchecked((int)0xC0000023);
+    public const int STATUS_PRIVILEGE_NOT_HELD = unchecked((int)0xC0000061);
+    public const int STATUS_NOT_SUPPORTED = unchecked((int)0xC00000BB);
 
     public const int SystemPerformanceInformation = 2;
     public const int SystemProcessInformation = 5;
@@ -38,6 +56,10 @@ public static class NativeConstants
     public const int ERROR_INVALID_PARAMETER = 87;
     public const int ERROR_INSUFFICIENT_BUFFER = 122;
     public const int ERROR_MORE_DATA = 234;
+    public const int ERROR_NO_TOKEN = 1008;
+
+    public const int JobObjectExtendedLimitInformation = 9;
+    public const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000u;
 
     public const uint LOAD_WITH_ALTERED_SEARCH_PATH = 0x00000008;
     public const uint LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR = 0x00000100;
@@ -81,9 +103,17 @@ public static class NativeConstants
     public const uint SC_ENUM_PROCESS_INFO = 0;
     public const uint SERVICE_QUERY_STATUS = 0x0004;
     public const uint SERVICE_QUERY_CONFIG = 0x0001;
+    public const uint SERVICE_ENUMERATE_DEPENDENTS = 0x0008;
     public const uint SERVICE_START = 0x0010;
     public const uint SERVICE_STOP = 0x0020;
     public const uint SERVICE_CONTROL_STOP = 0x00000001;
+    public const uint SERVICE_CONFIG_DESCRIPTION = 1;
+    public const uint SERVICE_CONFIG_DELAYED_AUTO_START_INFO = 3;
+    public const uint SERVICE_BOOT_START = 0;
+    public const uint SERVICE_SYSTEM_START = 1;
+    public const uint SERVICE_AUTO_START = 2;
+    public const uint SERVICE_DEMAND_START = 3;
+    public const uint SERVICE_DISABLED = 4;
 
     // Win32 UI / Hooks / Flyout
     public const int WS_EX_TOOLWINDOW = 0x00000080;

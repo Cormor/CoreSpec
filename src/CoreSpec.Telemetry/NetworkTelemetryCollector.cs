@@ -58,6 +58,12 @@ public sealed unsafe class NetworkTelemetryCollector : IDisposable
         }
         return false;
     }
+
+    public static bool IsFilterInterface(byte interfaceAndOperStatusFlags) =>
+        (interfaceAndOperStatusFlags & 0x02) != 0;
+
+    public static bool ShouldCountAsPhysicalAdapter(bool isLoopback, bool isUp, bool isVirtual, bool isIgnoredFilter) =>
+        !isLoopback && isUp && !isVirtual && !isIgnoredFilter;
     private IntPtr _connBuf;
     private uint _connBufSize;
     private volatile bool _disposed;
@@ -132,7 +138,8 @@ public sealed unsafe class NetworkTelemetryCollector : IDisposable
                         string alias = ReadFixedString(row->Alias, 257);
                         string desc = ReadFixedString(row->Description, 257);
                         bool isVirtual = IsVirtualAdapter(alias, desc, row->Type, row->TunnelType);
-                        bool isIgnored = desc.Contains("Filter", StringComparison.OrdinalIgnoreCase) ||
+                        bool isIgnored = IsFilterInterface(row->InterfaceAndOperStatusFlags) ||
+                                         desc.Contains("Filter", StringComparison.OrdinalIgnoreCase) ||
                                          desc.Contains("QoS Packet Scheduler", StringComparison.OrdinalIgnoreCase) ||
                                          desc.Contains("WFP ", StringComparison.OrdinalIgnoreCase);
                         string name = string.IsNullOrWhiteSpace(alias) ? desc : alias;
@@ -175,7 +182,7 @@ public sealed unsafe class NetworkTelemetryCollector : IDisposable
                         loopDown += downMbps;
                         loopUp += upMbps;
                     }
-                    else if (isUp)
+                    else if (ShouldCountAsPhysicalAdapter(isLoopback, isUp, meta.IsVirtual, meta.IsIgnoredFilter))
                     {
                         physDown += downMbps;
                         physUp += upMbps;
@@ -209,7 +216,9 @@ public sealed unsafe class NetworkTelemetryCollector : IDisposable
 
         adapters.Sort((a, b) =>
         {
-            if (a.IsLoopback != b.IsLoopback) return a.IsLoopback ? 1 : -1;
+            int rankA = a.IsLoopback ? 2 : (a.IsVirtual ? 1 : 0);
+            int rankB = b.IsLoopback ? 2 : (b.IsVirtual ? 1 : 0);
+            if (rankA != rankB) return rankA.CompareTo(rankB);
             int cmp = (b.DownMbps + b.UpMbps).CompareTo(a.DownMbps + a.UpMbps);
             return cmp != 0 ? cmp : string.CompareOrdinal(a.Name, b.Name);
         });

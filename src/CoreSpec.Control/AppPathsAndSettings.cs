@@ -56,6 +56,8 @@ public sealed class SettingsStore
     private readonly string _path;
     private readonly object _lock = new();
 
+    public string ConfigurationDirectory => Path.GetDirectoryName(Path.GetFullPath(_path))!;
+
     public SettingsStore(string? path = null)
     {
         _path = path ?? CoreSpecPaths.SettingsFilePath;
@@ -204,6 +206,12 @@ public sealed class SettingsStore
     public static bool IsPrimaryIdColumn(string? colId) =>
         !string.IsNullOrWhiteSpace(colId) && PrimaryIdColumnIds.Contains(colId.Trim());
 
+    public static string NormalizeGovernanceSubTab(string? value) =>
+        value?.Trim().ToLowerInvariant() switch
+        {
+            "rules" => "rules", "automation" => "automation", "logs" => "logs", _ => "overview"
+        };
+
     public static WorkspaceState NormalizeWorkspaceState(WorkspaceState? ws)
     {
         var w = ws ?? new WorkspaceState();
@@ -228,9 +236,15 @@ public sealed class SettingsStore
             : "normal";
 
         string av = (w.ActiveView ?? "").Trim().ToLowerInvariant();
-        res.ActiveView = av is "overview" or "hardware" or "network" or "startup" or "settings" or "about"
+        res.ActiveView = av is "overview" or "hardware" or "network" or "startup" or "governance" or "settings" or "about"
             ? av
             : "overview";
+
+        res.GovernanceSubTab = NormalizeGovernanceSubTab(w.GovernanceSubTab);
+        string hst = (w.HardwareSubTab ?? "").Trim().ToLowerInvariant();
+        res.HardwareSubTab = hst is "all" or "cpu" or "memory" or "gpu" or "disk"
+            ? hst
+            : "all";
 
         res.RailCollapsed = w.RailCollapsed;
 
@@ -290,7 +304,7 @@ public sealed class SettingsStore
         ["process"] = new(StringComparer.OrdinalIgnoreCase)
         {
             ["name"] = 192, ["pid"] = 74, ["cpu"] = 112, ["mem"] = 84, ["commit"] = 140,
-            ["disk"] = 88, ["netTotal"] = 114, ["netConns"] = 152,
+            ["disk"] = 88, ["netTotal"] = 114, ["netConns"] = 152, ["ruleBadge"] = 120,
             ["spark"] = 72, ["cpuUtil"] = 86, ["workingSet"] = 92, ["commitRatio"] = 84,
             ["ioRead"] = 92, ["ioWrite"] = 92, ["netDown"] = 96, ["netUp"] = 96,
             ["netLoopback"] = 96, ["threads"] = 72, ["handles"] = 78, ["status"] = 78,

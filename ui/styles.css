@@ -1655,6 +1655,122 @@ table.proc-table :is(.lx-meter-fill, .lx-meter-fill-sec, .lx-meter-fill-tert) {
   }
 }
 
+/* L2 · governance. The rail's compact layout depends on the actual rail width. */
+.nav-rail { container: nav / inline-size; }
+.rail-gov {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 4px;
+  padding-top: 7px;
+  margin-top: 7px;
+  border-top: 1px solid var(--border);
+  font-variant-numeric: tabular-nums;
+}
+#railResponse, #govResponse { color: var(--accent); }
+#railBalance { grid-column: 1 / -1; overflow-wrap: anywhere; }
+#railBalance.is-active { color: var(--success); font-weight: 650; }
+#badgeGovActive { max-width: 52px; overflow: hidden; text-overflow: ellipsis; }
+@container nav (max-width: 80px) {
+  .rail-gov { grid-template-columns: 1fr; font-size: 10px; line-height: 1.4; }
+  #railBalance { white-space: pre-line; }
+}
+#view-governance {
+  flex: none;
+  gap: 12px;
+  font-variant-numeric: tabular-nums;
+  padding: 1px 1px 8px;
+}
+#view-governance [hidden] { display: none !important; }
+#view-governance > * { flex-shrink: 0; }
+.gov-summary.card {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 1.1fr auto .8fr minmax(100px, 1.5fr) .8fr;
+  gap: 14px;
+  padding: 12px 16px;
+}
+.gov-summary > div { display: grid; gap: 3px; min-width: 0; color: var(--text-muted); font-size: 12px; }
+.gov-summary > div:first-child { grid-template-columns: auto 1fr; align-items: baseline; }
+.gov-summary > div:first-child > span { grid-column: 1 / -1; }
+.gov-summary strong { font-size: 16px; line-height: 1.3; color: var(--text); overflow-wrap: anywhere; }
+.gov-summary small { font-size: 11px; margin-left: 5px; }
+#govPlan { font-size: 13px; }
+#govSubTabSeg { align-self: flex-start; flex-wrap: wrap; max-width: 100%; }
+.gov-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; }
+.gov-grid .card, #govEditor { gap: 12px; padding: 14px; }
+.gov-tools, .gov-buttons { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.gov-tools { justify-content: space-between; }
+.gov-tools .card-title { margin: 0; font-size: 13px; white-space: normal; }
+.gov-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; align-items: end; }
+.gov-field { display: grid; gap: 5px; min-width: 0; font-size: 12px; color: var(--text-muted); }
+.gov-wide { grid-column: 1 / -1; }
+#view-governance :is(.lx-input, .lx-combobox) {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 32px;
+  height: 32px;
+  padding: 4px 9px;
+  font-size: 12px;
+}
+#view-governance .lx-select-host { min-width: 0; }
+#view-governance .gov-tools .lx-input { flex: 1 1 170px; max-width: 420px; }
+#govCategory { width: 152px; }
+#view-governance .lx-switch {
+  display: inline-flex;
+  gap: 7px;
+  font-size: 12px;
+  min-width: 0;
+  justify-content: space-between;
+}
+#view-governance :is(.card-sub, .gov-row, .gov-note), .drawer-body .gov-note {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+}
+.gov-note { font-size: 12px; color: var(--text-muted); }
+.gov-row { border-top: 1px solid var(--border); padding: 10px 0; font-size: 12px; }
+.gov-row .gov-buttons { margin-top: 8px; }
+.gov-buttons .tool-btn { min-height: 28px; height: auto; white-space: normal; }
+.gov-buttons .tag { height: auto; max-width: 100%; overflow-wrap: anywhere; white-space: normal; }
+.gov-sticky-bar { position: sticky; top: 0; z-index: 15; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 10px 14px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md); box-shadow: 0 -14px 0 3px var(--canvas), 0 4px 10px -6px rgba(0, 0, 0, 0.18); }
+.gov-sticky-bar__left, .gov-sticky-bar__right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.gov-dirty-status { font-size: 12px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.gov-dirty-status[data-dirty="true"] { color: var(--warning); font-weight: 600; }
+.gov-inline-warn { padding: 6px 8px; border-radius: var(--radius-sm); border: 1px solid var(--warning); background: var(--canvas); color: var(--warning); font-size: 11.5px; line-height: 1.45; }
+.gov-state-badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: var(--radius-pill); border: 1px solid var(--border); background: var(--surface-raised); font-size: 11px; font-weight: 600; }
+#govEditor { order: 0; }
+#gov-rules, #gov-logs { gap: 10px; }
+#view-governance .table-scroll { height: clamp(260px, calc(100vh - 318px), 760px); flex: none; }
+#view-governance td { padding: 8px; }
+#view-governance td.gov-text { white-space: normal; overflow-wrap: anywhere; line-height: 1.45; }
+#view-governance td.gov-text .tag { white-space: normal; overflow-wrap: anywhere; height: auto; max-width: 100%; }
+#view-governance .gov-grid .card-title { white-space: normal; }
+#view-governance td .gov-buttons { gap: 6px; }
+#view-governance td .tool-btn { font-size: 12px; padding: 0 7px; }
+#view-governance td .lx-switch { min-height: 28px; padding: 0 5px; }
+#drawerBody > * { flex-shrink: 0; }
+#drawerBody .gov-buttons { gap: 6px; }
+#drawerBody .gov-buttons .tool-btn { font-size: 12px; padding: 4px 8px; }
+.gov-error { color: var(--danger); overflow-wrap: anywhere; font-size: 12px; }
+.portal-menu.gov-menu { width: min(330px, calc(100vw - 24px)); }
+.gov-menu .portal-menu-info { white-space: normal; overflow-wrap: anywhere; }
+.gov-menu .portal-menu-item { min-height: 27px; height: auto; padding: 4px 9px; }
+.gov-menu .portal-menu-item span { white-space: normal; overflow-wrap: anywhere; }
+@media (min-width: 1370px) {
+  #gov-overview { grid-template-columns: 1.2fr 1fr 1fr; }
+  #govEditor .gov-fields { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@media (max-width: 1100px) {
+  .gov-grid { grid-template-columns: minmax(0, 1fr); }
+  .gov-summary.card { gap: 10px; padding: 10px; }
+  .gov-summary > div:first-child { grid-template-columns: 1fr; }
+  .gov-summary small { margin: 0; }
+}
+@media (max-width: 760px) {
+  .gov-summary.card, .gov-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
 .app-shell[data-stream-mode="replay"] :is(.lx-meter-fill, .lx-meter-fill-sec, .lx-meter-fill-tert),
 .app-shell[data-stream-mode="replay"] ~ .inspector-drawer :is(.lx-meter-fill, .lx-meter-fill-sec, .lx-meter-fill-tert) {
   transition: none !important;
@@ -2226,10 +2342,26 @@ table.proc-table tbody td.num-col {
   cursor: pointer;
 }
 
+.core-check:hover:not(:disabled) {
+  border-color: var(--accent-edge);
+  color: var(--text);
+  background: var(--control-hover);
+}
+
 .core-check.checked {
   background: var(--selection);
   border-color: var(--accent-edge);
   color: var(--on-selection);
+}
+
+.core-check.checked:hover:not(:disabled) {
+  background: var(--selection);
+  color: var(--on-selection);
+}
+
+.core-check:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
 }
 
 /* ---------- Secondary Views Grids & Viewport-Flexible Tables ---------- */
@@ -2258,27 +2390,315 @@ table.proc-table tbody td.num-col {
 #view-about.active {
   height: auto;
   min-height: 0;
+  overflow: visible;
+}
+
+#view-hardware.active[data-hw-tab]:not([data-hw-tab="all"]) {
+  flex: 1 1 auto;
+  height: calc(100vh - 72px);
+  min-height: 440px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
 }
 
 #view-hardware.active > .card,
-#view-hardware.active > .two-col-grid,
+#view-hardware.active > .hw-subnav-bar,
 #view-settings.active > .two-col-grid,
 #view-about.active > .card,
 #view-about.active > .two-col-grid {
   flex: 0 0 auto;
 }
 
-.hw-cores-scroll {
-  flex: 0 0 auto;
-  height: 280px;
-  min-height: 220px;
-  max-height: 360px;
+.hw-thermal-bar {
+  padding: 6px 12px;
 }
 
+.hw-subnav-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 2px 3px;
+  flex-wrap: wrap;
+}
+
+.hw-subnav-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.hw-panels-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+/* All-tab 2x2 overview grid on desktop (>= 1101px): share remaining viewport cleanly, zero outer clipping */
+@media (min-width: 1101px) {
+  #view-hardware.active[data-hw-tab="all"] { display: flex; flex-direction: column; min-height: calc(100vh - 72px); }
+  #view-hardware[data-hw-tab="all"] .hw-panels-wrap { flex: 1 1 auto; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(248px, 1fr)); gap: 10px; min-height: 0; }
+  #view-hardware[data-hw-tab="all"] .hw-mem-gpu-row { display: contents; }
+  #view-hardware[data-hw-tab="all"] [data-hw-panel="cpu"] { order: 1; }
+  #view-hardware[data-hw-tab="all"] [data-hw-panel="gpu"] { order: 2; }
+  #view-hardware[data-hw-tab="all"] [data-hw-panel="memory"] { order: 3; }
+  #view-hardware[data-hw-tab="all"] [data-hw-panel="disk"] { order: 4; }
+  #view-hardware[data-hw-tab="all"] .hw-panel { min-height: 248px; max-height: 390px; display: flex; flex-direction: column; overflow: hidden; }
+}
+
+@media (max-width: 1100px) {
+  #view-hardware[data-hw-tab="all"] .hw-mem-gpu-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Overview mode vs single-tab visibility */
+#view-hardware[data-hw-tab="all"] #hwCoreTableScroll,
+#view-hardware[data-hw-tab="all"] #hwDiskTableScroll,
+#view-hardware[data-hw-tab="all"] #btnHwCoresColConfig,
+#view-hardware[data-hw-tab="all"] #btnHwDisksColConfig {
+  display: none;
+}
+
+#view-hardware[data-hw-tab]:not([data-hw-tab="all"]) .hw-cpu-overview-pane,
+#view-hardware[data-hw-tab]:not([data-hw-tab="all"]) .hw-disk-overview-pane,
+#view-hardware[data-hw-tab]:not([data-hw-tab="all"]) .hw-detail-jump {
+  display: none;
+}
+
+#view-hardware[data-hw-tab="all"] .hw-panel { padding: 8px 10px; }
+#view-hardware[data-hw-tab="all"] .hw-panel > .card-head { margin-bottom: 5px; }
+#view-hardware[data-hw-tab="all"] .hw-mem-body { gap: 4px; overflow: hidden; }
+#view-hardware[data-hw-tab="all"] .hw-mem-visual { gap: 3px; margin-bottom: 2px; }
+#view-hardware[data-hw-tab="all"] .hw-mem-stacked-bar { height: 7px; }
+#view-hardware[data-hw-tab="all"] .kv-grid { gap: 4px 6px; }
+#view-hardware[data-hw-tab="all"] .kv-box { padding: 4px 7px; gap: 1px; }
+#view-hardware[data-hw-tab="all"] .kv-label { font-size: 10.5px; line-height: 1.2; }
+#view-hardware[data-hw-tab="all"] .kv-val { font-size: 12px; line-height: 1.25; }
+
+.hw-cpu-overview-pane, .hw-mem-body { display: flex; flex-direction: column; gap: 8px; flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+.hw-disk-overview-pane { display: flex; flex-direction: column; gap: 8px; flex: 1 1 auto; min-height: 0; overflow: hidden; }
+
+.hw-cpu-bars {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.hw-cpu-bar-card {
+  padding: 6px 8px;
+  border-radius: var(--radius-md);
+  background: var(--canvas);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.hw-cpu-bar-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  font-size: 11.5px;
+}
+
+.hw-core-matrix {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(66px, 1fr));
+  gap: 5px;
+}
+
+.hw-core-tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 4px 6px;
+  border-radius: var(--radius-sm, 6px);
+  background: var(--canvas);
+  border: 1px solid var(--border);
+  cursor: pointer;
+  min-width: 0;
+}
+
+.hw-core-tile:hover {
+  border-color: var(--border-control);
+}
+
+.hw-core-tile-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.hw-core-tile-val {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.hw-core-tile[data-heat="1"] {
+  border-color: var(--warning);
+}
+
+.hw-core-tile[data-heat="2"],
+.hw-core-tile[data-heat="3"] {
+  border-color: var(--danger);
+}
+
+.hw-disk-overview-scroll { flex: 1 1 auto; min-height: 0; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--canvas); }
+.hw-disk-overview-table { font-size: 11.5px; }
+.hw-disk-overview-table :is(th, td)[data-col="temp"] { min-width: 76px; white-space: nowrap; }
+.hw-disk-overview-table :is(th, td):is([data-col="read"], [data-col="write"]) { min-width: 96px; white-space: nowrap; }
+@media (max-width: 1280px) { .hw-disk-overview-table :is(th, td)[data-col="resp"] { display: none; } }
+@media (max-width: 1060px) { .hw-disk-overview-table :is(th, td)[data-col="iops"] { display: none; } }
+
+#view-hardware[data-hw-tab]:not([data-hw-tab="all"]) .hw-panels-wrap {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+#view-hardware[data-hw-tab="cpu"] .hw-mem-gpu-row,
+#view-hardware[data-hw-tab="cpu"] [data-hw-panel="disk"],
+#view-hardware[data-hw-tab="disk"] .hw-mem-gpu-row,
+#view-hardware[data-hw-tab="disk"] [data-hw-panel="cpu"],
+#view-hardware[data-hw-tab="memory"] [data-hw-panel="gpu"],
+#view-hardware[data-hw-tab="memory"] [data-hw-panel="disk"],
+#view-hardware[data-hw-tab="memory"] [data-hw-panel="cpu"],
+#view-hardware[data-hw-tab="gpu"] [data-hw-panel="memory"],
+#view-hardware[data-hw-tab="gpu"] [data-hw-panel="disk"],
+#view-hardware[data-hw-tab="gpu"] [data-hw-panel="cpu"] {
+  display: none;
+}
+
+#view-hardware[data-hw-tab="memory"] .hw-mem-gpu-row,
+#view-hardware[data-hw-tab="gpu"] .hw-mem-gpu-row {
+  grid-template-columns: minmax(0, 1fr);
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+#view-hardware[data-hw-tab="memory"] [data-hw-panel="memory"],
+#view-hardware[data-hw-tab="gpu"] [data-hw-panel="gpu"],
+#view-hardware[data-hw-tab="cpu"] [data-hw-panel="cpu"],
+#view-hardware[data-hw-tab="disk"] [data-hw-panel="disk"] {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+#view-hardware[data-hw-tab="gpu"] .hw-gpu-list { overflow: hidden; min-height: 0; flex: 1 1 auto; }
+#view-hardware[data-hw-tab="memory"] .hw-mem-body { overflow-y: auto; min-height: 0; flex: 1 1 auto; }
+
+.hw-cores-scroll,
 .hw-disks-scroll {
   flex: 0 0 auto;
-  min-height: 110px;
-  max-height: 260px;
+  height: auto;
+  min-height: 0;
+  max-height: none;
+}
+
+#view-hardware[data-hw-tab="cpu"] .hw-cores-scroll,
+#view-hardware[data-hw-tab="disk"] .hw-disks-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto;
+  max-height: none;
+}
+
+.hw-thermal-jump {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 2px 6px;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.hw-thermal-jump:hover {
+  background: var(--canvas);
+  border-color: var(--border-control);
+}
+
+.hw-gpu-list { display: flex; flex-direction: column; gap: 8px; flex: 1 1 auto; min-height: 0; overflow: hidden; }
+.hw-gpu-track { position: relative; width: 100%; height: 5px; border-radius: 999px; background: var(--data-track); overflow: hidden; }
+.hw-gpu-track .lx-meter-fill { height: 100%; border-radius: 999px; }
+
+/* GPU Overview Quadrant & 900px Single-Screen Cockpit (modules/gpu.js) */
+.gpu-ov, .gpu-page { display: flex; flex-direction: column; gap: 8px; flex: 1 1 auto; min-height: 0; font-variant-numeric: tabular-nums; }
+.gpu-ov-head, .gpu-cockpit-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.gpu-ov-name, .gpu-cockpit-title { font-weight: 700; font-size: 13px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gpu-ov-meta, .gpu-cockpit-meta { font-size: 11px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gpu-dev-select { min-width: 200px; max-width: 300px; }
+.gpu-ov-hero { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 12px; padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--canvas); }
+.gpu-ov-pct { font-size: 26px; font-weight: 700; line-height: 1.05; color: var(--text); }
+.gpu-ov-sub { font-size: 11px; color: var(--text-muted); margin-top: 2px; }
+.gpu-ov-spark { height: 42px; color: var(--accent); }
+.gpu-vram-bars { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
+.gpu-vram-item { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.gpu-vram-top { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; font-size: 11.5px; }
+.gpu-vram-label { color: var(--text-muted); }
+.gpu-vram-val { font-weight: 600; color: var(--text); white-space: nowrap; }
+.gpu-vram-track { height: 6px; border-radius: var(--radius-pill); }
+.gpu-ov-engines { display: flex; flex-wrap: wrap; gap: 5px; font-size: 11px; }
+.gpu-ov-eng-chip { display: inline-flex; align-items: center; gap: 5px; padding: 2px 7px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--canvas); color: var(--text-muted); }
+.gpu-ov-eng-chip strong { color: var(--text); }
+.gpu-ov-procs { display: flex; flex-direction: column; gap: 4px; min-height: 0; overflow-y: auto; }
+.gpu-ov-proc-row, .gpu-ov-proc-empty { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--canvas); color: var(--text); font-size: 11.5px; cursor: pointer; text-align: start; }
+.gpu-ov-proc-row:hover, .gpu-ov-proc-empty:hover { background: var(--control-hover); border-color: var(--border-control); }
+.gpu-ov-proc-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 auto; }
+.gpu-ov-proc-eng, .gpu-ov-proc-empty { color: var(--text-muted); }
+.gpu-trend-row { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(240px, 1fr); gap: 10px; flex: 0 0 auto; }
+.gpu-main-box, .gpu-engines-box { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--canvas); min-width: 0; }
+.gpu-main-head { display: flex; align-items: baseline; gap: 10px; }
+.gpu-main-pct { font-size: 30px; font-weight: 700; line-height: 1; color: var(--text); }
+.gpu-main-eng, .gpu-box-caption { font-size: 11.5px; color: var(--text-muted); }
+.gpu-main-spark { height: 84px; color: var(--accent); }
+.gpu-axis { display: flex; justify-content: space-between; font-size: 10px; color: var(--text-muted); }
+.gpu-engine-list { display: flex; flex-direction: column; gap: 4px; max-height: 122px; overflow-y: auto; }
+.gpu-engine-row { display: grid; grid-template-columns: 76px minmax(0, 1fr) 44px; align-items: center; gap: 6px; padding: 3px 7px; border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--text); font-size: 11.5px; cursor: pointer; text-align: start; }
+.gpu-engine-row:hover { background: var(--control-hover); }
+.gpu-engine-row[aria-pressed="true"] { background: var(--selection); color: var(--on-selection); border-color: var(--accent-edge); }
+.gpu-engine-spark { height: 20px; color: currentColor; }
+.gpu-engine-pct { text-align: end; font-weight: 600; }
+.gpu-sensor-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; flex: 0 0 auto; }
+.gpu-sensor-cell { display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--canvas); min-width: 0; }
+.gpu-sensor-k { font-size: 10.5px; color: var(--text-muted); }
+.gpu-sensor-v { font-size: 12.5px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gpu-proc-section { display: flex; flex-direction: column; gap: 6px; flex: 1 1 0; min-height: 150px; overflow: hidden; }
+.gpu-proc-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.gpu-proc-title { font-size: 12.5px; font-weight: 700; color: var(--text); }
+.gpu-proc-search { width: 190px; min-height: 28px; height: 28px; padding: 2px 8px; font-size: 12px; }
+.gpu-proc-note { margin-inline-start: auto; font-size: 11px; color: var(--text-muted); }
+.gpu-proc-scroll { flex: 1 1 auto; min-height: 0; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--canvas); }
+.gpu-proc-table { font-size: 12px; }
+.gpu-proc-name { font-weight: 600; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gpu-proc-readonly { font-size: 11px; color: var(--text-muted); white-space: nowrap; }
+.gpu-sched-btn { min-height: 24px; height: 24px; padding: 0 8px; font-size: 11px; }
+.gpu-empty { padding: 18px 12px; text-align: center; color: var(--text-muted); font-size: 12px; }
+
+.hw-mem-visual { display: flex; flex-direction: column; gap: 5px; margin-bottom: 6px; }
+.hw-mem-stacked-bar { display: flex; width: 100%; height: 10px; border-radius: 999px; overflow: hidden; background: var(--data-track); }
+.hw-mem-seg { height: 100%; transition: width 160ms ease; }
+.hw-mem-legend { display: flex; flex-wrap: wrap; gap: 6px 10px; font-size: 11px; color: var(--text-muted); }
+
+.hw-mem-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.hw-mem-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  flex: none;
 }
 
 .sec-table-scroll-tall {
@@ -2287,38 +2707,69 @@ table.proc-table tbody td.num-col {
   max-height: none;
 }
 
-#view-network.active {
-  flex: 1 1 auto;
-  height: calc(100vh - 72px);
-  min-height: 460px;
-}
+#view-network.active { flex: 1 1 auto; height: calc(100vh - 72px); min-height: 440px; overflow: hidden; display: flex; flex-direction: column; }
+#view-network.active > .card:first-child { flex: 0 0 auto; padding: 10px 12px; }
+.net-adapters-head { flex-wrap: wrap; gap: 6px 10px; margin-bottom: 8px; }
+.net-adapters-actions { flex-wrap: wrap; min-width: 0; }
+.net-adapter-summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.net-adapter-card { padding: 7px 10px; }
+.net-adapter-card .card-sub { margin: 2px 0 4px !important; font-size: 11px; }
+.net-adapter-card .net-adapter-meter-row { gap: 3px; }
+#view-network.active > .card:last-child { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+#netConnTableScroll { flex: 1 1 auto; min-height: 0; height: auto; max-height: none; }
 
-#view-network.active > .card:first-child {
-  flex: 0 0 auto;
-}
+#view-startup.active { flex: 1 1 auto; height: calc(100vh - 72px); min-height: 440px; overflow: hidden; display: flex; flex-direction: column; }
+#view-startup > .two-col-grid { flex: 1 1 auto; min-height: 0; align-items: stretch; }
+#view-startup > .two-col-grid > .card, .startup-tabs-card { flex: 1 1 auto; height: 100%; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.startup-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 0; }
+.startup-table-row td { min-height: 52px; padding-block: 7px; vertical-align: middle; }
+.startup-subline { font-size: 11px; color: var(--text-muted); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sig-target-badge { display: inline-flex; padding: 1px 6px; border: 1px solid var(--border); border-radius: var(--radius-pill); font-size: 10.5px; color: var(--text-muted); }
 
-#view-network.active > .card:last-child {
-  flex: 1 1 auto;
-  min-height: 0;
-}
+/* Drawer Network Tab, Four C20 Priority Groups & Rule Editor (modules/rule-editor.js) */
+.drawer-net-pane { display: flex; flex-direction: column; gap: 10px; flex: 1 1 auto; min-height: 0; overflow: hidden; }
+.drawer-net-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; font-variant-numeric: tabular-nums; }
+.drawer-net-chart { padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--canvas); }
+.drawer-net-chart svg { height: 56px; }
+.drawer-net-scroll { flex: 1 1 auto; min-height: 160px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--canvas); }
+.prio-group { display: flex; flex-direction: column; gap: 5px; }
+.prio-group-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--text-muted); }
+.prio-protected-lock { padding: 6px 10px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--canvas); color: var(--text-muted); font-size: 12px; }
+.re-target, .re-affinity, .re-affinity-body, .re-prio-wrap, .re-core-picker, .cp-host { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.re-target-row, .re-presets, .re-hex-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.re-target-input, .re-hex-input { flex: 1 1 200px; min-width: 0; }
+.re-preview-pill { padding: 5px 9px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--canvas); font-size: 11.5px; color: var(--text-muted); }
+.re-preview-pill[data-tone="ok"] { border-color: var(--success); color: var(--success); }
+.re-preview-pill[data-tone="warning"] { border-color: var(--warning); color: var(--warning); }
+.re-preview-pill[data-tone="danger"] { border-color: var(--danger); color: var(--danger); }
+.re-section-label { font-size: 12px; font-weight: 600; color: var(--text-muted); }
+.re-group-title { font-size: 11px; font-weight: 700; color: var(--text-muted); margin-top: 2px; }
+.re-aff-summary { margin-left: auto; font-size: 11.5px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.re-matrix-wrap { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.re-cluster-section { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-raised); }
+.re-cluster-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.re-cluster-title { font-size: 12px; font-weight: 650; color: var(--text); }
+.re-cluster-toggle { min-height: 24px; padding: 2px 8px; font-size: 11px; }
+.re-smt-grid { grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); }
+.re-smt-pair { display: grid; grid-template-columns: auto 1fr 1fr; align-items: center; gap: 4px; padding: 3px 4px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--canvas); }
+.re-smt-head { padding: 0 5px; height: 28px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-muted); font-size: 11.5px; font-weight: 700; cursor: pointer; }
+.re-smt-head:hover:not(:disabled) { background: var(--control-hover); color: var(--text); }
+.re-smt-head:disabled { opacity: 0.52; cursor: not-allowed; }
+.re-smt-thread { height: 28px; font-size: 11.5px; }
+.re-hex-details { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 6px 8px; background: var(--canvas); font-size: 12px; }
+.re-hex-details > summary { cursor: pointer; color: var(--text-muted); font-weight: 600; }
+.re-hex-details[open] > summary { margin-bottom: 6px; }
 
-#view-startup.active {
-  flex: 1 1 auto;
-  height: calc(100vh - 72px);
-  min-height: 420px;
-  overflow: visible;
+/* 0-GPU Precision Micro-Interactions (strictly guarded by reduced motion) */
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-lx-reduced-motion]) .lx-panel-enter { animation: coreSpecFadeIn 120ms ease-out; }
+  :root:not([data-lx-reduced-motion]) .lx-locate-flash { animation: coreSpecLocateFlash 650ms ease-out; }
+  :root:not([data-lx-reduced-motion]) .gov-state-badge { transition: background-color 150ms ease-out, border-color 150ms ease-out, color 150ms ease-out; }
 }
-
-#view-startup > .two-col-grid {
-  flex: 1 1 auto;
-  min-height: 0;
-  align-items: stretch;
-}
-
-#view-startup > .two-col-grid > .card {
-  height: 100%;
-  min-height: 0;
-}
+@keyframes coreSpecFadeIn { from { opacity: 0; } to { opacity: 1; } }
+@keyframes coreSpecLocateFlash { 0% { background-color: var(--selection); box-shadow: inset 3px 0 0 var(--accent-edge); } 100% { background-color: transparent; box-shadow: inset 3px 0 0 transparent; } }
+:root[data-lx-reduced-motion] .lx-locate-flash { box-shadow: inset 3px 0 0 var(--accent-edge); }
+@media (max-width: 1100px) { .gpu-trend-row { grid-template-columns: minmax(0, 1fr); } .gpu-sensor-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } .gpu-proc-section { min-height: 140px; } }
 
 .bar-meter {
   width: 100%;
@@ -2927,21 +3378,11 @@ details.lx-disclosure:not([open]) > summary .lx-chevron {
   .two-col-grid {
     grid-template-columns: minmax(0, 1fr);
   }
-  #view-startup.active,
-  #view-network.active {
-    height: auto;
-    overflow: visible;
-  }
   #view-startup > .two-col-grid > .card {
     height: auto;
   }
   #view-startup .sec-table-scroll-tall {
     min-height: 260px;
-    max-height: 420px;
-  }
-  #view-network .sec-table-scroll-tall {
-    min-height: 260px;
-    max-height: 460px;
   }
 }
 

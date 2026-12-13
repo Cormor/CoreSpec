@@ -15,7 +15,11 @@ public sealed record CoreTopologyInfo(
     byte EfficiencyClass,
     CoreClusterType Cluster,
     string Label,
-    uint NominalMaxMhz);
+    uint NominalMaxMhz,
+    uint CpuSetId = 0,
+    ushort Group = 0,
+    int LogicalProcessorIndex = 0,
+    byte LastLevelCacheIndex = 0);
 
 public sealed record CpuTopology(
     string CpuBrand,
@@ -132,6 +136,16 @@ public sealed record NetworkConnectionEntry(
     double DownBytesSec = 0,
     double UpBytesSec = 0);
 
+public sealed record NetworkRatePoint(long T, double? DownBytesSec, double? UpBytesSec);
+
+public sealed record NetworkFocusTelemetry(
+    uint Pid,
+    [property: JsonConverter(typeof(Int64StringJsonConverter))] long CreateTime,
+    bool EtwAvailable,
+    double? DownBytesSec,
+    double? UpBytesSec,
+    IReadOnlyList<NetworkRatePoint>? History = null);
+
 public sealed record NetworkTelemetry(
     double PhysicalDownMbps,
     double PhysicalUpMbps,
@@ -150,23 +164,66 @@ public sealed record NetworkTelemetry(
     long EtwEventsLost = 0,
     double EtwEventsPerSec = 0,
     int TotalConnectionCount = 0,
-    int FilteredConnectionCount = 0);
+    int FilteredConnectionCount = 0,
+    long SampledAtMs = 0,
+    NetworkFocusTelemetry? Focus = null);
+
+public sealed record GpuEngineTelemetry(string Type, double? UtilPct);
+
+public sealed record GpuSensorsTelemetry(
+    string Source,
+    bool PciBound,
+    double? TempC,
+    double? HotspotTempC,
+    double? PowerW,
+    double? PowerLimitW,
+    uint? CoreClockMhz,
+    uint? MemClockMhz,
+    uint? FanPct,
+    string? DriverVersion = null,
+    string? PcieLink = null)
+{
+    public static readonly GpuSensorsTelemetry Unavailable = new("unavailable", false, null, null, null, null, null, null, null);
+}
 
 public sealed record GpuDeviceTelemetry(
-    int Index,
+    string Id,
+    string Luid,
+    IReadOnlyList<string> AliasLuids,
     string Name,
-    string Source,      // "NVML", "PDH", "UNAVAILABLE"
-    double? GpuUtilPct,
-    double? MemCtrlUtilPct,
-    double? VramUsedGb,
-    double? VramTotalGb,
-    double? TempC,
-    double? PowerWatts,
-    string TempSource = "unavailable");
+    uint VendorId,
+    uint DeviceId,
+    string? PciLocation,
+    bool IsIntegrated,
+    double? UtilizationPct,
+    string? BusiestEngine,
+    double? DedicatedUsedMb,
+    double? DedicatedTotalMb,
+    double? SharedUsedMb,
+    double? SharedLimitMb,
+    IReadOnlyList<GpuEngineTelemetry> Engines,
+    GpuSensorsTelemetry Sensors);
+
+public sealed record GpuProcessEntry(
+    uint Pid,
+    [property: JsonConverter(typeof(Int64StringJsonConverter))] long CreateTime,
+    string Name,
+    string DeviceId,
+    string PrimaryEngine,
+    double? UtilPct,
+    double? DedicatedMb,
+    double? SharedMb);
 
 public sealed record GpuTelemetry(
     bool Enabled,
-    IReadOnlyList<GpuDeviceTelemetry> Devices);
+    IReadOnlyList<GpuDeviceTelemetry> Devices,
+    long SampledAtMs = 0,
+    bool Available = false,
+    IReadOnlyList<GpuProcessEntry>? Processes = null)
+{
+    public static readonly GpuTelemetry Disabled = new(false, Array.Empty<GpuDeviceTelemetry>(), 0, false, Array.Empty<GpuProcessEntry>());
+    public IReadOnlyList<GpuProcessEntry> Processes { get; init; } = Processes ?? Array.Empty<GpuProcessEntry>();
+}
 
 public sealed record ProcessEntry(
     string Key,             // "{pid}:{createTime}"
@@ -254,7 +311,8 @@ public sealed record HistoryTickSummary(
     double NetUpMbps = 0,
     double NetLoopbackMbps = 0,
     bool PerProcessNetRecorded = false,
-    string SpikeType = "");
+    string SpikeType = "",
+    double? ResponsivenessPct = null);
 
 public sealed record HistoryTopProcess(
     uint Pid,
@@ -316,7 +374,10 @@ public sealed record TelemetrySnapshot(
     int SuspendedLedgerCount = 0,
     long FrameSeq = 0,
     ProcessEntry? SelectedProcess = null,
-    long TimelineVersion = 0);
+    long TimelineVersion = 0,
+    double? ResponsivenessPct = null,
+    double? ResponsivenessP95Ms = null,
+    GovernanceSummarySnapshot? Governance = null);
 
 public sealed record FastTelemetrySnapshot(
     long FrameSeq,
@@ -330,6 +391,8 @@ public sealed record FastTelemetrySnapshot(
     NetworkTelemetry Network,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     IReadOnlyDictionary<string, double[]>? PidNetRates = null);
+
+public sealed record ActiveWatchdogIoInfo(string RuleId, int OriginalIoPriority, int AppliedIoPriority);
 
 public sealed record ProcessDetailInfo(
     uint Pid,
@@ -349,7 +412,16 @@ public sealed record ProcessDetailInfo(
     string RiskLevel,
     IReadOnlyList<string> Services,
     IReadOnlyList<NetworkConnectionEntry> Connections,
-    string CommandLineDenyReason = "none"); // "none" | "kernel_pseudo" | "exited" | "access_denied"
+    string CommandLineDenyReason = "none", // "none" | "kernel_pseudo" | "exited" | "access_denied"
+    int? IoPriority = null,
+    int? MemoryPriority = null,
+    bool? PriorityBoostDisabled = null,
+    IReadOnlyList<uint>? DefaultCpuSetIds = null,
+    IReadOnlyList<int>? DefaultCpuSetLogicalIndices = null,
+    int? GpuPriority = null,
+    bool GpuPrioritySupported = false,
+    string GpuPriorityReason = "unknown",
+    ActiveWatchdogIoInfo? ActiveWatchdogIo = null);
 
 public sealed record TelemetryViewFilterSnapshot(
     string Category,
@@ -406,3 +478,13 @@ public sealed class TelemetryViewFilter
         NetSortDesc: NetSortDesc,
         IncludeCpuHist: IncludeCpuHist);
 }
+
+public sealed record GovernanceInputSnapshot(
+    long Seq, long TimestampMs, double CpuTotalPct, double PhysicalMemUsedPct,
+    bool IsCompleteProcessScan, IReadOnlyList<ProcessEntry> Processes);
+
+public sealed record GovernanceSummarySnapshot(
+    bool MasterEnabled, bool ProBalanceEnabled, int ActiveRestrainedCount,
+    long TotalProBalanceEvents, bool SmartTrimEnabled, long TotalSmartTrimEvents,
+    bool PerformanceModeActive, string ActivePowerPlanName, int EnabledRuleCount,
+    int EnabledLimiterCount, int EnabledWatchdogCount, int ActionLogCount);

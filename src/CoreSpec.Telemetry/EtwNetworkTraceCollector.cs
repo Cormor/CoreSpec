@@ -105,7 +105,7 @@ public sealed unsafe class EtwNetworkTraceCollector : IDisposable
 
     private volatile bool _running;
     private volatile bool _stopping;
-    private volatile bool _trackConnections;
+    private volatile int _connectionScope; // 0 = off, -1 = all, >0 = focused PID only
     private volatile string _status;
     private volatile string _lastError = "";
 
@@ -146,14 +146,25 @@ public sealed unsafe class EtwNetworkTraceCollector : IDisposable
         }
     }
 
-    public void SetConnectionTrackingEnabled(bool enabled)
+    public void SetConnectionTrackingEnabled(bool enabled) => SetConnectionScope(enabled ? -1 : 0);
+
+    /// <summary>
+    /// Sets connection-bucket scope: 0 = disabled, -1 = all PIDs, &gt;0 = single focused PID only.
+    /// Never affects _pidAccum; clears connection buckets immediately on any scope change.
+    /// </summary>
+    public void SetConnectionScope(int scope)
     {
-        _trackConnections = enabled;
-        if (!enabled)
-        {
-            if (!_tcpConnAccum.IsEmpty) _tcpConnAccum.Clear();
-            if (!_udpConnAccum.IsEmpty) _udpConnAccum.Clear();
-        }
+        int normalized = scope < 0 ? -1 : scope;
+        if (Interlocked.Exchange(ref _connectionScope, normalized) != normalized)
+            ClearConnectionBuckets();
+    }
+
+    public int ConnectionScope => _connectionScope;
+
+    public void ClearConnectionBuckets()
+    {
+        if (!_tcpConnAccum.IsEmpty) _tcpConnAccum.Clear();
+        if (!_udpConnAccum.IsEmpty) _udpConnAccum.Clear();
     }
 
     public bool Start()
@@ -365,7 +376,7 @@ public sealed unsafe class EtwNetworkTraceCollector : IDisposable
     /// </summary>
     public EtwConnRatesResult HarvestConnRates(double connDtSec)
     {
-        if (!_trackConnections)
+        if (_connectionScope == 0)
         {
             return new EtwConnRatesResult(EmptyTcpRates, EmptyUdpRates);
         }
@@ -587,7 +598,8 @@ public sealed unsafe class EtwNetworkTraceCollector : IDisposable
             Interlocked.Add(ref pidAcc.PhysDown, pkt.SizeBytes);
         }
 
-        if (_trackConnections)
+        int scope = _connectionScope;
+        if (scope < 0 || (scope > 0 && pkt.Pid == (uint)scope))
         {
             if (pkt.IsUdp)
             {

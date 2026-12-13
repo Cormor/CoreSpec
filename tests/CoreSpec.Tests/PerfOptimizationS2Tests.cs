@@ -765,7 +765,7 @@ public sealed class PerfOptimizationS2Tests
     }
 
     [Fact]
-    public void SystemTelemetryEngine_HardwareView_InTier0_SkipsGpuPolling()
+    public async Task SystemTelemetryEngine_HardwareView_InTier0_SkipsGpuPolling()
     {
         using var engine = new SystemTelemetryEngine();
         engine.SetActiveView("hardware");
@@ -777,5 +777,12 @@ public sealed class PerfOptimizationS2Tests
         Assert.NotNull(raw);
         Assert.False(raw!.Gpu.Enabled);
         Assert.Empty(raw.Gpu.Devices);
+        engine.SetHardwareViewActive(false);
+        Assert.True(await engine.WaitForGpuResourcesReleasedAsync(3000));
+        Assert.True(engine.IsGpuSamplerReleased);
+
+        string swArgs = MainConsoleHost.BuildWebViewBrowserArguments(hardwareGpuAccel: false);
+        Assert.True(Program.HasExactSwitchToken(swArgs, "--disable-gpu"));
+        Assert.True(Program.HasExactSwitchToken(swArgs, "--disable-gpu-compositing"));
     }
 }

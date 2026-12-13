@@ -409,4 +409,88 @@ public class TelemetryAndEtwTests
             try { Directory.Delete(tmpDir, true); } catch { }
         }
     }
+
+    [Theory]
+    [InlineData(false, true, false, false, true)]   // Physical UP NIC -> counted
+    [InlineData(false, true, true, false, false)]   // Virtual UP NIC (vEthernet/VMnet/VPN) -> excluded
+    [InlineData(false, true, false, true, false)]   // Filter interface -> excluded
+    [InlineData(true, true, false, false, false)]   // Loopback -> excluded from physical
+    [InlineData(false, false, false, false, false)] // Down physical NIC -> excluded
+    public void NetworkTelemetryCollector_ShouldCountAsPhysicalAdapter_ExcludesVirtualAndFilterAndLoopback(
+        bool isLoopback, bool isUp, bool isVirtual, bool isIgnoredFilter, bool expected)
+    {
+        Assert.Equal(expected, NetworkTelemetryCollector.ShouldCountAsPhysicalAdapter(isLoopback, isUp, isVirtual, isIgnoredFilter));
+        Assert.True(NetworkTelemetryCollector.IsFilterInterface(0x02));
+        Assert.False(NetworkTelemetryCollector.IsFilterInterface(0x01));
+    }
+
+    [Fact]
+    public void EtwRollingByteWindow_Jittered1sPeriod_MaintainsSteadyRateWithoutHalfDrop()
+    {
+        var win = new SystemTelemetryEngine.EtwRollingByteWindow();
+        EtwPidDeltaBatch MakeBatch(long bytes, long t0) => new(
+            new Dictionary<uint, PidDeltaBytes> { [777u] = new PidDeltaBytes(bytes, 0, 0) },
+            10, 0);
+
+        // Steady 1,000,000 B/s with jittered 1s period: 985ms, 1015ms, 990ms, 1010ms
+        long[] ticks = { 1000, 1985, 3000, 3990, 5000 };
+        long[] deltas = { 1_000_000, 985_000, 1_015_000, 990_000, 1_010_000 };
+        for (int i = 0; i < ticks.Length; i++)
+        {
+            win.Push(MakeBatch(deltas[i], ticks[i]), ticks[i], 1000);
+            var rates = win.GetSmoothedRates(ticks[i], out _);
+            Assert.True(rates.TryGetValue(777u, out var r));
+            // Must remain within +-5% of 1,000,000 B/s (previously dropped to ~500,000 B/s on 985ms tick!)
+            Assert.InRange(r.PhysDownBytesSec, 950_000.0, 1_050_000.0);
+        }
+
+        // Partial slide-out check: advancing 500ms with zero new bytes must decay linearly (~500,000 B/s), never stuck at 1,000,000 B/s
+        win.Push(new EtwPidDeltaBatch(new Dictionary<uint, PidDeltaBytes>(0), 0, 0), 5500, 500);
+        var decayed = win.GetSmoothedRates(5500, out _);
+        Assert.True(decayed.TryGetValue(777u, out var rDecay));
+        Assert.InRange(rDecay.PhysDownBytesSec, 450_000.0, 550_000.0);
+    }
+
+    private sealed record Strict64Dto(
+        [property: System.Text.Json.Serialization.JsonConverter(typeof(Int64StringJsonConverter))] long Ct,
+        [property: System.Text.Json.Serialization.JsonConverter(typeof(UInt64StringJsonConverter))] ulong Mask);
+
+    [Fact]
+    public void Json64BitConverters_PreserveBit63AndAdjacentFiletime_AndRejectFloatLoss()
+    {
+        var a = new Strict64Dto(134000000000000000L, 0x8000000000000001UL);
+        var b = new Strict64Dto(134000000000000001L, 0x8000000000000001UL);
+        string ja = System.Text.Json.JsonSerializer.Serialize(a), jb = System.Text.Json.JsonSerializer.Serialize(b);
+        Assert.NotEqual(ja, jb);
+        Assert.Equal(a, System.Text.Json.JsonSerializer.Deserialize<Strict64Dto>(ja));
+        Assert.Equal(b, System.Text.Json.JsonSerializer.Deserialize<Strict64Dto>(jb));
+
+        var fromHex = System.Text.Json.JsonSerializer.Deserialize<Strict64Dto>("{\"Ct\":\"134000000000000001\",\"Mask\":\"0x8000000000000001\"}");
+        Assert.Equal(b, fromHex);
+        Assert.Throws<System.Text.Json.JsonException>(() => System.Text.Json.JsonSerializer.Deserialize<Strict64Dto>("{\"Ct\":134000000000000000.5,\"Mask\":\"1\"}"));
+        Assert.Throws<System.Text.Json.JsonException>(() => System.Text.Json.JsonSerializer.Deserialize<Strict64Dto>("{\"Ct\":\"1\",\"Mask\":1.5}"));
+        Assert.False(UInt64StringJsonConverter.TryParseStrict("0x10000000000000000", out _));
+    }
+
+    [Fact]
+    public void EtwConnectionScope_FocusPidIsolatesConnBucketsWithoutHarmingPidTotals_AndClearsOnSwitch()
+    {
+        using var etw = new EtwNetworkTraceCollector("CoreSpec_ScopeTest_" + Guid.NewGuid().ToString("N"));
+        etw.SetConnectionScope(1001);
+        etw.AccumulateParsedPacket(new ParsedNetPacket(1001, 4000, IsSend: false, IsUdp: false, IsIpv6: false, IsLoopback: false, 50001, 443));
+        etw.AccumulateParsedPacket(new ParsedNetPacket(2002, 9000, IsSend: true, IsUdp: false, IsIpv6: false, IsLoopback: false, 50002, 443));
+
+        var pidDeltas = etw.HarvestPidDeltaBytes();
+        Assert.Equal(4000L, pidDeltas.PidDeltas[1001].PhysDownBytes);
+        Assert.Equal(9000L, pidDeltas.PidDeltas[2002].PhysUpBytes); // Unfocused PID totals intact
+
+        var connRates = etw.HarvestConnRates(1.0);
+        Assert.Single(connRates.TcpConnRates);
+        Assert.True(connRates.TcpConnRates.ContainsKey(new TcpConnRateKey(1001, 50001, 443)));
+        Assert.False(connRates.TcpConnRates.ContainsKey(new TcpConnRateKey(2002, 50002, 443)));
+
+        etw.AccumulateParsedPacket(new ParsedNetPacket(1001, 2000, false, false, false, false, 50001, 443));
+        etw.SetConnectionScope(2002); // Scope change must immediately purge old connection buckets
+        Assert.Empty(etw.HarvestConnRates(1.0).TcpConnRates);
+    }
 }

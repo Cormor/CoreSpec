@@ -28,8 +28,7 @@ public sealed class Int64StringJsonConverter : JsonConverter<long>
             {
                 if (reader.TryGetInt64(out long num))
                     return num;
-                double d = reader.GetDouble();
-                return (long)d;
+                throw new JsonException("Int64 JSON number must be an exact 64-bit integer without floating-point loss.");
             }
             case JsonTokenType.Null:
                 return 0L;
@@ -66,7 +65,7 @@ public sealed class UInt64StringJsonConverter : JsonConverter<ulong>
             {
                 string? raw = reader.GetString()?.Trim();
                 if (string.IsNullOrEmpty(raw)) return 0UL;
-                if (ulong.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out ulong parsed))
+                if (TryParseStrict(raw, out ulong parsed))
                     return parsed;
                 throw new JsonException($"Invalid UInt64 string value: '{raw}'.");
             }
@@ -74,14 +73,26 @@ public sealed class UInt64StringJsonConverter : JsonConverter<ulong>
             {
                 if (reader.TryGetUInt64(out ulong num))
                     return num;
-                double d = reader.GetDouble();
-                return d >= 0 ? (ulong)d : 0UL;
+                throw new JsonException("UInt64 JSON number must be an exact 64-bit unsigned integer without floating-point loss.");
             }
             case JsonTokenType.Null:
                 return 0UL;
             default:
                 throw new JsonException($"Unexpected token {reader.TokenType} when reading UInt64.");
         }
+    }
+
+    public static bool TryParseStrict(string? raw, out ulong value)
+    {
+        value = 0UL;
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        ReadOnlySpan<char> span = raw.AsSpan().Trim();
+        if (span.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+        {
+            span = span[2..];
+            return !span.IsEmpty && ulong.TryParse(span, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out value);
+        }
+        return ulong.TryParse(span, NumberStyles.None, CultureInfo.InvariantCulture, out value);
     }
 
     public override void Write(Utf8JsonWriter writer, ulong value, JsonSerializerOptions options)

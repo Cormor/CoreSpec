@@ -25,7 +25,7 @@ public static class CpuTopologyDetector
             for (int i = 0; i < logicalCount; i++)
             {
                 uint mhz = i < maxMhzByCore.Length ? maxMhzByCore[i] : 3000;
-                fallback.Add(new CoreTopologyInfo(i, i, 0, CoreClusterType.Unified, $"C{i}", mhz));
+                fallback.Add(new CoreTopologyInfo(i, i, 0, CoreClusterType.Unified, $"C{i}", mhz, 0u, (ushort)(i / 64), i % 64, 0));
             }
             double baseGhzFallback = fallback.Count > 0 ? Math.Round(fallback.Max(c => c.NominalMaxMhz) / 1000.0, 2) : 3.0;
             return new CpuTopology(brand, logicalCount, logicalCount, false, 0, 0, baseGhzFallback, fallback);
@@ -65,7 +65,9 @@ public static class CpuTopologyDetector
             }
 
             uint mhz = item.LogicalIndex < maxMhzByCore.Length ? maxMhzByCore[item.LogicalIndex] : 3000;
-            cores.Add(new CoreTopologyInfo(item.LogicalIndex, item.CoreIndex, item.EfficiencyClass, cluster, label, mhz));
+            cores.Add(new CoreTopologyInfo(
+                item.LogicalIndex, item.CoreIndex, item.EfficiencyClass, cluster, label, mhz,
+                CpuSetId: item.Id, Group: item.Group, LogicalProcessorIndex: item.LocalLogicalIndex, LastLevelCacheIndex: item.LastLevelCacheIndex));
         }
 
         int physicalCores = sorted.Select(c => (c.Group, c.CoreIndex)).Distinct().Count();
@@ -85,7 +87,7 @@ public static class CpuTopologyDetector
             Cores: cores);
     }
 
-    private readonly record struct RawCpuSet(ushort Group, int LogicalIndex, int CoreIndex, byte EfficiencyClass);
+    private readonly record struct RawCpuSet(uint Id, ushort Group, int LogicalIndex, int LocalLogicalIndex, int CoreIndex, byte LastLevelCacheIndex, byte EfficiencyClass);
 
     private static unsafe List<RawCpuSet> ReadCpuSets()
     {
@@ -115,12 +117,14 @@ public static class CpuTopologyDetector
                     // +0 Size (4), +4 Type (4), +8 Id (4), +12 Group (2),
                     // +14 LogicalProcessorIndex (1), +15 CoreIndex (1),
                     // +16 LastLevelCacheIndex (1), +17 NumaNodeIndex (1), +18 EfficiencyClass (1)
+                    uint id = *(uint*)(ptr + offset + 8);
                     ushort group = *(ushort*)(ptr + offset + 12);
                     byte logicalIdx = *(ptr + offset + 14);
                     byte coreIdx = *(ptr + offset + 15);
+                    byte llcIdx = *(ptr + offset + 16);
                     byte effClass = *(ptr + offset + 18);
                     int globalLogical = group * 64 + logicalIdx;
-                    result.Add(new RawCpuSet(group, globalLogical, coreIdx, effClass));
+                    result.Add(new RawCpuSet(id, group, globalLogical, logicalIdx, coreIdx, llcIdx, effClass));
                 }
 
                 offset += size;

@@ -10,6 +10,7 @@ using Xunit;
 
 namespace CoreSpec.Tests;
 
+[Collection("Native control")]
 public class TelemetryEngineTests
 {
     [Fact]
@@ -665,44 +666,19 @@ public class TelemetryEngineTests
     [Fact]
     public void RefreshProcessControlState_UpdatesPausedSnapshotAndInspectDetailInRealTime()
     {
-        string targetExe = Path.Combine(AppContext.BaseDirectory, "CoreSpec.TestTarget.exe");
-        Assert.True(File.Exists(targetExe), $"TestTarget missing at {targetExe}");
-
-        IntPtr jobHandle = Kernel32Api.CreateJobObjectW(IntPtr.Zero, null);
-        Assert.NotEqual(IntPtr.Zero, jobHandle);
-        var limits = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
-        limits.BasicLimitInformation.LimitFlags = 0x2000;
-        Assert.True(Kernel32Api.SetInformationJobObject(jobHandle, 9, ref limits, (uint)Marshal.SizeOf<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>()));
-
         string tmpDir = Path.Combine(Path.GetTempPath(), "CoreSpecRefreshState_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tmpDir);
 
-        Process? targetProc = null;
         try
         {
-            var psi = new ProcessStartInfo(targetExe)
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardInput = true,
-                RedirectStandardOutput = true
-            };
-            psi.ArgumentList.Add("--children");
-            psi.ArgumentList.Add("0");
-            psi.ArgumentList.Add("--seconds");
-            psi.ArgumentList.Add("30");
-
-            targetProc = Process.Start(psi)!;
-            Kernel32Api.AssignProcessToJobObject(jobHandle, targetProc.Handle);
-            string? ready = targetProc.StandardOutput.ReadLine();
-            Assert.NotNull(ready);
-
-            uint pid = (uint)targetProc.Id;
+            using var target = new ProcessControlTests.IsolatedTargetHarness();
+            uint pid = target.RootPid;
             using var engine = new SystemTelemetryEngine();
             engine.SetTier1Active(true);
             var frame = engine.SampleOnce(forceProcessScan: true);
             var procEntry = frame.AllProcesses.First(p => p.Pid == pid);
             long ct = procEntry.CreateTime;
+            Assert.Equal(target.RootCreateTime, ct);
 
             // Freeze telemetry sampling so background scans do not run
             engine.SetPaused(true);
@@ -742,12 +718,6 @@ public class TelemetryEngineTests
         }
         finally
         {
-            if (targetProc != null)
-            {
-                try { if (!targetProc.HasExited) targetProc.Kill(true); } catch { }
-                targetProc.Dispose();
-            }
-            Kernel32Api.CloseHandle(jobHandle);
             try { Directory.Delete(tmpDir, true); } catch { }
         }
     }
@@ -864,5 +834,67 @@ public class TelemetryEngineTests
         cpuThermal.Reset();
         var afterReset = cpuThermal.Sample(forceRefresh: true);
         Assert.NotNull(afterReset);
+    }
+
+    [Fact]
+    public async Task GpuTelemetrySampler_StaleBlockedSample_NeverOverwritesClearedOrReenteredState()
+    {
+        using var entered = new ManualResetEventSlim(false);
+        using var releaseOld = new ManualResetEventSlim(false);
+        int stepCalls = 0;
+        using var sampler = new GpuTelemetrySampler(null, ct =>
+        {
+            int n = Interlocked.Increment(ref stepCalls);
+            if (n == 1)
+            {
+                entered.Set();
+                releaseOld.Wait(3000); // Simulate slow 641ms PDH call ignoring cancellation
+                return new GpuTelemetry(true, new[] { new GpuDeviceTelemetry("id", "0x0_1", Array.Empty<string>(), "STALE", 0x10DE, 1, null, false, 99, "3D", 0, 0, 0, 0, Array.Empty<GpuEngineTelemetry>(), new GpuSensorsTelemetry("none", false, null, null, null, null, null, null, null, null, null)) });
+            }
+            return new GpuTelemetry(true, new[] { new GpuDeviceTelemetry("id", "0x0_1", Array.Empty<string>(), "FRESH", 0x10DE, 1, null, false, 12, "3D", 0, 0, 0, 0, Array.Empty<GpuEngineTelemetry>(), new GpuSensorsTelemetry("none", false, null, null, null, null, null, null, null, null, null)) });
+        });
+
+        sampler.SetActive(true);
+        Assert.True(entered.Wait(2000));
+        sampler.SetActive(false); // Must synchronously zero Latest even while old call is blocked
+        Assert.False(sampler.Latest.Enabled);
+        Assert.Empty(sampler.Latest.Devices);
+
+        sampler.SetActive(true); // Rapid re-entry before old sample completes
+        releaseOld.Set();
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds < 2000 && sampler.Latest.Devices.FirstOrDefault()?.Name != "FRESH")
+            await Task.Delay(25);
+        Assert.Equal("FRESH", sampler.Latest.Devices.FirstOrDefault()?.Name);
+
+        sampler.SetActive(false);
+        Assert.False(sampler.Latest.Enabled);
+        Assert.True(await sampler.WaitForResourcesReleasedAsync(3000));
+        Assert.False(sampler.IsLoopRunning);
+        Assert.False(sampler.HasActiveHandles);
+
+        // PDH driver counter underflow/overflow guard (e.g. parsecd.exe reporting 24.8 TiB on 32 GiB GPU -> null)
+        Assert.Null(GpuTelemetrySampler.SanitizeGpuMemMb(26_702_058_336_256.0 / (1024.0 * 1024.0), 32607.0, 131072.0));
+        Assert.Null(GpuTelemetrySampler.SanitizeGpuMemMb(-5.0, 32607.0, 131072.0));
+        Assert.Equal(4120.5, GpuTelemetrySampler.SanitizeGpuMemMb(4120.54, 32607.0, 131072.0));
+        Assert.Equal(180000.0, GpuTelemetrySampler.SanitizeGpuMemMb(180000.0, 196608.0, 131072.0));
+    }
+
+    [Fact]
+    public void SystemTelemetryEngine_NetworkFocus_PreservesNonNetworkEmptyConnectionsWhenUnfocused()
+    {
+        using var engine = new SystemTelemetryEngine();
+        engine.SetTier1Active(true);
+        engine.SetActiveView("overview");
+        engine.SetNetworkFocus(null, 0);
+        var unfocused = engine.BuildSnapshot(new TelemetryViewFilter { ActiveView = "overview", MaxRows = 10 });
+        Assert.Empty(unfocused.Network.Connections);
+
+        uint selfPid = (uint)Environment.ProcessId;
+        engine.SetNetworkFocus(selfPid, 1001L);
+        engine.SetNetworkFocus(selfPid, 1002L); // PID reuse identity change must clear focus history cleanly
+        engine.SetNetworkFocus(null, 0);
+        var cleared = engine.BuildSnapshot(new TelemetryViewFilter { ActiveView = "overview", MaxRows = 10 });
+        Assert.Empty(cleared.Network.Connections);
     }
 }

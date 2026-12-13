@@ -22,8 +22,8 @@ public sealed record PdhLogicalDiskSample(
     double DiskTimePct);
 
 /// <summary>
-/// English-invariant PDH collector (PdhAddEnglishCounterW) with reused unmanaged array buffers
-/// and on-demand GPU PDH query (closed whenever Hardware view is inactive).
+/// English-invariant PDH collector (PdhAddEnglishCounterW) with reused unmanaged array buffers.
+/// GPU PDH sampling is owned exclusively by GpuTelemetrySampler on an isolated async loop.
 /// </summary>
 public sealed unsafe class PdhTelemetryCollector : IDisposable
 {
@@ -54,17 +54,6 @@ public sealed unsafe class PdhTelemetryCollector : IDisposable
     private IntPtr _diskArrayBuf;
     private uint _diskArrayBufSize;
     private volatile IReadOnlyList<PdhLogicalDiskSample> _cachedDisks = Array.Empty<PdhLogicalDiskSample>();
-
-    // On-demand GPU query + NVML (strictly isolated _gpuArrayBuf to prevent P0 data race with _arrayBuf)
-    private readonly object _gpuLock = new();
-    private bool _gpuEnabled;
-    private IntPtr _gpuQuery;
-    private IntPtr _hGpuUtilArray;
-    private IntPtr _hGpuMemArray;
-    private IntPtr _gpuArrayBuf;
-    private uint _gpuArrayBufSize;
-    private bool _gpuPdhInitAttempted;
-    private NvmlReader? _nvml;
 
     private bool _warmedUp;
     private volatile bool _disposed;
@@ -200,154 +189,7 @@ public sealed unsafe class PdhTelemetryCollector : IDisposable
         }
     }
 
-    public void SetGpuSamplingEnabled(bool enabled)
-    {
-        lock (_gpuLock)
-        {
-            if (_disposed) return;
-            if (enabled == _gpuEnabled) return;
-            _gpuEnabled = enabled;
-
-            if (enabled)
-            {
-                if (_gpuArrayBuf == IntPtr.Zero)
-                {
-                    _gpuArrayBufSize = 64 * 1024;
-                    _gpuArrayBuf = Marshal.AllocHGlobal((int)_gpuArrayBufSize);
-                }
-
-                _nvml = new NvmlReader();
-                bool nvmlReady = _nvml.TryInitialize();
-
-                // Short-circuit PDH \GPU Engine(*) when NVML is available to eliminate P95 641ms spikes
-                if (!nvmlReady)
-                {
-                    EnsureGpuPdhQueryInitializedLocked();
-                }
-            }
-            else
-            {
-                CloseGpuResourcesLocked();
-            }
-        }
-    }
-
-    public GpuTelemetry CollectGpuIfEnabled()
-    {
-        lock (_gpuLock)
-        {
-            if (!_gpuEnabled || _disposed)
-            {
-                return new GpuTelemetry(false, Array.Empty<GpuDeviceTelemetry>());
-            }
-
-            var devices = new List<GpuDeviceTelemetry>();
-
-            // Prefer read-only NVML (from System32 / verified NVSMI) for NVIDIA GPUs
-            if (_nvml != null && _nvml.IsAvailable)
-            {
-                var nvmlList = _nvml.ReadAll();
-                foreach (var g in nvmlList)
-                {
-                    devices.Add(new GpuDeviceTelemetry(
-                        Index: (int)g.Index,
-                        Name: g.Name,
-                        Source: "NVML",
-                        GpuUtilPct: g.GpuUtilPct,
-                        MemCtrlUtilPct: g.MemCtrlUtilPct,
-                        VramUsedGb: g.VramUsedBytes.HasValue ? Math.Round(g.VramUsedBytes.Value / (1024.0 * 1024 * 1024), 2) : null,
-                        VramTotalGb: g.VramTotalBytes.HasValue ? Math.Round(g.VramTotalBytes.Value / (1024.0 * 1024 * 1024), 2) : null,
-                        TempC: g.TemperatureC,
-                        PowerWatts: g.PowerWatts,
-                        TempSource: g.TemperatureC.HasValue ? "nvml" : "unavailable"));
-                }
-            }
-
-            // Lazy-init PDH GPU fallback if NVML is absent OR returned 0 devices
-            if (devices.Count == 0 && _gpuQuery == IntPtr.Zero && !_gpuPdhInitAttempted)
-            {
-                if (EnsureGpuPdhQueryInitializedLocked())
-                {
-                    Thread.Sleep(25);
-                }
-            }
-
-            if (devices.Count == 0 && _gpuQuery != IntPtr.Zero && _gpuArrayBuf != IntPtr.Zero && PdhApi.PdhCollectQueryData(_gpuQuery) == 0)
-            {
-                double maxEngine = 0;
-                ReadArray(_hGpuUtilArray, NativeConstants.PDH_FMT_DOUBLE, ref _gpuArrayBuf, ref _gpuArrayBufSize, (_, v) =>
-                {
-                    if (v > maxEngine && v <= 100.0) maxEngine = v;
-                });
-
-                double dedicatedBytes = 0;
-                ReadArray(_hGpuMemArray, NativeConstants.PDH_FMT_DOUBLE, ref _gpuArrayBuf, ref _gpuArrayBufSize, (_, v) =>
-                {
-                    if (v > dedicatedBytes) dedicatedBytes = v;
-                });
-
-                devices.Add(new GpuDeviceTelemetry(
-                    Index: 0,
-                    Name: "Windows WDDM GPU (PDH)",
-                    Source: "PDH",
-                    GpuUtilPct: Math.Round(maxEngine, 1),
-                    MemCtrlUtilPct: null,
-                    VramUsedGb: dedicatedBytes > 0 ? Math.Round(dedicatedBytes / (1024.0 * 1024 * 1024), 2) : null,
-                    VramTotalGb: null,
-                    TempC: null,
-                    PowerWatts: null,
-                    TempSource: "unavailable"));
-            }
-
-            return new GpuTelemetry(true, devices);
-        }
-    }
-
-    private bool EnsureGpuPdhQueryInitializedLocked()
-    {
-        if (_gpuQuery != IntPtr.Zero) return true;
-        if (_gpuPdhInitAttempted) return false;
-        _gpuPdhInitAttempted = true;
-
-        if (_gpuArrayBuf == IntPtr.Zero)
-        {
-            _gpuArrayBufSize = 64 * 1024;
-            _gpuArrayBuf = Marshal.AllocHGlobal((int)_gpuArrayBufSize);
-        }
-
-        if (PdhApi.PdhOpenQueryW(null, IntPtr.Zero, out _gpuQuery) == 0)
-        {
-            TryAddCounter(_gpuQuery, @"\GPU Engine(*)\Utilization Percentage", out _hGpuUtilArray);
-            TryAddCounter(_gpuQuery, @"\GPU Adapter Memory(*)\Dedicated Usage", out _hGpuMemArray);
-            PdhApi.PdhCollectQueryData(_gpuQuery);
-            return true;
-        }
-
-        _gpuQuery = IntPtr.Zero;
-        return false;
-    }
-
-    private void CloseGpuResourcesLocked()
-    {
-        if (_gpuQuery != IntPtr.Zero)
-        {
-            PdhApi.PdhCloseQuery(_gpuQuery);
-            _gpuQuery = IntPtr.Zero;
-            _hGpuUtilArray = IntPtr.Zero;
-            _hGpuMemArray = IntPtr.Zero;
-        }
-        if (_gpuArrayBuf != IntPtr.Zero)
-        {
-            Marshal.FreeHGlobal(_gpuArrayBuf);
-            _gpuArrayBuf = IntPtr.Zero;
-            _gpuArrayBufSize = 0;
-        }
-        _gpuPdhInitAttempted = false;
-        _nvml?.Dispose();
-        _nvml = null;
-    }
-
-    private static void TryAddCounter(IntPtr query, string path, out IntPtr counter)
+    internal static void TryAddCounter(IntPtr query, string path, out IntPtr counter)
     {
         if (PdhApi.PdhAddEnglishCounterW(query, path, IntPtr.Zero, out counter) != 0)
         {
@@ -384,7 +226,7 @@ public sealed unsafe class PdhTelemetryCollector : IDisposable
         });
     }
 
-    private static void ReadArray(
+    internal static void ReadArray(
         IntPtr hCounter,
         uint format,
         ref IntPtr buf,
@@ -454,53 +296,47 @@ public sealed unsafe class PdhTelemetryCollector : IDisposable
     {
         lock (_fastLock)
         {
-            lock (_gpuLock)
+            lock (_diskLock)
             {
-                lock (_diskLock)
+                if (_disposed) return;
+                _disposed = true;
+
+                if (_query != IntPtr.Zero)
                 {
-                    if (_disposed) return;
-                    _disposed = true;
+                    PdhApi.PdhCloseQuery(_query);
+                    _query = IntPtr.Zero;
+                    _hCpuUtility = IntPtr.Zero;
+                    _hCpuPerfArray = IntPtr.Zero;
+                    _hStandbyCore = IntPtr.Zero;
+                    _hStandbyNormal = IntPtr.Zero;
+                    _hStandbyReserve = IntPtr.Zero;
+                    _hFreeZero = IntPtr.Zero;
+                    _hModified = IntPtr.Zero;
+                }
+                if (_arrayBuf != IntPtr.Zero)
+                {
+                    Marshal.FreeHGlobal(_arrayBuf);
+                    _arrayBuf = IntPtr.Zero;
+                    _arrayBufSize = 0;
+                }
 
-                    _gpuEnabled = false;
-                    CloseGpuResourcesLocked();
-
-                    if (_query != IntPtr.Zero)
-                    {
-                        PdhApi.PdhCloseQuery(_query);
-                        _query = IntPtr.Zero;
-                        _hCpuUtility = IntPtr.Zero;
-                        _hCpuPerfArray = IntPtr.Zero;
-                        _hStandbyCore = IntPtr.Zero;
-                        _hStandbyNormal = IntPtr.Zero;
-                        _hStandbyReserve = IntPtr.Zero;
-                        _hFreeZero = IntPtr.Zero;
-                        _hModified = IntPtr.Zero;
-                    }
-                    if (_arrayBuf != IntPtr.Zero)
-                    {
-                        Marshal.FreeHGlobal(_arrayBuf);
-                        _arrayBuf = IntPtr.Zero;
-                        _arrayBufSize = 0;
-                    }
-
-                    if (_diskQuery != IntPtr.Zero)
-                    {
-                        PdhApi.PdhCloseQuery(_diskQuery);
-                        _diskQuery = IntPtr.Zero;
-                        _hDiskReadBytes = IntPtr.Zero;
-                        _hDiskWriteBytes = IntPtr.Zero;
-                        _hDiskReads = IntPtr.Zero;
-                        _hDiskWrites = IntPtr.Zero;
-                        _hDiskLatency = IntPtr.Zero;
-                        _hDiskQueue = IntPtr.Zero;
-                        _hDiskTime = IntPtr.Zero;
-                    }
-                    if (_diskArrayBuf != IntPtr.Zero)
-                    {
-                        Marshal.FreeHGlobal(_diskArrayBuf);
-                        _diskArrayBuf = IntPtr.Zero;
-                        _diskArrayBufSize = 0;
-                    }
+                if (_diskQuery != IntPtr.Zero)
+                {
+                    PdhApi.PdhCloseQuery(_diskQuery);
+                    _diskQuery = IntPtr.Zero;
+                    _hDiskReadBytes = IntPtr.Zero;
+                    _hDiskWriteBytes = IntPtr.Zero;
+                    _hDiskReads = IntPtr.Zero;
+                    _hDiskWrites = IntPtr.Zero;
+                    _hDiskLatency = IntPtr.Zero;
+                    _hDiskQueue = IntPtr.Zero;
+                    _hDiskTime = IntPtr.Zero;
+                }
+                if (_diskArrayBuf != IntPtr.Zero)
+                {
+                    Marshal.FreeHGlobal(_diskArrayBuf);
+                    _diskArrayBuf = IntPtr.Zero;
+                    _diskArrayBufSize = 0;
                 }
             }
         }

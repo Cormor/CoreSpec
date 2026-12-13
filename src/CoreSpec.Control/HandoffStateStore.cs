@@ -33,12 +33,16 @@ public sealed record ElevatedHandoffSnapshot(
     bool WasReplayReset = false,
     HandoffHighlightTarget? HighlightTarget = null,
     long CreatedUtcMs = 0,
-    bool WasPaused = false)
+    bool WasPaused = false,
+    string HardwareSubTab = "all",
+    string GovernanceSubTab = "overview")
 {
     public object ToUiHandoffContextDto() => new
     {
         fromHandoff = true,
         activeView = ActiveView,
+        hardwareSubTab = HardwareSubTab,
+        governanceSubTab = GovernanceSubTab,
         sortBy = SortBy,
         sortDesc = SortDesc,
         search = Search,
@@ -170,6 +174,10 @@ public static class HandoffStateStore
             NetSearch = (snap.NetSearch ?? "").Length > 128 ? snap.NetSearch![..128] : (snap.NetSearch ?? ""),
             ServiceSearch = (snap.ServiceSearch ?? "").Length > 128 ? snap.ServiceSearch![..128] : (snap.ServiceSearch ?? ""),
             DrawerTab = string.IsNullOrWhiteSpace(snap.DrawerTab) ? "actions" : snap.DrawerTab.Trim(),
+            GovernanceSubTab = SettingsStore.NormalizeGovernanceSubTab(snap.GovernanceSubTab),
+            HardwareSubTab = (snap.HardwareSubTab ?? "").Trim().ToLowerInvariant() is "all" or "cpu" or "memory" or "gpu" or "disk"
+                ? snap.HardwareSubTab!.Trim().ToLowerInvariant()
+                : "all",
             CreatedUtcMs = snap.CreatedUtcMs > 0 ? snap.CreatedUtcMs : nowUtcMs
         };
     }

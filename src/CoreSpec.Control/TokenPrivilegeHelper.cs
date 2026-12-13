@@ -164,6 +164,70 @@ public static class TokenPrivilegeHelper
         bool dbg = TryEnablePrivilege(SeDebugPrivilege, logger);
         logger?.Info("Privilege", $"High-IL startup SeDebugPrivilege enabled={dbg}");
     }
+
+    /// <summary>
+    /// Non-nested thread-impersonation privilege scope (zero primary-token mutation).
+    /// Refuses nested impersonation and any probe error other than ERROR_NO_TOKEN (1008);
+    /// calls RevertToSelf strictly when ImpersonateSelf succeeded (FailFast on RevertToSelf failure).
+    /// </summary>
+    public static T RunWithThreadPrivilege<T>(string privilegeName, Func<bool, T> action, BoundedLogger? logger = null)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        if (typeof(Task).IsAssignableFrom(typeof(T)) || typeof(T) == typeof(ValueTask) ||
+            (typeof(T).IsGenericType && typeof(T).GetGenericTypeDefinition() == typeof(ValueTask<>)))
+            throw new InvalidOperationException("RunWithThreadPrivilege callback must be synchronous.");
+        if (string.IsNullOrWhiteSpace(privilegeName)) return action(false);
+
+        IntPtr thread = Kernel32Api.GetCurrentThread();
+        if (Advapi32Api.OpenThreadToken(thread, NativeConstants.TOKEN_QUERY, openAsSelf: true, out IntPtr existing))
+        {
+            if (existing != IntPtr.Zero) Kernel32Api.CloseHandle(existing);
+            logger?.Warn("Privilege", $"Refusing nested thread impersonation for {privilegeName} without RevertToSelf.");
+            return action(false);
+        }
+        int probeErr = Marshal.GetLastWin32Error();
+        if (probeErr != NativeConstants.ERROR_NO_TOKEN)
+        {
+            logger?.Warn("Privilege", $"OpenThreadToken probe failed win32={probeErr} for {privilegeName}.");
+            return action(false);
+        }
+
+        bool impersonated = false;
+        IntPtr threadToken = IntPtr.Zero;
+        try
+        {
+            impersonated = Advapi32Api.ImpersonateSelf(NativeConstants.SecurityImpersonation);
+            if (!impersonated)
+            {
+                logger?.Warn("Privilege", $"ImpersonateSelf failed win32={Marshal.GetLastWin32Error()} for {privilegeName}");
+                return action(false);
+            }
+
+            bool acquired = false;
+            if (Advapi32Api.OpenThreadToken(thread, NativeConstants.TOKEN_QUERY | NativeConstants.TOKEN_ADJUST_PRIVILEGES,
+                    openAsSelf: true, out threadToken) && threadToken != IntPtr.Zero &&
+                Advapi32Api.LookupPrivilegeValueW(null, privilegeName, out LUID luid))
+            {
+                var tp = new TOKEN_PRIVILEGES
+                {
+                    PrivilegeCount = 1,
+                    Privileges = new LUID_AND_ATTRIBUTES { Luid = luid, Attributes = NativeConstants.SE_PRIVILEGE_ENABLED }
+                };
+                bool ok = Advapi32Api.AdjustTokenPrivileges(
+                    threadToken, false, ref tp, (uint)Marshal.SizeOf<TOKEN_PRIVILEGES>(), IntPtr.Zero, IntPtr.Zero);
+                int adjErr = Marshal.GetLastWin32Error();
+                acquired = ok && adjErr == 0;
+                if (!acquired) logger?.Warn("Privilege", $"Thread AdjustTokenPrivileges({privilegeName}) ok={ok} win32={adjErr}");
+            }
+            return action(acquired);
+        }
+        finally
+        {
+            if (threadToken != IntPtr.Zero) Kernel32Api.CloseHandle(threadToken);
+            if (impersonated && !Advapi32Api.RevertToSelf())
+                Environment.FailFast($"RevertToSelf failed (win32={Marshal.GetLastWin32Error()}) after {privilegeName}.");
+        }
+    }
 }
 
 /// <summary>

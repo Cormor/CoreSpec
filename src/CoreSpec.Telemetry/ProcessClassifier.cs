@@ -81,6 +81,13 @@ public static class ProcessClassifier
         return StaticL3Names.Contains(name);
     }
 
+    public static bool IsGpuPriorityProtected(uint pid, string? name)
+    {
+        if (pid == 0 || pid == 4 || string.IsNullOrWhiteSpace(name)) return true;
+        string trimmed = name.Trim();
+        return StaticL3Names.Contains(trimmed) || trimmed.Equals("audiodg.exe", StringComparison.OrdinalIgnoreCase);
+    }
+
     public static bool IsRestartableShellL1(string name)
     {
         return name.Equals("explorer.exe", StringComparison.OrdinalIgnoreCase);

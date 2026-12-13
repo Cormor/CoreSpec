@@ -477,3 +477,103 @@ public unsafe struct HWiNFO_SENSORS_READING_ELEMENT
     public double ValueMax;
     public double ValueAvg;
 }
+
+[StructLayout(LayoutKind.Sequential)]
+public struct MEMORY_PRIORITY_INFORMATION
+{
+    public uint MemoryPriority;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct PROCESS_MEMORY_COUNTERS_EX2
+{
+    public uint cb;
+    public uint PageFaultCount;
+    public nuint PeakWorkingSetSize;
+    public nuint WorkingSetSize;
+    public nuint QuotaPeakPagedPoolUsage;
+    public nuint QuotaPagedPoolUsage;
+    public nuint QuotaPeakNonPagedPoolUsage;
+    public nuint QuotaNonPagedPoolUsage;
+    public nuint PagefileUsage;
+    public nuint PeakPagefileUsage;
+    public nuint PrivateUsage;
+    public nuint PrivateWorkingSetSize;
+    public ulong SharedCommitUsage;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct MSG
+{
+    public IntPtr hwnd;
+    public uint message;
+    public IntPtr wParam;
+    public IntPtr lParam;
+    public uint time;
+    public POINT pt;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct SID_AND_ATTRIBUTES
+{
+    public IntPtr Sid;
+    public uint Attributes;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct TOKEN_MANDATORY_LABEL
+{
+    public SID_AND_ATTRIBUTES Label;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct TOKEN_USER
+{
+    public SID_AND_ATTRIBUTES User;
+}
+
+// Official WDK d3dkmthk.h x64 ABI structs
+[StructLayout(LayoutKind.Sequential)]
+public struct D3DKMT_OPENADAPTERFROMLUID { public LUID AdapterLuid; public uint hAdapter; }
+
+[StructLayout(LayoutKind.Sequential)]
+public struct D3DKMT_CLOSEADAPTER { public uint hAdapter; }
+
+// x64 ABI: 24 bytes (hAdapter @ 0, Type @ 4, pPrivateDriverData @ 8, PrivateDriverDataSize @ 16)
+[StructLayout(LayoutKind.Sequential)]
+public struct D3DKMT_QUERYADAPTERINFO
+{
+    public uint hAdapter, Type;
+    public IntPtr pPrivateDriverData;
+    public uint PrivateDriverDataSize;
+}
+
+// Official WDK D3DKMT_ADAPTERADDRESS: exact 12 bytes
+[StructLayout(LayoutKind.Sequential)]
+public struct D3DKMT_ADAPTERADDRESS { public uint BusNumber, DeviceNumber, FunctionNumber; }
+
+[StructLayout(LayoutKind.Sequential)]
+public struct D3DKMT_ADAPTERTYPE { public uint Value; }
+
+// Official winsvc.h x64 ABI structs
+[StructLayout(LayoutKind.Sequential)]
+public struct QUERY_SERVICE_CONFIGW
+{
+    public uint dwServiceType, dwStartType, dwErrorControl;
+    public IntPtr lpBinaryPathName, lpLoadOrderGroup;
+    public uint dwTagId;
+    public IntPtr lpDependencies, lpServiceStartName, lpDisplayName;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct SERVICE_DESCRIPTIONW { public IntPtr lpDescription; }
+
+[StructLayout(LayoutKind.Sequential)]
+public struct SERVICE_DELAYED_AUTO_START_INFO { public int fDelayedAutostart; }
+
+[StructLayout(LayoutKind.Sequential)]
+public struct ENUM_SERVICE_STATUSW
+{
+    public IntPtr lpServiceName, lpDisplayName;
+    public SERVICE_STATUS ServiceStatus;
+}

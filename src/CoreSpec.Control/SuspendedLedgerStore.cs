@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using CoreSpec.Native;
@@ -25,6 +26,7 @@ public sealed class SuspendedLedgerStore
     private DateTime _cachedLastWriteUtc = DateTime.MinValue;
     private bool _cachedExists;
     private long _lastCountCheckTickMs;
+    private long _lastRecordTimestampTicks;
 
     public SuspendedLedgerStore(string? path = null)
     {
@@ -66,6 +68,7 @@ public sealed class SuspendedLedgerStore
             var list = EnsureCacheLoadedLocked();
             list.RemoveAll(x => x.Pid == pid && x.CreateTime == createTime);
             list.Add(new SuspendedLedgerEntry(pid, createTime, name, DateTimeOffset.Now.ToString("O")));
+            _lastRecordTimestampTicks = Stopwatch.GetTimestamp();
             SaveInternal(list);
         }
     }
@@ -80,15 +83,18 @@ public sealed class SuspendedLedgerStore
         }
     }
 
-    public IReadOnlyList<SuspendedLedgerEntry> ReconcileAlive(IReadOnlyList<ProcessEntry>? processes)
+    public IReadOnlyList<SuspendedLedgerEntry> ReconcileAlive(IReadOnlyList<ProcessEntry>? processes, long? snapshotTimestampTicks = null)
     {
         lock (_lock)
         {
             var list = EnsureCacheLoadedLocked();
             if (list.Count == 0) return Array.Empty<SuspendedLedgerEntry>();
 
-            // Empty or null process snapshots (e.g. Tier-0 / pre-scan frames) must NOT clear a non-empty ledger.
-            if (processes == null || processes.Count == 0)
+            // Empty/null snapshots, or snapshots captured before/at the latest suspend mutation
+            // (including pause->resume window before the first fresh scan completes),
+            // must NEVER purge the ledger; fall back to a live NT snapshot instead.
+            if (processes == null || processes.Count == 0 ||
+                (snapshotTimestampTicks.HasValue && (snapshotTimestampTicks.Value <= 0 || snapshotTimestampTicks.Value <= _lastRecordTimestampTicks)))
                 return ReconcileAliveFromNtLocked(list);
 
             var targetMap = new Dictionary<(uint Pid, long CreateTime), bool>(list.Count);
@@ -118,8 +124,8 @@ public sealed class SuspendedLedgerStore
         }
     }
 
-    public IReadOnlyList<SuspendedLedgerEntry> GetAliveSuspendedEntries(IReadOnlyList<ProcessEntry>? aliveProcesses = null)
-        => ReconcileAlive(aliveProcesses);
+    public IReadOnlyList<SuspendedLedgerEntry> GetAliveSuspendedEntries(IReadOnlyList<ProcessEntry>? aliveProcesses = null, long? snapshotTimestampTicks = null)
+        => ReconcileAlive(aliveProcesses, snapshotTimestampTicks);
 
     private IReadOnlyList<SuspendedLedgerEntry> ReconcileAliveFromNtLocked(List<SuspendedLedgerEntry> list)
     {
@@ -128,7 +134,11 @@ public sealed class SuspendedLedgerStore
 
         using var reader = new NtSystemSnapshotReader();
         var snapshot = new List<RawProcessRecord>(1024);
-        reader.ReadAllProcesses(snapshot);
+        reader.ReadAllProcesses(snapshot, out bool isComplete);
+        if (!isComplete)
+        {
+            return list.ToList();
+        }
 
         var aliveMap = new Dictionary<(uint, long), RawProcessRecord>(snapshot.Count);
         foreach (var r in snapshot) aliveMap[(r.Pid, r.CreateTime)] = r;

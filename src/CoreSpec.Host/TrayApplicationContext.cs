@@ -118,6 +118,35 @@ public sealed class TrayApplicationContext : ApplicationContext
     private MainConsoleHost? _mainConsole;
     private bool _exiting;
 
+    private readonly GovernanceSession _governance;
+    private readonly ToolStripMenuItem _governanceMenu;
+    private readonly ToolStripMenuItem _masterSwitch;
+    private readonly ToolStripMenuItem _balanceSwitch;
+
+    private void SyncGovernanceMenu()
+    {
+        var cfg = _governance.Config;
+        _governanceMenu.Checked = _masterSwitch.Checked = cfg.MasterEnabled;
+        _masterSwitch.Text = cfg.MasterEnabled ? "关闭智能治理引擎" : "开启智能治理引擎";
+        _balanceSwitch.Checked = cfg.ProBalance.Enabled;
+        _balanceSwitch.Text = cfg.ProBalance.Enabled ? "关闭 ProBalance" : "开启 ProBalance";
+    }
+
+    private void ToggleGovernance(bool master)
+    {
+        var cfg = _governance.Config;
+        try
+        {
+            _governance.Save(master ? cfg with { MasterEnabled = !cfg.MasterEnabled }
+                : cfg with { ProBalance = cfg.ProBalance with { Enabled = !cfg.ProBalance.Enabled } });
+        }
+        catch (Exception ex)
+        {
+            _logger.Warn("Governance", ex.Message);
+            _notifyIcon.ShowBalloonTip(3000, "治理配置更新失败", ex.Message, ToolTipIcon.Warning);
+        }
+    }
+
     public TrayApplicationContext(
         SystemTelemetryEngine engine,
         ProcessController processCtrl,
@@ -134,10 +163,14 @@ public sealed class TrayApplicationContext : ApplicationContext
         bool? initialSortDesc = null,
         ElevatedHandoffSnapshot? handoffSnapshot = null,
         AutostartTakeoverSnapshot? takeoverSnapshot = null,
-        bool autoElevateDeclined = false)
+        bool autoElevateDeclined = false,
+        ProcessGovernanceEngine? governanceEngine = null)
     {
         _engine = engine;
         _processCtrl = processCtrl;
+        _governance = governanceEngine == null ? new GovernanceSession(engine, processCtrl)
+            : GovernanceSession.ForInjectedEngine(engine, processCtrl, governanceEngine, settingsStore);
+        _governance.Attach();
         _startupMgr = startupMgr;
         _serviceMgr = serviceMgr;
         _autoStartMgr = autoStartMgr;
@@ -151,7 +184,18 @@ public sealed class TrayApplicationContext : ApplicationContext
         _pendingHandoffSnapshot = handoffSnapshot;
         _pendingTakeoverSnapshot = takeoverSnapshot;
         _autoElevateDeclined = autoElevateDeclined;
-        _uiSync = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
+        // Ensure _uiSync is a real STA WindowsFormsSynchronizationContext (never base SynchronizationContext
+        // which posts to MTA ThreadPool and causes WebView2 RPC_E_CHANGED_MODE + dead PostRawJsonToUi).
+        if (SynchronizationContext.Current is WindowsFormsSynchronizationContext existingWfSync)
+        {
+            _uiSync = existingWfSync;
+        }
+        else
+        {
+            var wfSync = new WindowsFormsSynchronizationContext();
+            SynchronizationContext.SetSynchronizationContext(wfSync);
+            _uiSync = wfSync;
+        }
 
         _settings = _settingsStore.Load();
         _engine.SetSampleIntervalMs(_settings.SampleIntervalMs);
@@ -234,6 +278,19 @@ public sealed class TrayApplicationContext : ApplicationContext
         _trayMenu.Items.Add(miElevateSlot);
         _trayMenu.Items.Add(new ToolStripSeparator());
         _trayMenu.Items.Add(miStyleParent);
+        _governanceMenu = new ToolStripMenuItem("智能治理引擎（ProBalance 等）");
+        _masterSwitch = new ToolStripMenuItem();
+        _balanceSwitch = new ToolStripMenuItem();
+        _masterSwitch.Click += (_, _) => ToggleGovernance(true);
+        _balanceSwitch.Click += (_, _) => ToggleGovernance(false);
+        _governanceMenu.DropDownItems.AddRange(new ToolStripItem[] { _masterSwitch, _balanceSwitch });
+        _governance.Changed += () =>
+        {
+            SyncGovernanceMenu();
+            _mainConsole?.PushGovernanceState();
+        };
+        SyncGovernanceMenu();
+        _trayMenu.Items.Add(_governanceMenu);
         _trayMenu.Items.Add(_miPause);
         _trayMenu.Items.Add(miAutoStartParent);
         _trayMenu.Items.Add(new ToolStripSeparator());
@@ -492,14 +549,14 @@ public sealed class TrayApplicationContext : ApplicationContext
         ExitCleanly(isHandoff: true);
     }
 
-    private void OnProcessScanCompleted(IReadOnlyList<ProcessEntry> entries)
+    private void OnProcessScanCompleted(IReadOnlyList<ProcessEntry> entries, long scanStartTicks)
     {
         if (_exiting) return;
         try
         {
             if (_processCtrl.GetCachedSuspendedCount() > 0)
             {
-                _processCtrl.ReconcileSuspendedLedger(entries);
+                _processCtrl.ReconcileSuspendedLedger(entries, scanStartTicks);
             }
         }
         catch
@@ -656,7 +713,8 @@ public sealed class TrayApplicationContext : ApplicationContext
                 takeoverSnapshot: takeoverSnap,
                 autoElevateDeclined: declined,
                 elevationCoordinator: _elevationCoord,
-                onPauseChanged: SyncPauseStateFromConsole);
+                onPauseChanged: SyncPauseStateFromConsole,
+                governanceEngine: _governance.Engine) { Governance = _governance };
         }
 
         _ = _mainConsole.ShowOrActivateAsync(focusPid, focusCreateTime);
@@ -675,16 +733,28 @@ public sealed class TrayApplicationContext : ApplicationContext
             ? "Silent elevated handoff exit initiated (preserving suspended ledger)."
             : "Clean exit initiated.");
 
+        try
+        {
+            // Drain single-writer governance queue to completion before restoring temporary states,
+            // releasing the single-instance mutex, or exiting/handing off.
+            Task.Run(_governance.ShutdownAsync).GetAwaiter().GetResult();
+        }
+        catch (Exception ex)
+        {
+            _logger.Warn("Governance", $"退出恢复异常，未确认条目保留于恢复账本：{ex.Message}");
+        }
+
         if (!isHandoff)
         {
-            // Automatically resume any alive processes suspended by CoreSpec on normal exit / --uninstall
+            // Automatically resume any alive processes suspended by CoreSpec on normal exit / --uninstall.
+            // Use live NT snapshot (never stale/paused cached frame) and enforce strict cross-IL guardrails
+            // because suspended-ledger.json resides in a user-writable directory.
             try
             {
-                var rawProcs = _engine.GetLatestRawFrame()?.AllProcesses;
-                var aliveSusp = _processCtrl.GetAliveSuspendedLedger(rawProcs is { Count: > 0 } ? rawProcs : null);
+                var aliveSusp = _processCtrl.GetAliveSuspendedLedger(null);
                 if (aliveSusp.Count > 0)
                 {
-                    var r = _processCtrl.ResumeAllFromLedger();
+                    var r = _processCtrl.ResumeAllFromLedger(failClosed: true, requireSameUserMediumIl: true);
                     _logger.Info("Lifecycle", $"Clean exit resumed suspended ledger: {r.Message}");
                 }
             }
@@ -718,5 +788,105 @@ public sealed class TrayApplicationContext : ApplicationContext
         _singleInstance.Dispose();
 
         ExitThread();
+    }
+}
+
+
+// UI-thread owned: both menu and IPC commit through the same store and engine generation.
+internal sealed class GovernanceSession
+{
+    internal sealed class ReadOnlyPlans : IPowerPlanAdapter
+    {
+        private readonly PowerPlanManager _plans = new();
+        public IReadOnlyList<PowerPlanInfo> ListPowerPlans() => _plans.ListPowerPlans();
+        public Guid? GetActivePowerPlanGuid() => _plans.GetActivePowerPlanGuid();
+        public bool SetActivePowerPlan(Guid schemeGuid, out uint win32Error)
+        {
+            win32Error = 5;
+            return false;
+        }
+    }
+
+    // A bare S1 engine exposes no store, audit sink or power adapter. Never infer permission
+    // to switch the machine's plan from an injected engine. Scope files to the caller's settings.
+    public static GovernanceSession ForInjectedEngine(SystemTelemetryEngine telemetry, ProcessController controller,
+        ProcessGovernanceEngine engine, SettingsStore settings)
+    {
+        var dir = settings.ConfigurationDirectory;
+        return new GovernanceSession(telemetry, controller, engine,
+            store: new GovernanceStore(Path.Combine(dir, "governance.json")),
+            log: new GovernanceActionLog(Path.Combine(dir, "logs", "governance-actions.jsonl")),
+            power: new ReadOnlyPlans());
+    }
+
+    private readonly SystemTelemetryEngine _telemetry;
+    private readonly GovernanceStore _store;
+    private readonly object _saveGate = new();
+    public GovernanceConfig Config { get; private set; }
+    public GovernanceActionLog Log { get; }
+    public IPowerPlanAdapter Power { get; }
+    public ProcessGovernanceEngine Engine { get; }
+    public event Action? Changed;
+
+    public GovernanceSession(SystemTelemetryEngine telemetry, ProcessController controller,
+        ProcessGovernanceEngine? engine = null, GovernanceStore? store = null,
+        GovernanceRecoveryLedger? ledger = null, GovernanceActionLog? log = null,
+        IPowerPlanAdapter? power = null, GovernanceConfig? config = null)
+    {
+        _telemetry = telemetry;
+        _store = store ?? new();
+        Config = config ?? _store.Load();
+        Log = log ?? new();
+        Power = power ?? new PowerPlanManager();
+        // The S1 constructor recovers orphaned states before starting its single reader.
+        Engine = engine ?? new ProcessGovernanceEngine(controller, telemetry.Topology, Config, ledger, Log, Power);
+        if (engine != null && config == null)
+        {
+            var summary = engine.GetSummary();
+            Config.MasterEnabled = summary.MasterEnabled;
+            Config.ProBalance.Enabled = summary.ProBalanceEnabled;
+        }
+    }
+
+    public void Attach()
+    {
+        _telemetry.GovernanceSnapshotCaptured += Engine.OnSnapshotCaptured;
+        _telemetry.SetGovernanceSummaryProvider(Engine.GetSummary);
+        _telemetry.SetGovernanceActive(Config.MasterEnabled);
+    }
+
+    public void UpdateConfig(Func<GovernanceConfig, GovernanceConfig> mutate)
+    {
+        lock (_saveGate) Save(mutate(Config));
+    }
+
+    public void Save(GovernanceConfig next)
+    {
+        lock (_saveGate)
+        {
+            if (Power is ReadOnlyPlans && next.MasterEnabled && next.PerformanceMode?.Enabled == true)
+                throw new InvalidOperationException("隔离会话禁止自动切换电源方案。");
+            if (_store.LastLoadError != null)
+                throw new InvalidDataException($"治理配置读取失败，未覆盖原文件：{_store.LastLoadError}");
+            var saved = _store.Save(next);
+            try { Engine.ReloadConfig(saved); }
+            catch
+            {
+                _store.Save(Config);
+                throw;
+            }
+            Config = saved;
+            _telemetry.SetGovernanceActive(saved.MasterEnabled);
+            Changed?.Invoke();
+        }
+    }
+
+    public async Task ShutdownAsync()
+    {
+        _telemetry.SetGovernanceActive(false);
+        _telemetry.GovernanceSnapshotCaptured -= Engine.OnSnapshotCaptured;
+        _telemetry.SetGovernanceSummaryProvider(null);
+        await Engine.RestoreAllTemporaryStatesAsync().ConfigureAwait(false);
+        await Engine.DisposeAsync().ConfigureAwait(false);
     }
 }

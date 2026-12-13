@@ -289,7 +289,8 @@ public sealed class ProcessMetadataCache : IDisposable
         string name,
         string riskLevel,
         bool isSuspended,
-        IReadOnlyList<NetworkConnectionEntry> connections)
+        IReadOnlyList<NetworkConnectionEntry> connections,
+        CpuTopology? topology = null)
     {
         string exePath = "";
         string cmdLine = "";
@@ -303,6 +304,9 @@ public sealed class ProcessMetadataCache : IDisposable
         bool isCritical = false;
         bool isEcoMode = false;
         bool effectiveSuspended = isSuspended;
+        int? io = null, memory = null;
+        bool? boostDisabled = null;
+        uint[]? ids = null;
 
         var cached = GetOrSchedule(pid, createTime);
         if (cached != null)
@@ -347,6 +351,10 @@ public sealed class ProcessMetadataCache : IDisposable
                         uint pri = Kernel32Api.GetPriorityClass(hProc);
                         priorityName = PriorityToLabel(pri);
                         isEcoMode = QueryIsEcoMode(hProc, pri);
+                        io = QueryIoPriority(hProc);
+                        memory = QueryMemoryPriority(hProc);
+                        boostDisabled = QueryPriorityBoostDisabled(hProc);
+                        ids = QueryDefaultCpuSets(hProc);
 
                         if (NtSystemSnapshotReader.TryReadSingleProcessState(pid, createTime, out bool actualSuspended, out _, out _, out bool foundInOs) && foundInOs)
                         {
@@ -409,7 +417,67 @@ public sealed class ProcessMetadataCache : IDisposable
             RiskLevel: isCritical ? "L3" : riskLevel,
             Services: GetServicesForPid(pid),
             Connections: connections,
-            CommandLineDenyReason: cmdDenyReason);
+            CommandLineDenyReason: cmdDenyReason,
+            IoPriority: io, MemoryPriority: memory, PriorityBoostDisabled: boostDisabled,
+            DefaultCpuSetIds: ids, DefaultCpuSetLogicalIndices: MapCpuSetIdsToLogicalIndices(ids, topology));
+    }
+
+    public static unsafe int? QueryIoPriority(IntPtr process)
+    {
+        int value = 0;
+        try
+        {
+            return NtApi.NtQueryInformationProcess(process, NativeConstants.ProcessIoPriority,
+                (IntPtr)(&value), sizeof(int), out uint length) == 0 && length == sizeof(int) ? value : null;
+        }
+        catch (EntryPointNotFoundException) { return null; }
+    }
+
+    public static int? QueryMemoryPriority(IntPtr process)
+    {
+        MEMORY_PRIORITY_INFORMATION info = default;
+        try
+        {
+            return Kernel32Api.GetProcessInformation(process, NativeConstants.ProcessMemoryPriority,
+                ref info, sizeof(uint)) ? (int)info.MemoryPriority : null;
+        }
+        catch (EntryPointNotFoundException) { return null; }
+    }
+
+    public static bool? QueryPriorityBoostDisabled(IntPtr process)
+    {
+        try { return Kernel32Api.GetProcessPriorityBoost(process, out bool disabled) ? disabled : null; }
+        catch (EntryPointNotFoundException) { return null; }
+    }
+
+    public static uint[]? QueryDefaultCpuSets(IntPtr process)
+    {
+        try
+        {
+            if (!Kernel32Api.GetProcessDefaultCpuSets(process, null, 0, out uint count) &&
+                (count == 0 || Marshal.GetLastWin32Error() != NativeConstants.ERROR_INSUFFICIENT_BUFFER))
+                return null;
+            if (count == 0) return Array.Empty<uint>();
+            var ids = new uint[count];
+            if (!Kernel32Api.GetProcessDefaultCpuSets(process, ids, count, out uint used) || used > count)
+                return null;
+            return used == count ? ids : ids[..(int)used];
+        }
+        catch (EntryPointNotFoundException) { return null; }
+    }
+
+    public static IReadOnlyList<int>? MapCpuSetIdsToLogicalIndices(IReadOnlyList<uint>? ids, CpuTopology? topology)
+    {
+        if (ids == null) return null;
+        if (ids.Count == 0) return Array.Empty<int>();
+        if (topology == null) return null;
+        var lookup = new Dictionary<uint, int>();
+        foreach (var core in topology.Cores)
+            if (!lookup.TryAdd(core.CpuSetId, core.LogicalIndex)) return null;
+        var result = new int[ids.Count];
+        for (int i = 0; i < ids.Count; i++)
+            if (!lookup.TryGetValue(ids[i], out result[i])) return null;
+        return result;
     }
 
     private async Task WorkerLoopAsync(CancellationToken ct)

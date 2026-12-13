@@ -6,6 +6,8 @@ using CoreSpec.Telemetry;
 
 namespace CoreSpec.Control;
 
+public sealed record GpuPriorityCapability(int? GpuPriority, bool Supported, string Reason, int NtStatus = 0);
+
 /// <summary>
 /// Hardened process controller implementing single-handle TOCTOU protection,
 /// L3 static + dynamic IsProcessCritical + self/WebView2 guardrails,
@@ -13,29 +15,47 @@ namespace CoreSpec.Control;
 /// </summary>
 public sealed class ProcessController
 {
+    internal delegate int D3dGetPriorityDelegate(IntPtr hProcess, out D3DKMT_SCHEDULINGPRIORITYCLASS priority);
+    internal delegate int D3dSetPriorityDelegate(IntPtr hProcess, D3DKMT_SCHEDULINGPRIORITYCLASS priority);
+
     private readonly SuspendedLedgerStore _ledger;
     private readonly BoundedLogger _logger;
     private readonly Func<IReadOnlySet<uint>> _ownedPidsProvider;
+    private readonly D3dGetPriorityDelegate _d3dGetGpuPriority;
+    private readonly D3dSetPriorityDelegate _d3dSetGpuPriority;
     private readonly uint _selfPid = (uint)Environment.ProcessId;
 
     public ProcessController(
         SuspendedLedgerStore ledger,
         BoundedLogger logger,
         Func<IReadOnlySet<uint>>? ownedPidsProvider = null)
+        : this(ledger, logger, ownedPidsProvider,
+            D3dKmtApi.D3DKMTGetProcessSchedulingPriorityClass,
+            D3dKmtApi.D3DKMTSetProcessSchedulingPriorityClass) { }
+
+    internal ProcessController(
+        SuspendedLedgerStore ledger,
+        BoundedLogger logger,
+        Func<IReadOnlySet<uint>>? ownedPidsProvider,
+        D3dGetPriorityDelegate d3dGetGpuPriority,
+        D3dSetPriorityDelegate d3dSetGpuPriority)
     {
         _ledger = ledger;
         _logger = logger;
         _ownedPidsProvider = ownedPidsProvider ?? (() => new HashSet<uint> { _selfPid });
+        _d3dGetGpuPriority = d3dGetGpuPriority;
+        _d3dSetGpuPriority = d3dSetGpuPriority;
     }
 
     public SuspendedLedgerStore Ledger => _ledger;
 
-    public ControlActionResult SuspendProcess(uint pid, long expectedCreateTime, string? hintName = null)
+    public ControlActionResult SuspendProcess(uint pid, long expectedCreateTime, string? hintName = null,
+        bool failClosed = false, bool requireSameUserMediumIl = false)
     {
         var openErr = OpenVerifiedProcess(
             pid, expectedCreateTime, hintName,
             NativeConstants.PROCESS_SUSPEND_RESUME,
-            out IntPtr hProc, out string actualName);
+            out IntPtr hProc, out string actualName, failClosed, requireSameUserMediumIl);
 
         if (openErr != null) return openErr;
 
@@ -60,13 +80,14 @@ public sealed class ProcessController
         }
     }
 
-    public ControlActionResult ResumeProcess(uint pid, long expectedCreateTime, string? hintName = null)
+    public ControlActionResult ResumeProcess(uint pid, long expectedCreateTime, string? hintName = null,
+        bool failClosed = false, bool requireSameUserMediumIl = false)
     {
         // Note: Resume still verifies (pid, createTime) on same handle to prevent resuming wrong reused PID
         var openErr = OpenVerifiedProcess(
             pid, expectedCreateTime, hintName,
             NativeConstants.PROCESS_SUSPEND_RESUME,
-            out IntPtr hProc, out string actualName);
+            out IntPtr hProc, out string actualName, failClosed, requireSameUserMediumIl);
 
         if (openErr != null) return openErr;
 
@@ -93,13 +114,13 @@ public sealed class ProcessController
 
     public int GetCachedSuspendedCount() => _ledger.GetCachedCount();
 
-    public IReadOnlyList<SuspendedLedgerEntry> GetAliveSuspendedLedger(IReadOnlyList<ProcessEntry>? aliveProcesses = null) =>
-        _ledger.GetAliveSuspendedEntries(aliveProcesses);
+    public IReadOnlyList<SuspendedLedgerEntry> GetAliveSuspendedLedger(IReadOnlyList<ProcessEntry>? aliveProcesses = null, long? snapshotTimestampTicks = null) =>
+        _ledger.GetAliveSuspendedEntries(aliveProcesses, snapshotTimestampTicks);
 
-    public IReadOnlyList<SuspendedLedgerEntry> ReconcileSuspendedLedger(IReadOnlyList<ProcessEntry> aliveProcesses) =>
-        _ledger.ReconcileAlive(aliveProcesses);
+    public IReadOnlyList<SuspendedLedgerEntry> ReconcileSuspendedLedger(IReadOnlyList<ProcessEntry> aliveProcesses, long? snapshotTimestampTicks = null) =>
+        _ledger.ReconcileAlive(aliveProcesses, snapshotTimestampTicks);
 
-    public ControlActionResult ResumeAllFromLedger()
+    public ControlActionResult ResumeAllFromLedger(bool failClosed = false, bool requireSameUserMediumIl = false)
     {
         var entries = _ledger.GetAliveSuspendedEntries();
         if (entries.Count == 0)
@@ -111,7 +132,7 @@ public sealed class ProcessController
 
         foreach (var e in entries)
         {
-            var r = ResumeProcess(e.Pid, e.CreateTime, e.Name);
+            var r = ResumeProcess(e.Pid, e.CreateTime, e.Name, failClosed, requireSameUserMediumIl);
             if (r.Ok) okCount++;
             else failCount++;
             details.Add(new { e.Pid, e.Name, r.Ok, r.ErrorCode, r.Message });
@@ -122,12 +143,13 @@ public sealed class ProcessController
             : ControlActionResult.Fail("PARTIAL_RESUME", 0, $"已恢复 {okCount} 个，{failCount} 个恢复失败。", new { resumed = okCount, failed = failCount, details });
     }
 
-    public ControlActionResult TerminateProcess(uint pid, long expectedCreateTime, string? hintName = null)
+    public ControlActionResult TerminateProcess(uint pid, long expectedCreateTime, string? hintName = null,
+        bool failClosed = false, bool requireSameUserMediumIl = false)
     {
         var openErr = OpenVerifiedProcess(
             pid, expectedCreateTime, hintName,
             NativeConstants.PROCESS_TERMINATE,
-            out IntPtr hProc, out string actualName);
+            out IntPtr hProc, out string actualName, failClosed, requireSameUserMediumIl);
 
         if (openErr != null) return openErr;
 
@@ -154,7 +176,8 @@ public sealed class ProcessController
         }
     }
 
-    public ControlActionResult TerminateProcessTree(uint rootPid, long rootCreateTime, string? hintName = null)
+    public ControlActionResult TerminateProcessTree(uint rootPid, long rootCreateTime, string? hintName = null,
+        bool failClosed = false, bool requireSameUserMediumIl = false)
     {
         if (rootCreateTime <= 0)
             return ControlActionResult.Fail("INVALID_IDENTITY", 0, "缺少进程创建时间指纹，拒绝执行结束进程树。");
@@ -212,7 +235,7 @@ public sealed class ProcessController
 
         foreach (var node in orderedTargets)
         {
-            var r = TerminateProcess(node.Pid, node.CreateTime, node.Name);
+            var r = TerminateProcess(node.Pid, node.CreateTime, node.Name, failClosed, requireSameUserMediumIl);
             if (r.Ok) okCount++;
             else failCount++;
             results.Add(new TreeKillNodeResult(node.Pid, node.Name, r.Ok, r.ErrorCode, r.Message));
@@ -223,12 +246,13 @@ public sealed class ProcessController
             : ControlActionResult.Fail("PARTIAL_TREE_KILL", 0, $"进程树结束完成：成功 {okCount} 个，拦截或失败 {failCount} 个。", new { okCount, failCount, nodes = results });
     }
 
-    public ControlActionResult RestartExplorer(uint pid, long expectedCreateTime)
+    public ControlActionResult RestartExplorer(uint pid, long expectedCreateTime,
+        bool failClosed = false, bool requireSameUserMediumIl = false)
     {
         var openErr = OpenVerifiedProcess(
             pid, expectedCreateTime, "explorer.exe",
             NativeConstants.PROCESS_TERMINATE,
-            out IntPtr hProc, out string actualName);
+            out IntPtr hProc, out string actualName, failClosed, requireSameUserMediumIl);
 
         if (openErr != null) return openErr;
 
@@ -244,11 +268,37 @@ public sealed class ProcessController
                     return ControlActionResult.Fail("NOT_EXPLORER", 0, $"仅允许对桌面资源管理器 explorer.exe 执行重启（实际进程为 {actualName}）。");
                 }
 
-                // Step 1 (Clone BEFORE Terminate): while old explorer.exe is still alive, clone its Medium-IL primary token
-                // using the already-verified handle (bypasses TokenLinkedToken 1346 and handles disabled UAC / distinct shell desktop).
+                // Step 1 (Acquire & Verify Medium-IL primary token BEFORE Terminate):
+                // Fail-closed BEFORE killing the user's desktop shell if a verified same-user/same-session Medium-IL token cannot be secured.
                 if (isElevated)
                 {
-                    hMediumPrimary = TryClonePrimaryTokenFromProcess(hProc, _logger);
+                    IntPtr cloned = TryClonePrimaryTokenFromProcess(hProc, _logger);
+                    if (cloned != IntPtr.Zero)
+                    {
+                        if (VerifyToken(cloned, exactMedium: true))
+                        {
+                            hMediumPrimary = cloned;
+                        }
+                        else
+                        {
+                            _logger.Warn("Control", "RestartExplorer cloned token failed strict same-user/same-session/Medium-IL verification.");
+                            Kernel32Api.CloseHandle(cloned);
+                        }
+                    }
+
+                    if (hMediumPrimary == IntPtr.Zero)
+                    {
+                        TryAcquireVerifiedMediumToken(out hMediumPrimary, out _);
+                    }
+
+                    if (hMediumPrimary == IntPtr.Zero)
+                    {
+                        _logger.Warn("Control", "RestartExplorer aborted BEFORE terminate: no verified Medium-IL primary token available.");
+                        return ControlActionResult.Fail(
+                            "EXPLORER_DEELEVATE_FAILED",
+                            0,
+                            "未能获取通过同用户、同会话及标准权限核验的脱权令牌，已中止操作（未关闭当前桌面资源管理器）。");
+                    }
                 }
 
                 if (!Kernel32Api.TerminateProcess(hProc, 0))
@@ -285,16 +335,23 @@ public sealed class ProcessController
                 else
                 {
                     // NEVER launch explorer.exe directly as High-IL!
-                    if (hMediumPrimary == IntPtr.Zero)
+                    if (hMediumPrimary == IntPtr.Zero || !VerifyToken(hMediumPrimary, exactMedium: true))
                     {
-                        _logger.Warn("Control", "RestartExplorer de-elevate token unavailable; instructing user to launch via Ctrl+Shift+Esc.");
+                        _logger.Warn("Control", "RestartExplorer de-elevate token unavailable or failed re-verification; instructing user to launch via Ctrl+Shift+Esc.");
                         return ControlActionResult.Fail(
                             "EXPLORER_DEELEVATE_FAILED",
                             0,
-                            "已关闭旧的桌面资源管理器，但未能提取标准权限令牌。为保障系统安全，请按 Ctrl+Shift+Esc 打开任务管理器，点击「运行新任务」并输入 explorer.exe 启动。");
+                            "已关闭旧的桌面资源管理器，但未能核验标准权限令牌。为保障系统安全，请按 Ctrl+Shift+Esc 打开任务管理器，点击「运行新任务」并输入 explorer.exe 启动。");
                     }
 
-                    TokenPrivilegeHelper.TryEnablePrivilege(TokenPrivilegeHelper.SeImpersonatePrivilege, _logger);
+                    if (!TokenPrivilegeHelper.TryEnablePrivilege(TokenPrivilegeHelper.SeImpersonatePrivilege, _logger))
+                    {
+                        _logger.Warn("Control", "RestartExplorer failed to enable SeImpersonatePrivilege before de-elevated relaunch.");
+                        return ControlActionResult.Fail(
+                            "EXPLORER_DEELEVATE_FAILED",
+                            1314,
+                            "已关闭旧的桌面资源管理器，但未能启用模拟权限以标准权限拉起桌面。请按 Ctrl+Shift+Esc 打开任务管理器，点击「运行新任务」并输入 explorer.exe 启动。");
+                    }
                     if (!TryLaunchWithToken(hMediumPrimary, explorerExe, out int launchErr))
                     {
                         _logger.Warn("Control", $"CreateProcessWithTokenW(explorer.exe) failed win32={launchErr}");
@@ -320,7 +377,8 @@ public sealed class ProcessController
         }
     }
 
-    public ControlActionResult SetAffinity(uint pid, long expectedCreateTime, ulong requestedMask, string? hintName = null)
+    public ControlActionResult SetAffinity(uint pid, long expectedCreateTime, ulong requestedMask, string? hintName = null,
+        bool failClosed = false, bool requireSameUserMediumIl = false, ushort? expectedGroup = null)
     {
         if (requestedMask == 0)
             return ControlActionResult.Fail("INVALID_MASK", 0, "CPU 亲和性掩码不能为 0，至少需勾选 1 颗核心。");
@@ -328,12 +386,31 @@ public sealed class ProcessController
         var openErr = OpenVerifiedProcess(
             pid, expectedCreateTime, hintName,
             NativeConstants.PROCESS_SET_INFORMATION,
-            out IntPtr hProc, out string actualName);
+            out IntPtr hProc, out string actualName, failClosed, requireSameUserMediumIl);
 
         if (openErr != null) return openErr;
 
         try
         {
+            ushort groupCount = 16;
+            ushort[] groups = new ushort[16];
+            if (!Kernel32Api.GetProcessGroupAffinity(hProc, ref groupCount, groups))
+            {
+                int grpErr = Marshal.GetLastWin32Error();
+                if (grpErr == 122)
+                    return ControlActionResult.Fail("AFFINITY_MULTI_GROUP", grpErr, "目标进程跨多个处理器组，硬亲和性掩码不适用，请改用 CPU Sets 软亲和性。");
+                if (expectedGroup.HasValue)
+                    return ControlActionResult.Fail("AFFINITY_GROUP_MISMATCH", grpErr, "无法核验目标进程所属处理器组，请改用 CPU Sets 软亲和性。");
+            }
+            else if (groupCount > 1)
+            {
+                return ControlActionResult.Fail("AFFINITY_MULTI_GROUP", 0, "目标进程跨多个处理器组，硬亲和性掩码不适用，请改用 CPU Sets 软亲和性。");
+            }
+            else if (expectedGroup.HasValue && (groupCount != 1 || groups[0] != expectedGroup.Value))
+            {
+                return ControlActionResult.Fail("AFFINITY_GROUP_MISMATCH", 0, $"目标进程所属处理器组与规则不符（预期组 {expectedGroup.Value}），请改用 CPU Sets 软亲和性。");
+            }
+
             if (!Kernel32Api.GetProcessAffinityMask(hProc, out _, out nuint sysMask))
             {
                 int err = Marshal.GetLastWin32Error();
@@ -341,11 +418,12 @@ public sealed class ProcessController
                     err == 5 ? $"无权读取 {actualName} (PID {pid}) 的处理器核心分配。" : "读取系统处理器核心掩码失败。");
             }
 
-            ulong effectiveReq = requestedMask & (ulong)sysMask;
-            if (effectiveReq == 0)
+            if ((requestedMask & (ulong)sysMask) != requestedMask)
             {
-                return ControlActionResult.Fail("INVALID_MASK", 0, $"所选核心掩码 0x{requestedMask:X} 与系统可用掩码 0x{(ulong)sysMask:X} 无交集。");
+                return ControlActionResult.Fail("INVALID_MASK", 0, $"所选核心掩码 0x{requestedMask:X} 超出当前处理器组可用掩码 0x{(ulong)sysMask:X}，请改用 CPU Sets 或调整核心选择。");
             }
+
+            ulong effectiveReq = requestedMask;
 
             if (!Kernel32Api.SetProcessAffinityMask(hProc, (nuint)effectiveReq))
             {
@@ -356,18 +434,21 @@ public sealed class ProcessController
 
             // Mandatory readback verification
             ulong readbackMask = effectiveReq;
-            if (Kernel32Api.GetProcessAffinityMask(hProc, out nuint actualMask, out nuint actualSysMask))
+            bool readbackVerified = Kernel32Api.GetProcessAffinityMask(hProc, out nuint actualMask, out nuint actualSysMask);
+            if (readbackVerified)
             {
                 readbackMask = actualMask;
                 sysMask = actualSysMask;
             }
 
-            _logger.Info("Control", $"SetAffinity pid={pid} name={actualName} req=0x{effectiveReq:X} readback=0x{readbackMask:X}");
+            _logger.Info("Control", $"SetAffinity pid={pid} name={actualName} req=0x{effectiveReq:X} verified={readbackVerified} actual=0x{actualMask:X}");
             return ControlActionResult.Success(
+                !readbackVerified ? "CPU 亲和性已提交设定但回读核验受限。" :
                 $"已更新 {actualName} (PID {pid}) CPU 亲和性（生效掩码 0x{readbackMask:X}）。",
                 new
                 {
                     pid,
+                    readbackVerified,
                     affinityMask = readbackMask.ToString(CultureInfo.InvariantCulture),
                     systemAffinityMask = ((ulong)sysMask).ToString(CultureInfo.InvariantCulture)
                 });
@@ -378,12 +459,13 @@ public sealed class ProcessController
         }
     }
 
-    public ControlActionResult SetEcoMode(uint pid, long expectedCreateTime, bool enable, string? hintName = null)
+    public ControlActionResult SetEcoMode(uint pid, long expectedCreateTime, bool enable, string? hintName = null,
+        bool failClosed = false, bool requireSameUserMediumIl = false)
     {
         var openErr = OpenVerifiedProcess(
             pid, expectedCreateTime, hintName,
             NativeConstants.PROCESS_SET_INFORMATION,
-            out IntPtr hProc, out string actualName);
+            out IntPtr hProc, out string actualName, failClosed, requireSameUserMediumIl);
 
         if (openErr != null) return openErr;
 
@@ -452,7 +534,8 @@ public sealed class ProcessController
         }
     }
 
-    public ControlActionResult SetPriority(uint pid, long expectedCreateTime, string level, string? hintName = null)
+    public ControlActionResult SetPriority(uint pid, long expectedCreateTime, string level, string? hintName = null,
+        bool failClosed = false, bool requireSameUserMediumIl = false)
     {
         uint requestedClass = (level ?? "").Trim().ToLowerInvariant() switch
         {
@@ -468,25 +551,29 @@ public sealed class ProcessController
         if (requestedClass == 0)
             return ControlActionResult.Fail("INVALID_PRIORITY", 0, $"不支持的优先级档位：{level}");
 
-        if (requestedClass == NativeConstants.REALTIME_PRIORITY_CLASS && TokenPrivilegeHelper.IsCurrentProcessElevated())
-        {
-            TokenPrivilegeHelper.TryEnablePrivilege(TokenPrivilegeHelper.SeIncreaseBasePriorityPrivilege, _logger);
-        }
-
         var openErr = OpenVerifiedProcess(
             pid, expectedCreateTime, hintName,
             NativeConstants.PROCESS_SET_INFORMATION,
-            out IntPtr hProc, out string actualName);
+            out IntPtr hProc, out string actualName, failClosed, requireSameUserMediumIl);
 
         if (openErr != null) return openErr;
 
         try
         {
-            if (!Kernel32Api.SetPriorityClass(hProc, requestedClass))
+            (bool setOk, int setErr) = requestedClass == NativeConstants.REALTIME_PRIORITY_CLASS
+                ? TokenPrivilegeHelper.RunWithThreadPrivilege(
+                    TokenPrivilegeHelper.SeIncreaseBasePriorityPrivilege,
+                    _ =>
+                    {
+                        bool ok = Kernel32Api.SetPriorityClass(hProc, requestedClass);
+                        return (ok, ok ? 0 : Marshal.GetLastWin32Error());
+                    }, _logger)
+                : Kernel32Api.SetPriorityClass(hProc, requestedClass) ? (true, 0) : (false, Marshal.GetLastWin32Error());
+
+            if (!setOk)
             {
-                int err = Marshal.GetLastWin32Error();
-                return ControlActionResult.Fail(err == 5 ? "ACCESS_DENIED" : "WIN32_ERROR", err,
-                    err == 5 ? $"无权调整 {actualName} (PID {pid}) 的优先级。" : $"调整 {actualName} (PID {pid}) 优先级失败。");
+                return ControlActionResult.Fail(setErr == 5 ? "ACCESS_DENIED" : "WIN32_ERROR", setErr,
+                    setErr == 5 ? $"无权调整 {actualName} (PID {pid}) 的优先级。" : $"调整 {actualName} (PID {pid}) 优先级失败。");
             }
 
             // Mandatory readback to honestly report silent kernel downgrade (e.g. REALTIME -> HIGH without SeIncreaseBasePriorityPrivilege)
@@ -513,6 +600,225 @@ public sealed class ProcessController
             Kernel32Api.CloseHandle(hProc);
         }
     }
+
+    private ControlActionResult ApplyVerified(uint pid, long expectedCreateTime, string? hintName,
+        bool failClosed, bool requireSameUserMediumIl, uint access, Func<IntPtr, ControlActionResult> apply)
+    {
+        var error = OpenVerifiedProcess(pid, expectedCreateTime, hintName, access, out var process,
+            out _, failClosed, requireSameUserMediumIl);
+        if (error != null) return error;
+        try { return apply(process); }
+        catch (EntryPointNotFoundException)
+        {
+            return ControlActionResult.Fail("UNSUPPORTED", 127, "当前系统不支持此操作。");
+        }
+        finally { Kernel32Api.CloseHandle(process); }
+    }
+
+    private static ControlActionResult WriteFailed(string action)
+    {
+        int error = Marshal.GetLastWin32Error();
+        return ControlActionResult.Fail(error == NativeConstants.ERROR_ACCESS_DENIED ? "ACCESS_DENIED" : "WIN32_ERROR",
+            error, $"{action}失败（Win32 {error}）。");
+    }
+
+    public ControlActionResult SetCpuSets(uint pid, long expectedCreateTime, IReadOnlyList<uint>? cpuSetIds,
+        string? hintName = null, bool failClosed = false, bool requireSameUserMediumIl = false)
+    {
+        var requested = cpuSetIds?.Distinct().ToArray() ?? Array.Empty<uint>();
+        return ApplyVerified(pid, expectedCreateTime, hintName, failClosed, requireSameUserMediumIl,
+            NativeConstants.PROCESS_SET_LIMITED_INFORMATION, process =>
+            {
+                bool clear = requested.Length == 0;
+                if (!Kernel32Api.SetProcessDefaultCpuSets(process, clear ? null : requested, (uint)requested.Length))
+                    return WriteFailed("设置 CPU Sets");
+                var actual = ProcessMetadataCache.QueryDefaultCpuSets(process);
+                bool verified = actual != null && requested.ToHashSet().SetEquals(actual);
+                string message = actual == null ? "CPU Sets 已提交设定但回读核验受限。" :
+                    !verified ? "CPU Sets 回读与请求不一致。" : clear ? "已清除 CPU Sets。" : "已设置 CPU Sets。";
+                return ControlActionResult.Success(message + "硬亲和性优先于 CPU Sets。",
+                    new { pid, cpuSetIds = actual ?? requested, cleared = (actual ?? requested).Length == 0, readbackVerified = verified });
+            });
+    }
+
+    public unsafe ControlActionResult SetIoPriority(uint pid, long expectedCreateTime, int ioPriority,
+        string? hintName = null, bool failClosed = false, bool requireSameUserMediumIl = false)
+    {
+        if (ioPriority is < 0 or > 3)
+            return ControlActionResult.Fail("INVALID_IO_PRIORITY", 0, "I/O 优先级仅允许 0 至 3。");
+        return ApplyVerified(pid, expectedCreateTime, hintName, failClosed, requireSameUserMediumIl,
+            NativeConstants.PROCESS_SET_INFORMATION, process =>
+            {
+                int CallSet()
+                {
+                    int value = ioPriority;
+                    return NtApi.NtSetInformationProcess(process, NativeConstants.ProcessIoPriority, (IntPtr)(&value), sizeof(int));
+                }
+                int status = ioPriority == 3
+                    ? TokenPrivilegeHelper.RunWithThreadPrivilege(TokenPrivilegeHelper.SeIncreaseBasePriorityPrivilege, _ => CallSet(), _logger)
+                    : CallSet();
+                if (status != 0)
+                    return ControlActionResult.Fail("NTSTATUS_FAILED", status, $"设置 I/O 优先级失败（NTSTATUS 0x{status:X8}）。");
+                int? actual = ProcessMetadataCache.QueryIoPriority(process);
+                bool? downgraded = actual.HasValue ? actual < ioPriority : null;
+                string message = actual == null ? "I/O 优先级已提交设定但回读核验受限。" :
+                    downgraded == true ? $"I/O 优先级由请求值 {ioPriority} 降至 {actual}。" : $"I/O 优先级实际为 {actual}。";
+                return ControlActionResult.Success(message, new { pid, requestedIoPriority = ioPriority,
+                    actualIoPriority = actual, downgraded, readbackVerified = actual.HasValue });
+            });
+    }
+
+    public GpuPriorityCapability InspectGpuPriorityCapability(uint pid, long expectedCreateTime)
+    {
+        if (pid <= 4 || IsSelfOrOwned(pid)) return new(null, false, "protected");
+        // Verified on Windows 11 dxgkrnl: D3DKMTGetProcessSchedulingPriorityClass requires 0x0600 (0x0400/0x1000 return STATUS_ACCESS_DENIED).
+        var err = OpenVerifiedProcess(pid, expectedCreateTime, null,
+            NativeConstants.PROCESS_QUERY_INFORMATION | NativeConstants.PROCESS_SET_INFORMATION,
+            out IntPtr hProc, out _, failClosedOnUnknownCritical: true, requireSameUserMediumIl: false,
+            protectGpu: true, useExactAccessMask: true);
+        if (err != null)
+        {
+            string reason = err.ErrorCode switch
+            {
+                "BLOCKED_SELF" or "BLOCKED_L3" or "BLOCKED_PROTECTED" or "CRITICAL_CHECK_FAILED" or "IDENTITY_UNVERIFIED" => "protected",
+                "ACCESS_DENIED" => "access_denied",
+                _ => "unknown"
+            };
+            return new(null, false, reason, err.Win32Error);
+        }
+        try
+        {
+            int nt = _d3dGetGpuPriority(hProc, out var current);
+            return nt switch
+            {
+                NativeConstants.STATUS_SUCCESS => new((int)current, true, "ok", 0),
+                NativeConstants.STATUS_ACCESS_DENIED or NativeConstants.STATUS_PRIVILEGE_NOT_HELD => new(null, false, "access_denied", nt),
+                _ => new(null, false, "unsupported", nt)
+            };
+        }
+        catch (EntryPointNotFoundException) { return new(null, false, "unsupported", 127); }
+        finally { Kernel32Api.CloseHandle(hProc); }
+    }
+
+    public ControlActionResult SetGpuPriority(uint pid, long expectedCreateTime, int level,
+        bool confirmedRealtime = false, string? displayName = null, bool requireSameUserMediumIl = false)
+    {
+        if (level is < 0 or > 5)
+            return ControlActionResult.Fail("INVALID_GPU_PRIORITY", 0, "GPU 调度优先级仅允许 0 至 5。");
+        if (level == 5 && !confirmedRealtime)
+            return ControlActionResult.Fail("CONFIRMATION_REQUIRED", 0, "设置实时 GPU 调度优先级需要二次确认。");
+
+        // Never trust caller displayName for protection decisions; OpenVerifiedProcess verifies real image on handle.
+        var openErr = OpenVerifiedProcess(pid, expectedCreateTime, null,
+            NativeConstants.PROCESS_SET_INFORMATION | NativeConstants.PROCESS_QUERY_INFORMATION,
+            out IntPtr hProc, out string actualName, failClosedOnUnknownCritical: true,
+            requireSameUserMediumIl: requireSameUserMediumIl, protectGpu: true, useExactAccessMask: true);
+        if (openErr != null) return openErr;
+
+        try
+        {
+            int prevNt = _d3dGetGpuPriority(hProc, out var prevEnum);
+            int? previousPriority = prevNt == NativeConstants.STATUS_SUCCESS ? (int)prevEnum : null;
+            var targetEnum = (D3DKMT_SCHEDULINGPRIORITYCLASS)level;
+
+            int setNt = level >= 4
+                ? TokenPrivilegeHelper.RunWithThreadPrivilege(
+                    TokenPrivilegeHelper.SeIncreaseBasePriorityPrivilege,
+                    acquired => acquired ? _d3dSetGpuPriority(hProc, targetEnum) : NativeConstants.STATUS_PRIVILEGE_NOT_HELD,
+                    _logger)
+                : _d3dSetGpuPriority(hProc, targetEnum);
+
+            if (setNt != NativeConstants.STATUS_SUCCESS)
+            {
+                string code = setNt switch
+                {
+                    NativeConstants.STATUS_PRIVILEGE_NOT_HELD => "PRIVILEGE_NOT_HELD",
+                    NativeConstants.STATUS_ACCESS_DENIED => "ACCESS_DENIED",
+                    NativeConstants.STATUS_NOT_SUPPORTED or NativeConstants.STATUS_INVALID_PARAMETER => "UNSUPPORTED",
+                    _ => "ACCESS_DENIED"
+                };
+                string msg = code switch
+                {
+                    "PRIVILEGE_NOT_HELD" => $"设置 {actualName} (PID {pid}) 的高/实时 GPU 优先级需要管理员及提高基优先级权限。",
+                    "UNSUPPORTED" => $"当前显卡驱动或系统不支持调整 {actualName} (PID {pid}) 的 GPU 调度优先级。",
+                    _ => $"系统拒绝调整 {actualName} (PID {pid}) 的 GPU 调度优先级。"
+                };
+                _logger.Warn("Control", $"SetGpuPriority failed pid={pid} name={actualName} req={level} ntstatus=0x{setNt:X8}");
+                return ControlActionResult.Fail(code, setNt, msg, new { pid, requestedPriority = level, previousPriority, priority = previousPriority, readbackVerified = false, downgraded = false, ntStatus = setNt });
+            }
+
+            int rbNt = _d3dGetGpuPriority(hProc, out var rbEnum);
+            if (rbNt != NativeConstants.STATUS_SUCCESS)
+            {
+                _logger.Warn("Control", $"SetGpuPriority readback failed pid={pid} name={actualName} req={level} rbNt=0x{rbNt:X8}");
+                return ControlActionResult.Fail("READBACK_UNVERIFIED", rbNt,
+                    $"已提交 {actualName} (PID {pid}) GPU 优先级设定，但同句柄回读失败，未确认生效档位。",
+                    new { pid, requestedPriority = level, previousPriority, priority = (int?)null, readbackVerified = false, downgraded = false, ntStatus = rbNt });
+            }
+
+            int actual = (int)rbEnum;
+            bool downgraded = actual != level;
+            _logger.Info("Control", $"SetGpuPriority pid={pid} name={actualName} prev={previousPriority} req={level} actual={actual}");
+            string okMsg = downgraded
+                ? $"已设置 {actualName} (PID {pid}) GPU 优先级，系统按权限实际生效为档位 {actual}。"
+                : $"已将 {actualName} (PID {pid}) GPU 调度优先级调整为档位 {actual}。";
+            return ControlActionResult.Success(okMsg, new
+            {
+                pid, requestedPriority = level, previousPriority, priority = actual,
+                readbackVerified = true, downgraded, ntStatus = 0
+            });
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return ControlActionResult.Fail("UNSUPPORTED", 127, "当前系统不支持 WDDM GPU 调度优先级控制。");
+        }
+        finally { Kernel32Api.CloseHandle(hProc); }
+    }
+
+    public ControlActionResult SetMemoryPriority(uint pid, long expectedCreateTime, uint memoryPriority,
+        string? hintName = null, bool failClosed = false, bool requireSameUserMediumIl = false)
+    {
+        if (memoryPriority is < 1 or > 5)
+            return ControlActionResult.Fail("INVALID_MEMORY_PRIORITY", 0, "内存优先级仅允许 1 至 5。");
+        return ApplyVerified(pid, expectedCreateTime, hintName, failClosed, requireSameUserMediumIl,
+            NativeConstants.PROCESS_SET_INFORMATION, process =>
+            {
+                var info = new MEMORY_PRIORITY_INFORMATION { MemoryPriority = memoryPriority };
+                if (!Kernel32Api.SetProcessInformation(process, NativeConstants.ProcessMemoryPriority, ref info, sizeof(uint)))
+                    return WriteFailed("设置内存优先级");
+                int? actual = ProcessMetadataCache.QueryMemoryPriority(process);
+                return ControlActionResult.Success(actual == null ? "内存优先级已提交设定但回读核验受限。" :
+                    $"内存优先级实际为 {actual}。", new { pid, requestedMemoryPriority = memoryPriority,
+                        actualMemoryPriority = actual, readbackVerified = actual == memoryPriority });
+            });
+    }
+
+    public ControlActionResult SetPriorityBoost(uint pid, long expectedCreateTime, bool disableBoost,
+        string? hintName = null, bool failClosed = false, bool requireSameUserMediumIl = false) =>
+        ApplyVerified(pid, expectedCreateTime, hintName, failClosed, requireSameUserMediumIl,
+            NativeConstants.PROCESS_SET_INFORMATION, process =>
+            {
+                if (!Kernel32Api.SetProcessPriorityBoost(process, disableBoost))
+                    return WriteFailed("设置动态优先级提升");
+                bool? actual = ProcessMetadataCache.QueryPriorityBoostDisabled(process);
+                return ControlActionResult.Success(actual == null ? "动态优先级提升已提交设定但回读核验受限。" :
+                    actual.Value ? "动态优先级提升已禁用。" : "动态优先级提升已启用。",
+                    new { pid, priorityBoostDisabled = actual, readbackVerified = actual == disableBoost });
+            });
+
+    public ControlActionResult TrimWorkingSet(uint pid, long expectedCreateTime, string? hintName = null,
+        bool failClosed = false, bool requireSameUserMediumIl = false) =>
+        ApplyVerified(pid, expectedCreateTime, hintName, failClosed, requireSameUserMediumIl,
+            NativeConstants.PROCESS_SET_QUOTA, process =>
+            {
+                bool trimmed;
+                try { trimmed = Kernel32Api.K32EmptyWorkingSet(process); }
+                catch (EntryPointNotFoundException) { trimmed = false; }
+                if (!trimmed && !Kernel32Api.SetProcessWorkingSetSizeEx(process,
+                        unchecked((nuint)(-1)), unchecked((nuint)(-1)), 0))
+                    return WriteFailed("修剪工作集");
+                return ControlActionResult.Success("已提交工作集修剪。", new { pid, fallbackUsed = !trimmed });
+            });
 
     public unsafe string? TryResolveExePath(uint pid, long expectedCreateTime = 0)
     {
@@ -645,13 +951,17 @@ public sealed class ProcessController
         return _ownedPidsProvider().Contains(pid);
     }
 
-    private unsafe ControlActionResult? OpenVerifiedProcess(
+    private ControlActionResult? OpenVerifiedProcess(
         uint pid,
         long expectedCreateTime,
         string? hintName,
         uint actionAccess,
         out IntPtr hProc,
-        out string actualName)
+        out string actualName,
+        bool failClosedOnUnknownCritical = false,
+        bool requireSameUserMediumIl = false,
+        bool protectGpu = false,
+        bool useExactAccessMask = false)
     {
         hProc = IntPtr.Zero;
         actualName = hintName ?? $"PID {pid}";
@@ -672,7 +982,7 @@ public sealed class ProcessController
         }
 
         // Single-handle combined access mask: never open-verify-close-reopen!
-        uint combinedMask = NativeConstants.PROCESS_QUERY_LIMITED_INFORMATION | actionAccess;
+        uint combinedMask = useExactAccessMask ? actionAccess : (NativeConstants.PROCESS_QUERY_LIMITED_INFORMATION | actionAccess);
         IntPtr handle = Kernel32Api.OpenProcess(combinedMask, false, pid);
         if (handle == IntPtr.Zero)
         {
@@ -690,7 +1000,6 @@ public sealed class ProcessController
             if (!Kernel32Api.GetProcessTimes(handle, out var ct, out _, out _, out _))
             {
                 int err = Marshal.GetLastWin32Error();
-                Kernel32Api.CloseHandle(handle);
                 return ControlActionResult.Fail("VERIFY_TIME_FAILED", err, $"无法核对进程 {actualName} (PID {pid}) 的启动时间，已中止操作。");
             }
 
@@ -698,43 +1007,268 @@ public sealed class ProcessController
             if (actualCt != expectedCreateTime)
             {
                 _logger.Warn("Control", $"PID_REUSED pid={pid} name={actualName} expectedCt={expectedCreateTime} actualCt={actualCt} diff={actualCt - expectedCreateTime}");
-                Kernel32Api.CloseHandle(handle);
                 return ControlActionResult.Fail("PID_REUSED", 0, $"防误杀拦截：进程号 {pid} 已被其他新进程复用，已中止本次操作。");
             }
 
-            // 2. Verify dynamic kernel critical status on the EXACT SAME handle
-            if (Kernel32Api.IsProcessCritical(handle, out bool isCritical) && isCritical)
+            bool known, isCritical;
+            try { known = Kernel32Api.IsProcessCritical(handle, out isCritical); }
+            catch (EntryPointNotFoundException)
             {
-                Kernel32Api.CloseHandle(handle);
-                return ControlActionResult.Fail("BLOCKED_L3", 0, $"安全保护拦截：进程 {actualName} (PID {pid}) 为系统关键进程，强行结束会导致系统异常。");
+                return ControlActionResult.Fail("CRITICAL_CHECK_FAILED", 127, "系统无法核验关键进程状态，已拒绝操作。");
+            }
+            if (!known && failClosedOnUnknownCritical)
+                return ControlActionResult.Fail("CRITICAL_CHECK_FAILED", Marshal.GetLastWin32Error(), "无法确认进程是否为系统关键进程，已拒绝操作。");
+            if (known && isCritical)
+                return ControlActionResult.Fail("BLOCKED_L3", 0, $"安全保护拦截：{actualName} (PID {pid}) 为系统关键进程。");
+
+            string? image = ReadImage(handle);
+            string? fileName = Path.GetFileName(image);
+            if (string.IsNullOrWhiteSpace(fileName))
+            {
+                if (protectGpu)
+                    return ControlActionResult.Fail("BLOCKED_PROTECTED", 0, "无法核验进程真实映像名，GPU 调度保护已拒绝操作。");
+                if (failClosedOnUnknownCritical)
+                    return ControlActionResult.Fail("IDENTITY_UNVERIFIED", 0, "无法核验进程实名，已拒绝操作。");
+            }
+            else
+            {
+                actualName = fileName;
+                if (ProcessClassifier.IsStaticL3(pid, actualName))
+                    return ControlActionResult.Fail("BLOCKED_L3", 0, $"安全保护拦截：{actualName} (PID {pid}) 为受保护系统核心进程。");
+                if (protectGpu && ProcessClassifier.IsGpuPriorityProtected(pid, actualName))
+                    return ControlActionResult.Fail("BLOCKED_PROTECTED", 0, $"安全保护拦截：禁止调整受保护音视频/系统进程 {actualName} (PID {pid}) 的 GPU 优先级。");
             }
 
-            // 3. Re-verify real executable image name on the EXACT SAME handle (prevents caller spoofing hintName to bypass dwm.exe lock)
-            char* buf = stackalloc char[1024];
-            uint len = 1024;
-            if (Kernel32Api.QueryFullProcessImageNameW(handle, 0, buf, ref len) && len > 0)
-            {
-                string fullPath = new string(buf, 0, (int)len);
-                string fileName = Path.GetFileName(fullPath);
-                if (!string.IsNullOrEmpty(fileName))
-                {
-                    actualName = fileName;
-                    if (ProcessClassifier.IsStaticL3(pid, actualName))
-                    {
-                        Kernel32Api.CloseHandle(handle);
-                        return ControlActionResult.Fail("BLOCKED_L3", 0, $"安全保护拦截：实名核验显示该进程为受保护系统核心进程 {actualName} (PID {pid})。");
-                    }
-                }
-            }
+            if (requireSameUserMediumIl && !IsAllowedTarget(handle, pid))
+                return ControlActionResult.Fail("BLOCKED_CROSS_IL_BOUNDARY", 0, "用户、会话或完整性级别不符合治理边界，或无法核实。");
 
             hProc = handle;
             return null;
         }
-        catch
+        finally
         {
-            Kernel32Api.CloseHandle(handle);
-            throw;
+            if (hProc == IntPtr.Zero) Kernel32Api.CloseHandle(handle);
         }
+    }
+
+    private static unsafe string? ReadImage(IntPtr process)
+    {
+        char* buffer = stackalloc char[1024];
+        uint length = 1024;
+        return Kernel32Api.QueryFullProcessImageNameW(process, 0, buffer, ref length) && length > 0
+            ? new string(buffer, 0, (int)length) : null;
+    }
+
+    private static bool IsAllowedTarget(IntPtr process, uint pid)
+    {
+        if (!Kernel32Api.ProcessIdToSessionId(pid, out uint session) ||
+            !Kernel32Api.ProcessIdToSessionId((uint)Environment.ProcessId, out uint current) ||
+            session != current || !Advapi32Api.OpenProcessToken(process, NativeConstants.TOKEN_QUERY, out var token))
+            return false;
+        try { return VerifyToken(token, exactMedium: false); }
+        finally { Kernel32Api.CloseHandle(token); }
+    }
+
+    private static unsafe bool ReadTokenNumber(IntPtr token, int info, out uint value)
+    {
+        uint number = 0;
+        bool ok = Advapi32Api.GetTokenInformation(token, info, (IntPtr)(&number), sizeof(uint), out uint size);
+        value = number;
+        return ok && size == sizeof(uint);
+    }
+
+    private static unsafe string? ReadUserSid(IntPtr token)
+    {
+        // TOKEN_USER plus SECURITY_MAX_SID_SIZE; pointers refer to this buffer.
+        byte* buffer = stackalloc byte[sizeof(TOKEN_USER) + 68];
+        if (!Advapi32Api.GetTokenInformation(token, NativeConstants.TokenUser, (IntPtr)buffer,
+                (uint)sizeof(TOKEN_USER) + 68, out _) ||
+            !Advapi32Api.ConvertSidToStringSidW(((TOKEN_USER*)buffer)->User.Sid, out var sid))
+            return null;
+        try { return Marshal.PtrToStringUni(sid); }
+        finally { Kernel32Api.LocalFree(sid); }
+    }
+
+    private static unsafe uint? IntegrityRid(IntPtr token)
+    {
+        byte* buffer = stackalloc byte[sizeof(TOKEN_MANDATORY_LABEL) + 68];
+        if (!Advapi32Api.GetTokenInformation(token, NativeConstants.TokenIntegrityLevel,
+                (IntPtr)buffer, (uint)sizeof(TOKEN_MANDATORY_LABEL) + 68, out _)) return null;
+        var sid = ((TOKEN_MANDATORY_LABEL*)buffer)->Label.Sid;
+        var countPtr = Advapi32Api.GetSidSubAuthorityCount(sid);
+        if (countPtr == IntPtr.Zero || Marshal.ReadByte(countPtr) == 0) return null;
+        var rid = Advapi32Api.GetSidSubAuthority(sid, (uint)Marshal.ReadByte(countPtr) - 1);
+        return rid == IntPtr.Zero ? null : (uint)Marshal.ReadInt32(rid);
+    }
+
+    private static bool VerifyToken(IntPtr token, bool exactMedium)
+    {
+        if (!Kernel32Api.ProcessIdToSessionId((uint)Environment.ProcessId, out uint current) ||
+            !ReadTokenNumber(token, NativeConstants.TokenSessionId, out uint session) || current != session ||
+            !ReadTokenNumber(token, NativeConstants.TokenType, out uint type) || type != NativeConstants.TokenPrimary ||
+            IntegrityRid(token) is not uint rid || rid > NativeConstants.SECURITY_MANDATORY_MEDIUM_RID ||
+            (exactMedium && rid != NativeConstants.SECURITY_MANDATORY_MEDIUM_RID) ||
+            !Advapi32Api.OpenProcessToken(Kernel32Api.GetCurrentProcess(), NativeConstants.TOKEN_QUERY, out var self))
+            return false;
+        try { return ReadUserSid(self) is { Length: > 0 } user && user == ReadUserSid(token); }
+        finally { Kernel32Api.CloseHandle(self); }
+    }
+
+    /// <summary>On success the caller owns the primary token and must close it.</summary>
+    public bool TryAcquireVerifiedMediumToken(out IntPtr hMediumPrimary, out string failReason)
+    {
+        hMediumPrimary = IntPtr.Zero;
+        failReason = "找不到同用户、同会话的标准权限资源管理器令牌。";
+        if (!Kernel32Api.ProcessIdToSessionId(_selfPid, out uint session)) return false;
+        string shell = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+        using var reader = new NtSystemSnapshotReader();
+        var snapshot = new List<RawProcessRecord>();
+        try { reader.ReadAllProcesses(snapshot); }
+        catch (InvalidOperationException ex)
+        {
+            failReason = $"无法枚举当前会话的资源管理器：{ex.Message}";
+            return false;
+        }
+        foreach (var entry in snapshot)
+        {
+            if (!ProcessClassifier.IsRestartableShellL1(entry.Name) ||
+                !Kernel32Api.ProcessIdToSessionId(entry.Pid, out uint candidate) || candidate != session)
+                continue;
+            var process = Kernel32Api.OpenProcess(NativeConstants.PROCESS_QUERY_LIMITED_INFORMATION, false, entry.Pid);
+            if (process == IntPtr.Zero) continue;
+            IntPtr clone = IntPtr.Zero;
+            try
+            {
+                if (!Kernel32Api.GetProcessTimes(process, out var ct, out _, out _, out _) ||
+                    ct.ToInt64() != entry.CreateTime ||
+                    !shell.Equals(ReadImage(process), StringComparison.OrdinalIgnoreCase)) continue;
+                clone = TryClonePrimaryTokenFromProcess(process, _logger);
+                if (clone == IntPtr.Zero || !VerifyToken(clone, exactMedium: true)) continue;
+                hMediumPrimary = clone;
+                clone = IntPtr.Zero;
+                failReason = "";
+                return true;
+            }
+            finally
+            {
+                if (clone != IntPtr.Zero) Kernel32Api.CloseHandle(clone);
+                Kernel32Api.CloseHandle(process);
+            }
+        }
+        return false;
+    }
+
+    /// <summary>A supplied token is borrowed for this call only and rechecked before use.</summary>
+    public bool LaunchDeElevatedNoFocus(string exePath, IntPtr preverifiedMediumToken,
+        out uint newPid, out int win32Error, out string failReason)
+    {
+        newPid = 0;
+        win32Error = 0;
+        failReason = "启动路径无效、包含重解析点或目标受保护。";
+        IntPtr owned = IntPtr.Zero;
+        try
+        {
+            if (string.IsNullOrWhiteSpace(exePath) ||
+                exePath.TrimStart().StartsWith(@"\\", StringComparison.Ordinal) ||
+                !Path.IsPathFullyQualified(exePath) ||
+                !Path.GetExtension(exePath).Equals(".exe", StringComparison.OrdinalIgnoreCase)) return false;
+            exePath = Path.GetFullPath(exePath);
+            string name = Path.GetFileName(exePath);
+            if (name.Contains(':') || name.Contains('"')) return false;
+            if (ProcessClassifier.IsStaticL3(uint.MaxValue, name) || ProcessClassifier.IsRestartableShellL1(name) ||
+                name.Equals("CoreSpec.exe", StringComparison.OrdinalIgnoreCase) ||
+                name.Equals(Path.GetFileName(Environment.ProcessPath), StringComparison.OrdinalIgnoreCase) ||
+                !File.Exists(exePath) || HandoffStateStore.HasReparsePointInPath(exePath)) return false;
+
+            failReason = "无法确认当前进程权限，已拒绝启动。";
+            if (!Advapi32Api.OpenProcessToken(Kernel32Api.GetCurrentProcess(), NativeConstants.TOKEN_QUERY, out var self))
+            {
+                win32Error = Marshal.GetLastWin32Error();
+                return false;
+            }
+            uint? currentRid;
+            try { currentRid = IntegrityRid(self); }
+            finally { Kernel32Api.CloseHandle(self); }
+            if (!currentRid.HasValue) return false;
+
+            string directory = Path.GetDirectoryName(exePath)!;
+            if (currentRid <= NativeConstants.SECURITY_MANDATORY_MEDIUM_RID && !TokenPrivilegeHelper.IsCurrentProcessElevated())
+            {
+                var si = new STARTUPINFOW
+                {
+                    cb = (uint)Marshal.SizeOf<STARTUPINFOW>(),
+                    dwFlags = NativeConstants.STARTF_USESHOWWINDOW,
+                    wShowWindow = (ushort)NativeConstants.SW_SHOWNOACTIVATE
+                };
+                if (!Kernel32Api.CreateProcessW(
+                        exePath,
+                        null,
+                        IntPtr.Zero,
+                        IntPtr.Zero,
+                        false,
+                        0x08000000u, // CREATE_NO_WINDOW
+                        IntPtr.Zero,
+                        directory,
+                        ref si,
+                        out var pi))
+                {
+                    win32Error = Marshal.GetLastWin32Error();
+                    failReason = "标准权限无焦点启动失败。";
+                    return false;
+                }
+                newPid = pi.dwProcessId;
+                if (pi.hThread != IntPtr.Zero) Kernel32Api.CloseHandle(pi.hThread);
+                if (pi.hProcess != IntPtr.Zero) Kernel32Api.CloseHandle(pi.hProcess);
+                if (newPid == 0)
+                {
+                    failReason = "未取得新进程号。";
+                    return false;
+                }
+            }
+            else
+            {
+                var token = preverifiedMediumToken;
+                if (token == IntPtr.Zero)
+                {
+                    if (!TryAcquireVerifiedMediumToken(out owned, out failReason)) return false;
+                    token = owned;
+                }
+                failReason = "标准权限主令牌核验失败，已拒绝启动。";
+                if (!VerifyToken(token, exactMedium: true)) return false;
+                if (!TokenPrivilegeHelper.TryEnablePrivilege(TokenPrivilegeHelper.SeImpersonatePrivilege, _logger))
+                {
+                    failReason = "未能启用模拟权限，已拒绝启动。";
+                    win32Error = 1314;
+                    return false;
+                }
+                var si = new STARTUPINFOW
+                {
+                    cb = (uint)Marshal.SizeOf<STARTUPINFOW>(),
+                    dwFlags = NativeConstants.STARTF_USESHOWWINDOW,
+                    wShowWindow = (ushort)NativeConstants.SW_SHOWNOACTIVATE
+                };
+                if (!Advapi32Api.CreateProcessWithTokenW(token, NativeConstants.LOGON_WITH_PROFILE, exePath,
+                        null, NativeConstants.CREATE_NO_WINDOW, IntPtr.Zero, directory, ref si, out var pi))
+                {
+                    win32Error = Marshal.GetLastWin32Error();
+                    failReason = $"标准权限启动失败（Win32 {win32Error}）。";
+                    return false;
+                }
+                newPid = pi.dwProcessId;
+                Kernel32Api.CloseHandle(pi.hThread);
+                Kernel32Api.CloseHandle(pi.hProcess);
+            }
+            failReason = newPid == 0 ? "未取得新进程号。" : "";
+            return newPid != 0;
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or IOException or
+            InvalidOperationException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            if (ex is System.ComponentModel.Win32Exception native) win32Error = native.NativeErrorCode;
+            failReason = $"启动失败：{ex.Message}";
+            return false;
+        }
+        finally { if (owned != IntPtr.Zero) Kernel32Api.CloseHandle(owned); }
     }
 
     private static IntPtr TryClonePrimaryTokenFromProcess(IntPtr hProcess, BoundedLogger logger)
@@ -753,7 +1287,7 @@ public sealed class ProcessController
 
             if (!Advapi32Api.DuplicateTokenEx(
                     hShellTok,
-                    NativeConstants.MAXIMUM_ALLOWED,
+                    NativeConstants.TOKEN_QUERY | NativeConstants.TOKEN_DUPLICATE | NativeConstants.TOKEN_ASSIGN_PRIMARY,
                     IntPtr.Zero,
                     NativeConstants.SecurityImpersonation,
                     NativeConstants.TokenPrimary,
@@ -816,14 +1350,30 @@ public sealed class ProcessController
 
     private static uint FindExplorerPidExcluding(uint excludedPid)
     {
-        using var reader = new NtSystemSnapshotReader();
-        var list = new List<RawProcessRecord>(512);
-        reader.ReadAllProcesses(list);
-        foreach (var p in list)
+        IntPtr shellHwnd = User32Api.GetShellWindow();
+        if (shellHwnd == IntPtr.Zero) return 0;
+
+        User32Api.GetWindowThreadProcessId(shellHwnd, out uint shellPid);
+        if (shellPid == 0 || shellPid == excludedPid) return 0;
+
+        if (!Kernel32Api.ProcessIdToSessionId(shellPid, out uint shellSession) ||
+            !Kernel32Api.ProcessIdToSessionId((uint)Environment.ProcessId, out uint ownSession) ||
+            shellSession != ownSession)
         {
-            if (p.Pid != excludedPid && p.Name.Equals("explorer.exe", StringComparison.OrdinalIgnoreCase))
-                return p.Pid;
+            return 0;
         }
-        return 0;
+
+        string expectedShellExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+        IntPtr hProc = Kernel32Api.OpenProcess(NativeConstants.PROCESS_QUERY_LIMITED_INFORMATION, false, shellPid);
+        if (hProc == IntPtr.Zero) return 0;
+        try
+        {
+            string? actualExe = ReadImage(hProc);
+            return string.Equals(actualExe, expectedShellExe, StringComparison.OrdinalIgnoreCase) ? shellPid : 0;
+        }
+        finally
+        {
+            Kernel32Api.CloseHandle(hProc);
+        }
     }
 }

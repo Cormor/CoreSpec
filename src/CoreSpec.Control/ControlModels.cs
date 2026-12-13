@@ -37,7 +37,15 @@ public sealed record StartupItemEntry(
     string Scope,         // "HKCU_RUN", "HKLM_RUN", "HKLM_RUN32", "USER_STARTUP", "COMMON_STARTUP"
     string ScopeLabel,
     bool Enabled,
-    bool RequiresElevation);
+    bool RequiresElevation,
+    string? ExecutablePath = null,
+    string FileDescription = "",
+    string Publisher = "",
+    bool? FileExists = null,
+    string? DisabledAtUtc = null,
+    string SignatureStatus = "无法验证",
+    string SignatureTarget = "宿主 EXE",
+    bool IsMicrosoftSigned = false);
 
 public sealed record WindowsServiceEntry(
     string Name,
@@ -45,7 +53,16 @@ public sealed record WindowsServiceEntry(
     string Status,        // "Running", "Stopped", "StartPending", "StopPending", "Paused"
     uint Pid,
     bool IsCritical,
-    bool CanStop);
+    bool CanStop,
+    string StartType = "未知",
+    string Account = "",
+    string Description = "",
+    string ImagePath = "",
+    string? ServiceDll = null,
+    string SignatureStatus = "无法验证",
+    string SignatureTarget = "宿主 EXE",
+    bool IsMicrosoftSigned = false,
+    int DependentCount = 0);
 
 public sealed class ColumnPref
 {
@@ -71,6 +88,8 @@ public sealed class WorkspaceState
     public int? WindowHeight { get; set; }
     public string WindowState { get; set; } = "normal";          // "normal" | "maximized"
     public string ActiveView { get; set; } = "overview";         // "overview" | "hardware" | "network" | "startup" | "settings" | "about"
+    public string GovernanceSubTab { get; set; } = "overview";
+    public string HardwareSubTab { get; set; } = "all";          // "all" | "cpu" | "memory" | "gpu" | "disk"
     public bool? RailCollapsed { get; set; }
     public string ClusterFilter { get; set; } = "all";           // "all" | "P" | "E"
     public int? CoreFilterIndex { get; set; }

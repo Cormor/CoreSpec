@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using CoreSpec.Native;
@@ -121,6 +122,14 @@ public sealed class StartupManager
         if (raw == null || raw.Length < 4) return true;
         // Windows convention: even first byte (0x02, 0x06) = Enabled; odd first byte (0x03, 0x01, 0x07) = Disabled
         return (raw[0] & 0x01) == 0;
+    }
+
+    public static string? ParseStartupApprovedDisabledUtc(byte[]? raw)
+    {
+        if (raw == null || raw.Length < 12 || (raw[0] & 0x01) == 0) return null;
+        long ft = BitConverter.ToInt64(raw, 4);
+        if (ft <= 0 || ft > 2_650_467_743_999_999_999L) return null;
+        try { return DateTime.FromFileTimeUtc(ft).ToString("O"); } catch { return null; }
     }
 
     private static readonly string[] ExecutableExtensions =
@@ -533,16 +542,7 @@ public sealed class StartupManager
                 if (string.IsNullOrWhiteSpace(valueName)) continue;
                 string cmd = runKey.GetValue(valueName)?.ToString() ?? "";
                 var approvedRaw = approvedKey?.GetValue(valueName) as byte[];
-                bool enabled = ParseStartupApprovedEnabled(approvedRaw);
-
-                output.Add(new StartupItemEntry(
-                    Id: $"{scope}:{valueName}",
-                    Name: valueName,
-                    Command: cmd,
-                    Scope: scope,
-                    ScopeLabel: scopeLabel,
-                    Enabled: enabled,
-                    RequiresElevation: requiresElevation));
+                output.Add(BuildEntry($"{scope}:{valueName}", valueName, cmd, scope, scopeLabel, approvedRaw, requiresElevation));
             }
         }
         catch
@@ -569,20 +569,71 @@ public sealed class StartupManager
                 string fileName = Path.GetFileName(file);
                 if (fileName.Equals("desktop.ini", StringComparison.OrdinalIgnoreCase)) continue;
                 var approvedRaw = approvedKey?.GetValue(fileName) as byte[];
-                bool enabled = ParseStartupApprovedEnabled(approvedRaw);
-
-                output.Add(new StartupItemEntry(
-                    Id: $"{scope}:{fileName}",
-                    Name: fileName,
-                    Command: file,
-                    Scope: scope,
-                    ScopeLabel: scopeLabel,
-                    Enabled: enabled,
-                    RequiresElevation: requiresElevation));
+                output.Add(BuildEntry($"{scope}:{fileName}", fileName, file, scope, scopeLabel, approvedRaw, requiresElevation));
             }
         }
         catch
         {
         }
+    }
+
+    private static StartupItemEntry BuildEntry(
+        string id, string name, string cmd, string scope, string scopeLabel, byte[]? approvedRaw, bool requiresElevation)
+    {
+        bool enabled = ParseStartupApprovedEnabled(approvedRaw);
+        string? disabledAt = enabled ? null : ParseStartupApprovedDisabledUtc(approvedRaw);
+        bool hasPath = TryExtractExecutablePath(cmd, out string? exePath) && !string.IsNullOrWhiteSpace(exePath);
+        var meta = hasPath ? BinaryMetaCache.Inspect(exePath) : CachedBinaryMeta.Missing;
+        return new StartupItemEntry(
+            id, name, cmd, scope, scopeLabel, enabled, requiresElevation,
+            ExecutablePath: hasPath ? exePath : null,
+            FileDescription: meta.Description,
+            Publisher: meta.Publisher,
+            FileExists: hasPath ? meta.Exists : null,
+            DisabledAtUtc: disabledAt,
+            SignatureStatus: meta.SignatureStatus,
+            SignatureTarget: "宿主 EXE",
+            IsMicrosoftSigned: meta.IsMicrosoftSigned);
+    }
+}
+
+internal readonly record struct CachedBinaryMeta(bool Exists, string Description, string Publisher, string SignatureStatus, bool IsMicrosoftSigned)
+{
+    public static readonly CachedBinaryMeta Missing = new(false, "", "", FileTrustReader.ToStatusLabel(FileSignatureStatus.Unverifiable), false);
+}
+
+internal static class BinaryMetaCache
+{
+    private static readonly ConcurrentDictionary<(string Path, long Ticks, long Len), CachedBinaryMeta> Cache = new();
+
+    public static CachedBinaryMeta Inspect(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return CachedBinaryMeta.Missing;
+        try
+        {
+            string expanded = Environment.ExpandEnvironmentVariables(path.Trim());
+            if (!Path.IsPathRooted(expanded) || !File.Exists(expanded)) return CachedBinaryMeta.Missing;
+            string full = Path.GetFullPath(expanded);
+            var fi = new FileInfo(full);
+            var key = (full.ToUpperInvariant(), fi.LastWriteTimeUtc.Ticks, fi.Length);
+            if (Cache.TryGetValue(key, out var cached)) return cached;
+
+            var trust = FileTrustReader.VerifyEmbeddedSignature(full);
+            string desc = "", company = "";
+            try
+            {
+                var fvi = FileVersionInfo.GetVersionInfo(full);
+                desc = FileTrustReader.ResolveIndirectString(fvi.FileDescription);
+                company = (fvi.CompanyName ?? "").Trim();
+            }
+            catch { }
+
+            string publisher = !string.IsNullOrWhiteSpace(trust.SignerName) ? trust.SignerName : company;
+            var result = new CachedBinaryMeta(true, desc, publisher, trust.StatusLabel, trust.IsMicrosoftSigned);
+            if (Cache.Count >= 1024) Cache.Clear();
+            Cache[key] = result;
+            return result;
+        }
+        catch { return CachedBinaryMeta.Missing; }
     }
 }

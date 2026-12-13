@@ -118,8 +118,25 @@ public sealed unsafe class NtSystemSnapshotReader : IDisposable
     public int ReadAllProcesses(List<RawProcessRecord> output) =>
         ReadAllProcesses(output, reuseNameCache: true);
 
-    public int ReadAllProcesses(List<RawProcessRecord> output, bool reuseNameCache)
+    public int ReadAllProcesses(List<RawProcessRecord> output, bool reuseNameCache) =>
+        ReadAllProcesses(output, reuseNameCache, out _);
+
+    public int ReadAllProcesses(List<RawProcessRecord> output, out bool isComplete)
     {
+        isComplete = false;
+        try { return ReadAllProcesses(output, true, out isComplete); }
+        catch (InvalidOperationException ex) when (ex is not ObjectDisposedException)
+        {
+            // Existing overloads still throw on failed native queries. A consumer of
+            // this overload must distinguish query failure from a verified empty set.
+            output.Clear();
+            return 0;
+        }
+    }
+
+    private int ReadAllProcesses(List<RawProcessRecord> output, bool reuseNameCache, out bool isComplete)
+    {
+        isComplete = false;
         if (_disposed) throw new ObjectDisposedException(nameof(NtSystemSnapshotReader));
         output.Clear();
 
@@ -167,13 +184,14 @@ public sealed unsafe class NtSystemSnapshotReader : IDisposable
             if (status != NativeConstants.STATUS_SUCCESS)
                 throw new InvalidOperationException($"NtQuerySystemInformation(SystemProcessInformation) exhausted retries: 0x{status:X8}.");
 
-            if (returnedLength < ProcessHeaderSize)
+            if (returnedLength < ProcessHeaderSize || returnedLength > _procBufSize)
                 return 0;
 
             byte* basePtr = (byte*)_procBuf;
             long totalLen = returnedLength;
             long offset = 0;
             int safetyEntries = 0;
+            bool terminalEntry = false;
 
             while (offset >= 0 && offset + ProcessHeaderSize <= totalLen && safetyEntries < 65536)
             {
@@ -185,7 +203,7 @@ public sealed unsafe class NtSystemSnapshotReader : IDisposable
 
                 // Strict bounds check before reading threads (using long to prevent integer overflow)
                 long threadsEnd = offset + ProcessHeaderSize + (long)numberOfThreads * ThreadStructSize;
-                if (threadsEnd > totalLen)
+                if (threadsEnd > totalLen || (nextEntryOffset != 0 && offset + nextEntryOffset < threadsEnd))
                     break;
 
                 long workingSetPrivate = *(long*)(entry + 0x08);
@@ -195,6 +213,9 @@ public sealed unsafe class NtSystemSnapshotReader : IDisposable
 
                 ushort nameLenBytes = *(ushort*)(entry + 0x38);
                 IntPtr nameBufPtr = *(IntPtr*)(entry + 0x40);
+                if (nameLenBytes > 0 && ((nameLenBytes & 1) != 0 || nameLenBytes > totalLen ||
+                    (byte*)nameBufPtr < basePtr || (byte*)nameBufPtr > basePtr + totalLen - nameLenBytes))
+                    break;
                 int basePriority = *(int*)(entry + 0x48);
                 uint pid = unchecked((uint)(*(nuint*)(entry + 0x50)));
                 uint parentPid = unchecked((uint)(*(nuint*)(entry + 0x58)));
@@ -261,7 +282,10 @@ public sealed unsafe class NtSystemSnapshotReader : IDisposable
                     IsSuspended: isSuspended));
 
                 if (nextEntryOffset == 0)
+                {
+                    terminalEntry = true;
                     break;
+                }
 
                 long nextOffset = offset + nextEntryOffset;
                 if (nextOffset <= offset || nextOffset + ProcessHeaderSize > totalLen)
@@ -270,11 +294,12 @@ public sealed unsafe class NtSystemSnapshotReader : IDisposable
                 offset = nextOffset;
             }
 
-            if (reuseNameCache && _nameCache.Count > output.Count + 64)
+            if (terminalEntry && reuseNameCache && _nameCache.Count > output.Count + 64)
             {
                 PruneNameCacheLocked(output);
             }
 
+            isComplete = terminalEntry;
             return output.Count;
         }
     }
@@ -351,8 +376,22 @@ public sealed unsafe class NtSystemSnapshotReader : IDisposable
         out bool isSuspended,
         out int basePriority,
         out long actualCreateTime,
-        out bool processFound)
+        out bool processFound) =>
+        TryReadSingleProcessState(pid, expectedCreateTime, out isSuspended, out basePriority,
+            out actualCreateTime, out processFound, out _);
+
+    public long? TryReadSelfPrivateWorkingSetBytes()
     {
+        if (_disposed) return null;
+        return TryReadSingleProcessState((uint)Environment.ProcessId, 0, out _, out _, out _,
+            out bool found, out long bytes) && found && bytes >= 0 ? bytes : null;
+    }
+
+    private static bool TryReadSingleProcessState(uint pid, long expectedCreateTime,
+        out bool isSuspended, out int basePriority, out long actualCreateTime,
+        out bool processFound, out long privateWorkingSetBytes)
+    {
+        privateWorkingSetBytes = 0;
         isSuspended = false;
         basePriority = 8;
         actualCreateTime = 0;
@@ -394,7 +433,7 @@ public sealed unsafe class NtSystemSnapshotReader : IDisposable
                 return false;
             }
 
-            if (status != NativeConstants.STATUS_SUCCESS || returnedLength < ProcessHeaderSize)
+            if (status != NativeConstants.STATUS_SUCCESS || returnedLength < ProcessHeaderSize || returnedLength > bufSize)
                 return false;
 
             byte* basePtr = (byte*)buf;
@@ -410,8 +449,8 @@ public sealed unsafe class NtSystemSnapshotReader : IDisposable
                 uint nextEntryOffset = *(uint*)(entry + 0x00);
                 uint numberOfThreads = *(uint*)(entry + 0x04);
                 long threadsEnd = offset + ProcessHeaderSize + (long)numberOfThreads * ThreadStructSize;
-                if (threadsEnd > totalLen)
-                    break;
+                if (threadsEnd > totalLen || (nextEntryOffset != 0 && offset + nextEntryOffset < threadsEnd))
+                    return false;
 
                 uint entryPid = unchecked((uint)(*(nuint*)(entry + 0x50)));
                 if (entryPid == pid)
@@ -420,6 +459,7 @@ public sealed unsafe class NtSystemSnapshotReader : IDisposable
                     if (expectedCreateTime <= 0 || createTime == expectedCreateTime)
                     {
                         actualCreateTime = createTime;
+                        privateWorkingSetBytes = *(long*)(entry + 0x08);
                         basePriority = *(int*)(entry + 0x48);
                         isSuspended = EvaluateThreadsSuspended(entry, entryPid, numberOfThreads);
                         processFound = true;
@@ -428,7 +468,7 @@ public sealed unsafe class NtSystemSnapshotReader : IDisposable
                 }
 
                 if (nextEntryOffset == 0)
-                    break;
+                    return true;
 
                 long nextOffset = offset + nextEntryOffset;
                 if (nextOffset <= offset || nextOffset + ProcessHeaderSize > totalLen)
@@ -437,7 +477,7 @@ public sealed unsafe class NtSystemSnapshotReader : IDisposable
                 offset = nextOffset;
             }
 
-            return true;
+            return false;
         }
         catch
         {

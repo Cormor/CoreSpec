@@ -1,7 +1,7 @@
 # CoreSpec 项目维护规范
 
 - **文档先行**：凡涉及新增功能、交互变更、数据结构或接口契约调整，先更新 `docs/ue/` 对应模块文档再改代码；交付前同步核对根 `README.md` 与 `docs/ue/` 索引一致性。
-- **公共组件锁定**：`ui/vendor/lixing-components/` 与 `ui/vendor/lixing-design/` 均由 `LixingComponents` `0.3.1`（固定提交 `24429b9`，完整 `24429b9e68c27041ab3b7e77486149db54601f87`）导出，禁止手改导出资产；构建前必校验 `release.json` SHA-256。
+- **公共组件锁定**：`ui/vendor/lixing-components/`（含自动生成的 `CATALOG.md` 控件速查清单）与 `ui/vendor/lixing-design/` 均由 `LixingComponents` `0.3.2`（固定提交 `4441098`，完整 `44410989cc3cc7c4b5778fd11a192d4d54b619d7`）导出，禁止手改导出资产；构建前必校验 `release.json` SHA-256。
 - **技术栈与零干扰红线**：
   - 固定 `net6.0-windows` x64 `WinExe`（禁止 `AnyCPU`、禁止引入 WPF、禁止 WMI 与 `Process.GetProcesses()` 全量轮询、禁止 `Assembly.Location` 改用 `Environment.ProcessPath`）；
   - WebView2 默认强制 `--disable-gpu --disable-gpu-compositing`（0 显存占用，绝不干扰后台图形处理大户）；

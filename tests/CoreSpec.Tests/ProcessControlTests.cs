@@ -1,3 +1,4 @@
+using System.IO.Pipes;
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
@@ -9,92 +10,127 @@ using Xunit;
 
 namespace CoreSpec.Tests;
 
+[Collection("Native control")]
 public class ProcessControlTests
 {
-    private sealed class IsolatedTargetHarness : IDisposable
+    internal sealed class IsolatedTargetHarness : IDisposable
     {
+        private const uint CreateSuspended = 4, CreateNoWindow = 0x08000000;
+        private static readonly object LaunchGate = new();
+        private readonly AnonymousPipeServerStream? _input;
         private IntPtr _jobHandle;
         public Process RootProcess { get; }
         public uint RootPid => (uint)RootProcess.Id;
         public long RootCreateTime { get; }
         public IReadOnlyList<uint> ChildPids { get; }
 
-        public IsolatedTargetHarness(int children = 0)
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern uint ResumeThread(IntPtr thread);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool IsProcessInJob(IntPtr process, IntPtr job, out bool member);
+
+        private static void Check(bool ok, string operation)
         {
-            string targetExe = Path.Combine(AppContext.BaseDirectory, "CoreSpec.TestTarget.exe");
-            Assert.True(File.Exists(targetExe), $"TestTarget executable missing at {targetExe}");
-
-            // Create KILL_ON_JOB_CLOSE Job Object so dummy target can never leak even on crash
-            _jobHandle = Kernel32Api.CreateJobObjectW(IntPtr.Zero, null);
-            Assert.NotEqual(IntPtr.Zero, _jobHandle);
-
-            var limits = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
-            limits.BasicLimitInformation.LimitFlags = 0x2000; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-            bool setOk = Kernel32Api.SetInformationJobObject(
-                _jobHandle,
-                9, // JobObjectExtendedLimitInformation
-                ref limits,
-                (uint)Marshal.SizeOf<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>());
-            Assert.True(setOk);
-
-            var psi = new ProcessStartInfo(targetExe)
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardInput = true,
-                RedirectStandardOutput = true
-            };
-            psi.ArgumentList.Add("--children");
-            psi.ArgumentList.Add(children.ToString());
-            psi.ArgumentList.Add("--seconds");
-            psi.ArgumentList.Add("30");
-
-            RootProcess = Process.Start(psi)!;
-            Assert.NotNull(RootProcess);
-            Kernel32Api.AssignProcessToJobObject(_jobHandle, RootProcess.Handle);
-
-            string? readyLine = RootProcess.StandardOutput.ReadLine();
-            Assert.NotNull(readyLine);
-            Assert.StartsWith("READY ", readyLine);
-
-            var parts = readyLine!.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            var childList = new List<uint>();
-            if (parts.Length >= 3)
-            {
-                foreach (var s in parts[2].Split(',', StringSplitOptions.RemoveEmptyEntries))
-                {
-                    if (uint.TryParse(s, out uint cpid)) childList.Add(cpid);
-                }
-            }
-            ChildPids = childList;
-
-            // Read exact NT CreateTime for TOCTOU-safe control
-            using var reader = new NtSystemSnapshotReader();
-            var snap = new List<RawProcessRecord>(1024);
-            reader.ReadAllProcesses(snap);
-            var rec = snap.First(r => r.Pid == RootPid);
-            RootCreateTime = rec.CreateTime;
+            if (!ok) Assert.Fail($"{operation}: Win32 {Marshal.GetLastWin32Error()}");
         }
 
-        public void Dispose()
+        public IsolatedTargetHarness(int children = 0)
         {
+            PROCESS_INFORMATION pi = default;
+            AnonymousPipeServerStream? output = null;
             try
             {
-                if (!RootProcess.HasExited)
+                string exe = Path.Combine(AppContext.BaseDirectory, "CoreSpec.TestTarget.exe");
+                Assert.True(File.Exists(exe), exe);
+                _jobHandle = Kernel32Api.CreateJobObjectW(IntPtr.Zero, null);
+                Check(_jobHandle != IntPtr.Zero, "CreateJobObjectW");
+                var limits = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
+                limits.BasicLimitInformation.LimitFlags = 0x2000; // KILL_ON_JOB_CLOSE
+                Check(Kernel32Api.SetInformationJobObject(_jobHandle, 9, ref limits,
+                    (uint)Marshal.SizeOf<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>()), "SetInformationJobObject");
+
+                // TestTarget spawns its children before READY. Bind before any managed code runs.
+                lock (LaunchGate)
                 {
-                    RootProcess.StandardInput.WriteLine("EXIT");
-                    RootProcess.StandardInput.Flush();
-                    if (!RootProcess.WaitForExit(1000)) RootProcess.Kill(true);
+                    _input = new(PipeDirection.Out, HandleInheritability.Inheritable);
+                    output = new(PipeDirection.In, HandleInheritability.Inheritable);
+                    var startup = new STARTUPINFOW
+                    {
+                        cb = (uint)Marshal.SizeOf<STARTUPINFOW>(), dwFlags = 0x100,
+                        hStdInput = _input.ClientSafePipeHandle.DangerousGetHandle(),
+                        hStdOutput = output.ClientSafePipeHandle.DangerousGetHandle(),
+                        hStdError = output.ClientSafePipeHandle.DangerousGetHandle()
+                    };
+                    var args = new System.Text.StringBuilder($"\"{exe}\" --children {children} --seconds 30");
+                    Check(Kernel32Api.CreateProcessW(exe, args, IntPtr.Zero, IntPtr.Zero, true,
+                        CreateSuspended | CreateNoWindow, IntPtr.Zero, null, ref startup, out pi), "CreateProcessW");
+                    _input.DisposeLocalCopyOfClientHandle();
+                    output.DisposeLocalCopyOfClientHandle();
+                }
+                Check(Kernel32Api.AssignProcessToJobObject(_jobHandle, pi.hProcess), "AssignProcessToJobObject");
+                VerifyMember(pi.hProcess);
+                RootProcess = Process.GetProcessById((int)pi.dwProcessId);
+                VerifyMember(RootProcess.Handle);
+                Assert.True(Kernel32Api.GetProcessTimes(pi.hProcess, out var start, out _, out _, out _));
+                RootCreateTime = start.ToInt64();
+                Check(ResumeThread(pi.hThread) == 1, "ResumeThread");
+                using var reader = new StreamReader(output);
+                string? line = reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
+                string prefix = $"READY {RootPid} ";
+                Assert.StartsWith(prefix, line);
+                ChildPids = line![prefix.Length..].Split(',', StringSplitOptions.RemoveEmptyEntries)
+                    .Select(s => uint.Parse(s, CultureInfo.InvariantCulture)).ToArray();
+                Assert.Equal(children, ChildPids.Count);
+                foreach (uint pid in ChildPids)
+                {
+                    using var child = Process.GetProcessById((int)pid);
+                    VerifyMember(child.Handle);
                 }
             }
             catch
             {
+                try
+                {
+                    // Includes assignment failure, when closing the Job alone cannot kill the suspended root.
+                    if (pi.hProcess != IntPtr.Zero && Kernel32Api.WaitForSingleObject(pi.hProcess, 0) != 0)
+                    {
+                        Kernel32Api.TerminateProcess(pi.hProcess, 1);
+                        Assert.Equal(0u, Kernel32Api.WaitForSingleObject(pi.hProcess, 3000));
+                    }
+                }
+                finally { Dispose(); }
+                throw;
             }
-            RootProcess.Dispose();
-            if (_jobHandle != IntPtr.Zero)
+            finally
             {
-                Kernel32Api.CloseHandle(_jobHandle);
-                _jobHandle = IntPtr.Zero;
+                output?.Dispose();
+                if (pi.hThread != IntPtr.Zero) Kernel32Api.CloseHandle(pi.hThread);
+                if (pi.hProcess != IntPtr.Zero) Kernel32Api.CloseHandle(pi.hProcess);
+            }
+        }
+
+        private void VerifyMember(IntPtr handle)
+        {
+            Check(IsProcessInJob(handle, _jobHandle, out bool member), "IsProcessInJob");
+            Assert.True(member);
+        }
+
+        public void Dispose()
+        {
+            var job = Interlocked.Exchange(ref _jobHandle, IntPtr.Zero);
+            try
+            {
+                if (job != IntPtr.Zero)
+                {
+                    Check(Kernel32Api.CloseHandle(job), "CloseHandle(job)");
+                    if (RootProcess != null) Assert.True(RootProcess.WaitForExit(3000));
+                }
+            }
+            finally
+            {
+                _input?.Dispose();
+                RootProcess?.Dispose();
             }
         }
     }
@@ -120,20 +156,8 @@ public class ProcessControlTests
             Assert.False(sysRes.Ok);
             Assert.Equal("BLOCKED_L3", sysRes.ErrorCode);
 
-            // 3. dwm.exe blocked even with spoofed hintName
-            using (var reader = new NtSystemSnapshotReader())
-            {
-                var snap = new List<RawProcessRecord>(1024);
-                reader.ReadAllProcesses(snap);
-                var dwm = snap.FirstOrDefault(r => r.Name.Equals("dwm.exe", StringComparison.OrdinalIgnoreCase));
-                if (dwm.Pid > 0)
-                {
-                    var dwmRes = ctrl.TerminateProcess(dwm.Pid, dwm.CreateTime, "spoofed_app.exe");
-                    Assert.False(dwmRes.Ok);
-                    Assert.True(dwmRes.ErrorCode is "BLOCKED_L3" or "ACCESS_DENIED",
-                        $"Expected BLOCKED_L3 or ACCESS_DENIED for dwm.exe, got {dwmRes.ErrorCode}");
-                }
-            }
+            // 3. Never pass a real desktop process to a destructive API, even for a negative test.
+            Assert.True(ProcessClassifier.IsStaticL3(uint.MaxValue, "dwm.exe"));
 
             // 4. Wrong CreateTime (PID reuse / TOCTOU) rejected on isolated dummy target
             using var target = new IsolatedTargetHarness(children: 0);
@@ -501,5 +525,22 @@ public class ProcessControlTests
         Assert.DoesNotContain("EcoQoS", msg, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("HKLM_RUN", msg, StringComparison.Ordinal);
         Assert.DoesNotContain("HKCU_RUN", msg, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ProcessClassifier_IsGpuPriorityProtected_And_RuleAffinityHexRoundtrip()
+    {
+        Assert.True(ProcessClassifier.IsGpuPriorityProtected(0, "System Idle Process"));
+        Assert.True(ProcessClassifier.IsGpuPriorityProtected(4, "System"));
+        Assert.True(ProcessClassifier.IsGpuPriorityProtected(9999, "audiodg.exe"));
+        Assert.True(ProcessClassifier.IsGpuPriorityProtected(9999, "dwm.exe"));
+        Assert.False(ProcessClassifier.IsGpuPriorityProtected(9999, "CoreSpec.TestTarget.exe"));
+
+        var rule = new ProcessRule { Id = "r63", Pattern = "demo.exe", AffinityMask = 0x8000000000000001UL, AffinityGroup = 1 };
+        string json = JsonSerializer.Serialize(rule);
+        Assert.Contains("\"0x8000000000000001\"", json);
+        Assert.Equal(0x8000000000000001UL, JsonSerializer.Deserialize<ProcessRule>(json)!.AffinityMask);
+        string decJson = json.Replace("\"0x8000000000000001\"", "\"9223372036854775809\"");
+        Assert.Equal(0x8000000000000001UL, JsonSerializer.Deserialize<ProcessRule>(decJson)!.AffinityMask);
     }
 }

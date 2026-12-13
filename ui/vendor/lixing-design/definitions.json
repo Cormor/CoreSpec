@@ -948,7 +948,9 @@
             "Space"
           ]
         },
-        "effect": "selectValue"
+        "effect": "selectValue",
+        "nullable": true,
+        "manualActivation": true
       },
       "motion": {
         "mark": "control"
@@ -1005,7 +1007,9 @@
           ]
         },
         "popup": "C12",
-        "preserveDraftUntilCommit": true
+        "preserveDraftUntilCommit": true,
+        "openOnFocus": true,
+        "multiTermAnd": true
       },
       "motion": {
         "popup": "panel"
@@ -1563,7 +1567,8 @@
       },
       "interaction": {
         "effect": "compareRows",
-        "numericAlignment": "end"
+        "numericAlignment": "end",
+        "stickyHeader": true
       },
       "motion": {
         "heading": "instant"
@@ -1711,7 +1716,8 @@
       },
       "interaction": {
         "effect": "displayMeasuredValue",
-        "missingDistinctFromZero": true
+        "missingDistinctFromZero": true,
+        "sparklineBreakOnGap": true
       },
       "motion": {
         "label": "instant"
