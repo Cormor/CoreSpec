@@ -1,76 +1,243 @@
+<div align="center">
+
+<img src="assets/corespec-logo.svg" alt="核鉴 CoreSpec Logo" width="76" height="76" />
+
 # 核鉴 · CoreSpec
 
-> **超低自耗 Windows 系统资源精密遥测与进程持续治理指挥台（v2.0.0）**
->
-> 面向高进程密度（600+ 进程）与多核异构（P-Core / E-Core）Windows 桌面环境打造，对标并融合 Windows 任务管理器与 Process Lasso Pro 专业治理能力：以单次批量内核快照与纯 P/Invoke ETW 实时单进程网速引擎取代高耗轮询，内置独立可恢复的进程持续治理引擎（ProBalance 动态响应保护、系统响应度 0–100% 探针、CPU Sets 软亲和性、I/O 与内存优先级、持久化 Always 规则、CPU Limiter、Watchdog 看门狗、SmartTrim 智能工作集修剪、真实电源方案性能模式切换与动作审计日志），并以三层渐进架构（L0 独立任务栏主题高清微图标 → L1 精密刻度纯原生无焦点 HUD → L2 固定视口 3D 光学主控台与智能治理中心）兼顾常驻极省与深度治理。
+**超低自耗 Windows 精密系统监视器、显卡驾驶舱与智能进程治理台**
 
-## 模块级需求与 UE 契约文档（权威归口）
+> 把任务管理器的直观、Process Lasso 级的持续调度，装进一个 **20 MB 免安装单文件**——后台驻留近乎零存在感，开窗即见 3D 异构核晶格，且**默认 0 显存占用，绝不抢占游戏、渲染与本地 AI 推理资源**。
 
-- **[docs/ue/README.md](docs/ue/README.md)**（模块总索引与交付基线）
-  - [遥测采集、指标口径与 60s 环形回放契约](docs/ue/telemetry-and-metrics.md)
-  - [L0 托盘、L1 原生无焦点 HUD 与 L2 生命周期契约](docs/ue/tray-and-lifecycle.md)
-  - [L2 全功能 3D 光学主控台与人因交互契约](docs/ue/main-console-and-viz.md)
-  - [进程控制安全护栏、启动项、服务与开机自启契约](docs/ue/process-control-and-governance.md)
-  - [进程持续治理引擎、持久化规则、ProBalance 与动作审计契约](docs/ue/process-governance-and-rules.md)
+[![Release](https://img.shields.io/github/v/release/Cormor/CoreSpec?style=flat-square&color=1f9db0&label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC)](https://github.com/Cormor/CoreSpec/releases/latest)
+![Platform](https://img.shields.io/badge/Windows%2010%2F11-x64%20%E5%8D%95%E6%96%87%E4%BB%B6%E5%85%8D%E5%AE%89%E8%A3%85-0e7490?style=flat-square)
+![Overhead](https://img.shields.io/badge/%E6%89%98%E7%9B%98%E9%A9%BB%E7%95%99-0.03%25%20CPU%20%C2%B7%2014.8%20MB-0f766e?style=flat-square)
+![ZeroGPU](https://img.shields.io/badge/%E4%B8%BB%E6%8E%A7%E5%8F%B0%E6%98%BE%E5%AD%98-0%20MiB%20(%E5%BC%BA%E5%88%B6%E8%BD%AF%E6%B8%B2)-155e75?style=flat-square)
+![SignedUpdate](https://img.shields.io/badge/%E6%9B%B4%E6%96%B0%E6%A0%A1%E9%AA%8C-RSA--3072%20%E7%AD%BE%E5%90%8D%E9%AA%8C%E7%AD%BE-334155?style=flat-square)
 
-## 核心特性
+[**立即下载最新版**](https://github.com/Cormor/CoreSpec/releases/latest) · [**30 秒快速上手**](#-30-秒快速上手) · [**真机界面实拍**](#-核心能力与实拍导览) · [**高频实战指南**](#-高频实战场景指南) · [**性能实测**](#-实测占用与诚实边界) · [**模块文档 (`docs/ue/`)**](docs/ue/README.md)
 
-- **极低自耗、异步硬件链路与 0-GPU 主控台**：
-  - 托盘常驻态纯原生 Win32 零 WebView2、零 GPU 占用、零磁盘/温度 IOCTL（Tier-0 严格暂停全进程遍历、连接表、SCM 服务枚举与空闲 ETW，实测冷启动 `0.033% CPU / 26.6 MB` MaxWS，经历硬件与显卡页 3 阶段热退场后即时释放全部 PDH/NVML/KMT 句柄并收缩工作集至 `0.038% CPU / 14.8 MB` MaxWS、`0 WebView2` 常驻、零 GDI/User 句柄泄漏）；
-  - L2 主控台默认强制 `--disable-gpu --disable-gpu-compositing`（4 态 Fail-Closed 0-GPU 审计核验主进程实参及零硬件 GPU 子进程），关窗空闲自动销毁 WebView2 进程回归极省托盘态；
-  - 切入「硬件性能」页按需启动单循环异步 `GpuTelemetrySampler` 与三层只读温度链（DXGI + WDK `D3DKMT` 去重滤除 IDD/WARP 虚拟节点还原唯一物理卡、PCI 绑定 NVML + PDH 引擎/双显存/活跃进程明细与驱动坏计数上界过滤、原生存储栈 IOCTL 物理盘温、HWiNFO `Global\HWiNFO_SENS_SM2` + PDH ACPI 反假温桥接，严禁 WinRing0 等内核驱动），离开即同步归零并异步释放全部句柄。
-- **显卡驾驶舱、6 列紧凑磁盘表与全站粘性表头**：
-  - 硬件全景四象限同屏呈现异构核心、去重物理卡（主读数 + 60s SVG Sparkline + 专用/共享双显存条 + Top 活跃进程）、8 格精细内存分区与 6 列紧凑吸顶磁盘表（盘符/读写/温度/IOPS/延迟队列，`6→5→4` 响应式降级），顶部「整机热力」条实时联动 NVML / SMART / ACPI；
-  - 显卡专页（`hardwareSubTab="gpu"`）900px 单屏同见主 60s 波形、右侧中文化引擎迷你趋势（点击联动筛选）、双显存条、6 项 PCI 绑定板卡传感器及活跃 GPU 进程表（含主要引擎/利用率/专用与共享显存，一键「调度」直达抽屉定位高亮）；
-  - 全站表格消费 `LixingComponents 0.3.2` C34 `.lx-table-scroll` + `.lx-table--sticky.lx-table--compact` 单滚动容器（总览、全景磁盘、网络、显卡进程、抽屉连接、启动项与服务表均实现真滚动零漂移吸顶与三分辨率零横向溢出）。
-- **进程抽屉四组优先级、WDDM GPU 调度与单进程实时网速**：
-  - 进程抽屉采用 C25 `Tabs` 弹性滑标，拆分独立「网络」与「服务」页签：纯 P/Invoke ETW 焦点连接追踪（`FocusPid` 仅滤连接桶不伤主表速率，切换/退出/PID 复用清桶）驱动 4 KPI + 60s 共用纵轴双线 SVG Sparkline + 吸顶连接明细，标准权限诚实显 `—` 不造假 `0 B/s`；
-  - CPU / I/O / 内存 / GPU 四组优先级统一接入 C20 `Segments`（`nullable: true, activation: 'manual'`，五套主题选中态对比度全超 WCAG AAA，方向键仅移焦防误写）；WDDM GPU 优先级（`process.setGpuPriority`）采用单句柄 `(pid, createTime)` + 同句柄实名校验与非嵌套线程模拟令牌（`RunWithThreadPrivilege<T>`，零主进程令牌污染），对 L3 / `IsProcessCritical` / `dwm.exe` / `audiodg.exe` / 自身实施 Fail-Closed 零写入保护，手动 `REALTIME(5)` 二次确认并支持恢复至实际原档位，永久规则后端硬锁 `0..3`；
-  - 保留 CPU 双口径 + 等效核数、内存物理 vs 虚拟提交双账本、0.1s–5.0s 三层解耦采样与 60s 四维真回放、Task Scheduler 2.0 COM 三态开机自启、跨 IL 全现场无损提权移交及全链路 64 位无损字符串协议。
-- **启动与服务元数据、持续治理引擎与可视化规则编辑器**：
-  - 启动与服务页升级为全宽 C25 双页签（「开机启动项」|「系统服务」），提供「隐藏 Microsoft 签名」筛选、本地化描述、断链检测，并基于 Windows 原生 `WinVerifyTrust`（`LONG == 0` 缓存校验）、`QueryServiceConfig/2` 与 `SHLoadIndirectString` 呈现四态签名与验签目标（`宿主 EXE` vs `服务 DLL`，`svchost` 缺 `ServiceDll` 绝不借壳冒充）；
-  - 智能治理页配备顶栏唯一 sticky 操作栏（总开关即时生效，ProBalance / SmartTrim / 性能模式三卡统一草稿按串行锁局部合并互不覆写）；ProBalance 与 SmartTrim 的「排除前台进程」真实生效；Watchdog `lower_io`（低/极低，只降不升）在负载回落连续稳定 5 秒后自动恢复，支持单目标精准恢复与 `(pid, createTime, 未释放受控属性)` 崩溃自愈账本；
-  - 永久规则编辑器接入 C21 富建议智能进程选择器（多词 AND + 非重入 `dialog.pickExecutable` + 同语义命中与受保护跳过预览）与可视化 CPU 拓扑亲和力矩阵（C20 多选物理核/线程 + 原生 `CpuSetIds` + 多处理器组校验 + 折叠 `BigInt` 64 位规范化 `0x` Hex）。
+<br />
 
-## 构建与交付形态
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/hero-overview-light.png" />
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-overview-dark.png" />
+  <img src="docs/images/hero-overview-dark.png" alt="核鉴 CoreSpec 主控台：3D 异构核晶格、物理/虚拟提交双账本、60 秒回放与单进程实时网速" width="100%" />
+</picture>
 
-- **交付产物**：Windows x64 自包含免安装单文件 `dist/CoreSpec.exe`（`.NET 6.0` x64 `WinExe` `2.0.0`，`asInvoker` 清单无黑框，内嵌全部原生依赖与前端资源，复用系统 WebView2 Runtime）；默认启用程序集级裁剪（`PublishTrimmed=true` + `TrimMode=copyused` + `TrimmerDefaultAction=copyused`，仅剥离未引用程序集并完整保留已用 WinForms / WebView2 / BCL / `CoreSpec*` 成员，显式保留 `BuiltInComInteropSupport=true` 与 `System.Text.Json` 反射根，关闭 Release 内嵌调试符号并移除未用 `WebView2.Wpf`、5 个 WPF 原生 DLL、3 个 WinForms 设计器 DLL 与非中英/非 WinForms 卫星资源）及托管堆守恒配置（`System.GC.ConserveMemory=7`、`System.GC.RetainVM=false`）。
-- **构建命令**（Windows PowerShell）：
+<sub>自动跟随 GitHub 深浅主题切换预览 · 支持「冷青」「黑金」「铂白」与色觉友好主题 · 以上均为 Windows 真机实拍，非概念效果图</sub>
+
+</div>
+
+---
+
+## 为什么选择 核鉴 · CoreSpec？
+
+常规监控软件要么功能简陋看不到细账，要么常驻吃 CPU、占几百 MB 显存，甚至悄悄塞入高危未签名内核驱动。**核鉴 · CoreSpec** 从底层重写了 Windows 遥测与治理链路：
+
+| 痛点对比 | 传统任务管理器 / 常规监控工具 | 核鉴 · CoreSpec v2.0 |
+| --- | --- | --- |
+| **常驻开销** | Web/Electron 面板常驻动辄 150–400 MB、持续占显存 | **冷态 0.033% CPU / 26.6 MB**；关闭主窗热退场后 **0.038% CPU / 14.8 MB**、**0 WebView2** |
+| **显卡零干扰** | 界面硬件加速与全屏游戏/渲染/本地大模型争抢显存 | 主控台默认 `--disable-gpu --disable-gpu-compositing`，**零硬件 GPU 子进程** |
+| **单进程实时网速** | 看不清具体哪个进程在跑流量或只给粗略总值 | 原生 P/Invoke ETW 实时单进程网速 + 60 秒双线波形 + 吸顶连接明细 |
+| **显卡到底被谁吃了** | 只有一个笼统百分比，查不到引擎与进程显存明细 | **专属显卡驾驶舱**：物理卡去重、3D/编解码引擎趋势、专用/共享显存与活跃进程一键调度 |
+| **异构大小核调优** | 手算十六进制亲和力掩码（如 `0xC03C3`），极易配错 | **可视化 P-Core / E-Core 拓扑核心矩阵**，点选分组即刻生效，告别手算掩码 |
+| **系统安全边界** | 依赖 WinRing0 等高危第三方驱动，易触发反作弊拦截 | **零第三方内核驱动**；纯标准 Windows 只读接口 + L0–L3 四级护栏防误杀关键进程 |
+
+---
+
+## 核心能力与实拍导览
+
+### 1. 三层渐进架构：轻看一眼不打扰，点开即深度掌控
+
+- **L0 托盘微图标**：常驻任务栏实时映射系统状态，后台零 WebView2、零磁盘/温度 IOCTL 唤醒。
+- **L1 纯原生无焦点飞出 HUD**：单击托盘瞬时弹出，**绝不抢占全屏游戏或文档焦点**，一眼看完核心负载、高虚拟提交预警与 Top 5 占用进程，并支持一键定位。
+- **L2 3D 光学主控台**：按需唤醒、关闭自动释放进程回归托盘极省态；提供冷青 / 黑金 / 铂白与色觉友好配色。
+
+<table>
+  <tr>
+    <td width="34%" align="center">
+      <img src="docs/images/l1-flyout-hud.png" alt="L1 纯原生无焦点托盘飞出 HUD" width="100%" />
+      <br /><sub><b>L1 原生无焦点 HUD</b>：零 WebView2、不抢焦点、一眼看清 P/E 核与 Top 5</sub>
+    </td>
+    <td width="66%" align="center">
+      <img src="docs/images/hero-overview-light.png" alt="L2 铂白浅色主控台" width="100%" />
+      <br /><sub><b>L2 铂白浅色主题</b>：3D 异构核负载晶格、物理/虚拟提交双账本与 60s 时间轴回放</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+### 2. 进程深度检查器：实时单进程网速 + 四组优先级一键调度
+
+点击任意进程滑出右侧深度检查器，**无需翻找多级右键菜单**：
+- **四组统一优先级面板**：同屏直接调节 **CPU / I/O / 内存 / WDDM GPU 优先级**（对齐 Process Lasso，GPU 支持 0–5 档且高危档位带二次确认与一键还原，永久规则硬锁安全上限 0–3）。
+- **独立网络与服务页签**：单进程 4 项网络 KPI、60 秒收发双线波形与吸顶连接列表；支持安全挂起（带崩溃恢复账本）、效率模式、修剪工作集及「保存当前配置为永久规则」。
+
+<div align="center">
+  <img src="docs/images/process-drawer.png" alt="进程深度检查器抽屉：四组优先级、网络 KPI 与快捷处置" width="96%" />
+</div>
+
+---
+
+### 3. 硬件全景四象限 & 显卡驾驶舱：看清每一瓦功耗与每一块显存
+
+切入「硬件性能」页才按需启动硬件采集链，离开即刻释放全部句柄（不拖累常驻）：
+- **全景四象限**：单屏同时浏览 20+ 异构核心热力、去重物理显卡、8 格精细内存分区（活跃/修改页/备用缓存/分页池）与带温度/IOPS/延迟队列的紧凑磁盘表。
+- **显卡专属驾驶舱**：自动滤除虚拟显示节点还原物理独显，实时展示 **3D 渲染 / 显存复制 / 编解码等引擎占用**、专用与共享显存条、温度/功耗/频率/风扇传感器，以及 **活跃 GPU 进程排行**（点击「调度」直达抽屉定位）。
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/images/hardware-overview.png" alt="硬件性能全景四象限" width="100%" />
+      <br /><sub><b>硬件全景概览</b>：异构核、物理显卡、8 格内存与磁盘温度/IOPS 同屏尽览</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/images/gpu-cockpit.png" alt="显卡专属驾驶舱" width="100%" />
+      <br /><sub><b>显卡驾驶舱</b>：引擎趋势、显存分布、板卡传感器与活跃 GPU 进程一键调度</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+### 4. 智能持续治理 & 可视化 P/E 拓扑选核：彻底告别手算掩码
+
+- **持续治理引擎**：内置 **ProBalance 动态响应保护**（自动压制抢占 CPU 的后台进程，支持真实「排除前台进程」防误伤当前游戏/工作窗）、**SmartTrim 智能内存修剪**、**性能模式电源方案联动**与 **Watchdog 看门狗**（支持按负载自动降 CPU/I/O 优先级，并在负载回稳连续 **5 秒后自动恢复**，附带可审计恢复账本）。
+- **永久规则零门槛配置**：智能目标选择器直接从运行中进程或 `.exe` 文件选取；**可视化 CPU 拓扑核心矩阵** 自动识别本机 P-Core / E-Core 分组与超线程配对，一键「仅性能核」「仅能效核」「避开 Core 0」，十六进制掩码自动折叠收纳在高级区。
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/images/governance-engine.png" alt="智能治理引擎：ProBalance、SmartTrim 与顶置统一保存栏" width="100%" />
+      <br /><sub><b>智能治理总控</b>：顶栏唯一状态保存条、ProBalance & SmartTrim 排除前台真开关</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/images/core-picker-matrix.png" alt="可视化异构 P/E 拓扑核心选择器矩阵" width="100%" />
+      <br /><sub><b>可视化拓扑选核</b>：自动分出 P-Core / E-Core 物理核组，点选即生成精准亲和力</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+### 5. 开机启动项、系统服务验签 & 四级进程安全护栏
+
+- **开机启动项 & 系统服务双页签**：一键「隐藏 Microsoft 签名」快速聚焦第三方驻留项；基于 Windows 原生 `WinVerifyTrust` 区分 **宿主 EXE** 与 **服务 DLL** 真实签名（`svchost` 缺失 `ServiceDll` 绝不借壳冒充有效签名），自带断链检测与本地化说明。
+- **L0–L3 四级防误杀护栏**：
+  - `L0 普通应用`：支持挂起、效率模式、核亲和、四组优先级与安全结束。
+  - `L1 桌面外壳`（如 `explorer.exe`）：引导「安全重启外壳」，强杀需二次确认。
+  - `L2 系统服务`（如 `svchost` / `vmmemWSL`）：建议先挂起观察，结束需长按 `1.2s`。
+  - `L3 核心保护`（`dwm.exe` 及所有 `IsProcessCritical` 进程）：**永久锁定禁止挂起或结束**，全部操作绑定 `(PID, CreateTime)` 防止 PID 复用误杀。
+
+---
+
+## 30 秒快速上手
+
+### 第一步：下载并直接运行（零安装、零运行库依赖）
+
+1. 前往 [**GitHub Releases**](https://github.com/Cormor/CoreSpec/releases/latest) 下载单文件可执行程序 `CoreSpec-v2.0.0-win-x64.exe`（约 `20.4 MB`，已自包含 `.NET 6` 运行时，仅复用系统自带 WebView2）。
+2. 将文件放到任意固定目录（例如 `D:\Tools\CoreSpec\CoreSpec.exe`）双击即可运行，**无需安装**。
+   - **普通权限即可使用**：系统遥测、硬件监控、显卡驾驶舱、L1 托盘 HUD 与普通应用调度。
+   - **按需一键提权**：如需查看**单进程实时网速（ETW）**、调整系统进程优先级或管理开机管理员自启，点击主控台顶栏「**切换管理员**」即可无损无缝移交当前视图现场。
+
+### 第二步：记住 3 个最顺手的日常入口
+
+- **单击托盘图标** → 弹出 **L1 原生无焦点 HUD**（瞄一眼负载、不打断全屏游戏或输入）。
+- **点击 HUD 底部「打开主控台」** 或 **右键托盘** → 进入 **L2 3D 主控台**；关窗后自动释放浏览器进程回到极省托盘态。
+- **主控台内按 `Ctrl+K`** → 打开全局快捷命令面板（直接键入「冷青」「铂白」「显卡」「启动项」「高虚拟提交」直达目标）。
+
+---
+
+## 高频实战场景指南
+
+| 你想解决什么问题 | 在 CoreSpec 里怎么做（3 步搞定） |
+| --- | --- |
+| **玩游戏 / 剪辑时后台程序突然拉满 CPU 卡顿** | 进入左侧 **智能治理 → 引擎总控** → 开启 **ProBalance** 并确认 **「排除前台进程」** 已开 → 点击右上角 **「应用更改」** 并打开 **「治理引擎总开关」**。 |
+| **给大型编译 / 下载器限制只跑能效核（E-Core），把性能核留给前台** | 在 **进程总览** 点击目标进程打开抽屉 → 切到 **核亲和性** 点 **「仅能效核 (E)」** 即时生效；若想以后每次启动自动生效，点 **「保存当前配置为永久规则」**。 |
+| **风扇狂转 / 显存爆满，想知道谁在偷偷用显卡** | 进入 **硬件性能 → 显卡** → 顶部看总占用与功耗温度，右侧点击忙碌引擎（如「3D 渲染」「视频解码」）自动筛选下方进程 → 点击目标行 **「调度」** 直达抽屉处理。 |
+| **后台某程序偶发狂吃磁盘 I/O 拖慢整机** | 进入 **智能治理 → 限流与看门狗** → 新建规则选择进程（直接下拉选或浏览 `.exe`）→ 动作选 **「降低 I/O 优先级」** 并指定目标档位；负载回落稳定 **5 秒后自动恢复原优先级**。 |
+
+---
+
+## 实测占用与诚实边界
+
+以下均为单文件正式版独立 35 秒压测实测数据（无人工修饰）：
+
+| 运行阶段 | 平均 CPU 占用 | 峰值工作集 (MaxWS) | 单帧采样 P95 | WebView2 残留 | 硬件 GPU 子进程 |
+| --- | --- | --- | --- | --- | --- |
+| **冷启动托盘驻留（35s）** | **0.033%** | **26.6 MB**（私有 21.3 MB） | **0.78 ms** | **0** | **0** |
+| **开窗遍历硬件/显卡页后热退场（35s）** | **0.038%** | **14.8 MB**（私有 12.1 MB） | **0.38 ms** | **0** | **0** |
+
+**诚实数据边界（绝不造假）**：
+- 严禁安装 WinRing0 等未签名或高危内核驱动；仅使用标准只读接口（`NtQuerySystemInformation`、PDH、DXGI/D3DKMT、NVML、原生存储 IOCTL、可选 HWiNFO 只读共享内存）。
+- 当普通权限无法开启内核网络 ETW 会话或主板未暴露温度传感器时，界面如实显示 `—` 并给出说明，绝不伪造 `0 B/s` 或假温度。
+
+---
+
+## 安全更新、校验、构建与卸载
+
+CoreSpec 在「**关于与说明**」页内置按需签名检查更新（托盘驻留态零网络连接与零后台轮询）：下载更新前严格通过内置 `Lixing Release Signing 2026` RSA-3072 公钥证书验签，并校验 `update-trust` 防降级/防篡改锚点，确认后执行无窗同卷原子替换重启。
+
+<details>
+<summary><b>展开：首次安装离线完整性校验（SHA-256 与 RSA-3072 签名核验命令）</b></summary>
+
+- **内置发布公钥证书 SHA-256 指纹**：`18433d307b60c6962508c20e35e36206851bf69e2683a24fa43b2ec689ae69ca`
+- **核对安装包摘要**（与 Release 中的 `SHA256SUMS.txt` 一致）：
+  ```powershell
+  Get-FileHash -Algorithm SHA256 .\CoreSpec-v2.0.0-win-x64.exe
+  ```
+- **使用仓库公钥证书离线核验 `lixing-update-manifest.json` 与 `lixing-update-manifest.sig`**：
+  ```powershell
+  $cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new((Resolve-Path .\assets\release-certificate.cer))
+  $certHash = [Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($cert.RawData)).ToLowerInvariant()
+  if ($certHash -ne '18433d307b60c6962508c20e35e36206851bf69e2683a24fa43b2ec689ae69ca') { throw 'Certificate fingerprint mismatch' }
+  $rsa = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($cert)
+  $ok = $rsa.VerifyData(
+    [IO.File]::ReadAllBytes('.\lixing-update-manifest.json'),
+    [IO.File]::ReadAllBytes('.\lixing-update-manifest.sig'),
+    [Security.Cryptography.HashAlgorithmName]::SHA256,
+    [Security.Cryptography.RSASignaturePadding]::Pkcs1
+  )
+  Write-Host "Manifest signature verified: $ok"
+  ```
+
+</details>
+
+<details>
+<summary><b>展开：从源码自行构建、数据目录与一键卸载清理</b></summary>
+
+- **环境要求**：Windows 10/11 x64、.NET 6.0 SDK（`win-x64`）。
+- **一键构建单文件 `dist/CoreSpec.exe`**（内置组件哈希校验 + 全量自动化测试 + 程序集级裁剪）：
   ```powershell
   .\scripts\build.ps1
-  # 可选回退：关闭 IL 裁剪但仍剥离 WPF / 设计器 / 多余卫星资源
+  # 可选：关闭 IL 裁剪构建
   .\scripts\build.ps1 -DisableTrim
   ```
-- **数据与缓存落点**：
-  - 用户配置、挂起账本、治理规则与更新信任锚：`%USERPROFILE%\.lixing\corespec\`（`settings.json`、`suspended-ledger.json`、`governance.json`、`update-trust\win32-x64-stable\<version>.sha256`）
-  - WebView2 运行缓存、一次性交接文件、治理恢复账本、更新暂存包与有界轮转日志：`%LOCALAPPDATA%\Lixing\CoreSpec\`（`governance-recovery.json`、`updates\`、`logs/governance-actions.jsonl`）
-  - 免安装移除：执行 `CoreSpec.exe --uninstall`（支持 `--no-uac`）或在设置页点击「清理自启与本机缓存」，双清 `HKCU\...\Run\CoreSpec`、Task Scheduler 计划任务 `\Lixing\CoreSpec_ElevatedAutoStart_<UserSid>` 与双套 WebView2 缓存，保留用户配置目录。
+- **数据与缓存目录**（跨运行目录共享配置，方便升级）：
+  - 用户配置、规则、挂起账本与更新信任锚：`%USERPROFILE%\.lixing\corespec\`
+  - WebView2 缓存、恢复账本、更新暂存与轮转日志：`%LOCALAPPDATA%\Lixing\CoreSpec\`
+- **免安装彻底清理**：运行 `CoreSpec.exe --uninstall`（支持 `--no-uac`）或在「设置与记录」页点击「清理自启与本机缓存」，将自动移除自启注册表、计划任务与双套 WebView2 缓存（默认保留你的配置目录）。
 
-## 公开仓库、签名检查更新与首次安装校验
+</details>
 
-- **官方公开仓库**：`https://github.com/Cormor/CoreSpec`（稳定版发布通道 `win32 / x64 / stable`）。
-- **应用内签名检查更新与安全无窗自更新**：在「关于与说明」页点击「检查更新」可按需连接 GitHub Release API（托盘常驻态零 `HttpClient`、零后台轮询）；客户端通过内嵌发布公钥证书（`assets/release-certificate.cer`，RSA-3072 PKCS#1 SHA-256 + `CustomRootTrust` 自签验证与有效期核对）验证 `lixing-update-manifest.json` / `lixing-update-manifest.sig`（`schema == 2`），校验唯一 `portable` 资产名称/大小/SHA-256 与跨版本更新日志，并在 `%USERPROFILE%\.lixing\corespec\update-trust\win32-x64-stable\` 落盘防降级与同版本防篡改信任锚；用户显式点击「安装并重启」后执行二次验签、目录写权限探针与同卷原子替换重启。
-- **首次安装离线校验（推荐）**：
-  - 内置发布证书 SHA-256 指纹：`18433d307b60c6962508c20e35e36206851bf69e2683a24fa43b2ec689ae69ca`
-  - 核对发布包 SHA-256（与 Release 中的 `SHA256SUMS.txt` 一致）：
-    ```powershell
-    Get-FileHash -Algorithm SHA256 .\CoreSpec-v2.0.0-win-x64.exe
-    ```
-  - 使用仓库内的公钥证书离线核验 `lixing-update-manifest.json` 与 `lixing-update-manifest.sig`：
-    ```powershell
-    $cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new((Resolve-Path .\assets\release-certificate.cer))
-    $certHash = [Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($cert.RawData)).ToLowerInvariant()
-    if ($certHash -ne '18433d307b60c6962508c20e35e36206851bf69e2683a24fa43b2ec689ae69ca') { throw 'Certificate fingerprint mismatch' }
-    $rsa = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($cert)
-    $ok = $rsa.VerifyData([IO.File]::ReadAllBytes('.\lixing-update-manifest.json'), [IO.File]::ReadAllBytes('.\lixing-update-manifest.sig'), [Security.Cryptography.HashAlgorithmName]::SHA256, [Security.Cryptography.RSASignaturePadding]::Pkcs1)
-    Write-Host "Manifest signature verified: $ok"
-    ```
+---
 
-## 许可证与第三方声明
+## 模块级需求与设计文档（开发者入口）
 
-- 本项目原创源码与文档采用非商业源码可见许可 **CoreSpec Non-Commercial Source-Available License 1.0**（非 OSI 开源许可证），详见 [LICENSE](LICENSE)。
-- 第三方组件与共用资源归属详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+所有功能模块的详细规格、数据链路、交互状态机与对外契约统一归口在 **`docs/ue/`**：
 
-## 项目维护规则
+- **[docs/ue/README.md](docs/ue/README.md)** — 模块总索引与交付基线
+  - [遥测采集、指标口径与 60s 环形回放契约](docs/ue/telemetry-and-metrics.md)
+  - [L0 托盘、L1 原生无焦点 HUD 与 L2 生命周期契约](docs/ue/tray-and-lifecycle.md)
+  - [L2 全功能 3D 光学主控台、L2 共享部件真相源与人因交互契约](docs/ue/main-console-and-viz.md)
+  - [进程控制安全护栏、启动项、服务与开机自启契约](docs/ue/process-control-and-governance.md)
+  - [进程持续治理引擎、持久化规则、ProBalance 与动作审计契约](docs/ue/process-governance-and-rules.md)
+- 项目协作与构建维护规则见 [AGENTS.md](AGENTS.md)；公共控件消费锁定 `LixingComponents 0.3.2`（提交 `4441098`），归属见 [ui/vendor/lixing-components/NOTICE.txt](ui/vendor/lixing-components/NOTICE.txt)。
 
-详见 [AGENTS.md](AGENTS.md)。公共控件消费锁定版本 `LixingComponents`（Web 与 Design 双包 `0.3.2`，Git 提交 `4441098`），归属声明见 [ui/vendor/lixing-components/NOTICE.txt](ui/vendor/lixing-components/NOTICE.txt)。
+---
+
+## 许可协议与支持开发
+
+- **许可协议**：本项目原创源码与文档采用非商业源码可见许可 **CoreSpec Non-Commercial Source-Available License 1.0**（非 OSI 开源许可证），详见 [LICENSE](LICENSE)；第三方组件与共用资源归属见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+- **支持开发**：如果 CoreSpec 帮你在高负载下稳住了帧率或排查出了疑难占用，欢迎在应用内 **「关于与说明 → 支持开发」** 扫码自愿请作者喝杯咖啡，也欢迎点一颗 Star 支持项目持续迭代。
