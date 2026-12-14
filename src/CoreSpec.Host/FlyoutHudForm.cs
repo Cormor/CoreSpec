@@ -85,6 +85,25 @@ public readonly record struct FlyoutLayoutSpec(
         Rectangle monitorBounds,
         Point anchorScreenPt)
     {
+        return ComputeCore(monitorDpi, workArea, monitorBounds, anchorScreenPt, customOrigin: null);
+    }
+
+    public static FlyoutLayoutSpec ComputeWithCustomOrigin(
+        int monitorDpi,
+        Rectangle workArea,
+        Rectangle monitorBounds,
+        Point customOrigin)
+    {
+        return ComputeCore(monitorDpi, workArea, monitorBounds, anchorScreenPt: customOrigin, customOrigin: customOrigin);
+    }
+
+    private static FlyoutLayoutSpec ComputeCore(
+        int monitorDpi,
+        Rectangle workArea,
+        Rectangle monitorBounds,
+        Point anchorScreenPt,
+        Point? customOrigin)
+    {
         int dpi = Math.Max(96, monitorDpi);
         double dpiScale = dpi / 96.0;
         int marginPx = (int)Math.Round(LogicalMargin * dpiScale);
@@ -107,34 +126,46 @@ public readonly record struct FlyoutLayoutSpec(
 
         TaskbarEdge edge = DetectTaskbarEdge(workArea, monitorBounds, anchorScreenPt);
 
-        int effMarginX = physW + 2 * marginPx <= workArea.Width ? marginPx : Math.Max(0, (workArea.Width - physW) / 2);
-        int effMarginY = physH + 2 * marginPx <= workArea.Height ? marginPx : Math.Max(0, (workArea.Height - physH) / 2);
-
-        int minX = workArea.Left + effMarginX;
-        int maxX = Math.Max(minX, workArea.Right - physW - effMarginX);
-        int minY = workArea.Top + effMarginY;
-        int maxY = Math.Max(minY, workArea.Bottom - physH - effMarginY);
-
         int x;
         int y;
-        switch (edge)
+        if (customOrigin.HasValue)
         {
-            case TaskbarEdge.Top:
-                x = Math.Clamp(anchorScreenPt.X - physW / 2, minX, maxX);
-                y = minY;
-                break;
-            case TaskbarEdge.Left:
-                x = minX;
-                y = Math.Clamp(anchorScreenPt.Y - physH / 2, minY, maxY);
-                break;
-            case TaskbarEdge.Right:
-                x = maxX;
-                y = Math.Clamp(anchorScreenPt.Y - physH / 2, minY, maxY);
-                break;
-            default: // Bottom
-                x = Math.Clamp(anchorScreenPt.X - physW / 2, minX, maxX);
-                y = maxY;
-                break;
+            int cMinX = workArea.Left;
+            int cMaxX = Math.Max(cMinX, workArea.Right - physW);
+            int cMinY = workArea.Top;
+            int cMaxY = Math.Max(cMinY, workArea.Bottom - physH);
+            x = Math.Clamp(customOrigin.Value.X, cMinX, cMaxX);
+            y = Math.Clamp(customOrigin.Value.Y, cMinY, cMaxY);
+        }
+        else
+        {
+            int effMarginX = physW + 2 * marginPx <= workArea.Width ? marginPx : Math.Max(0, (workArea.Width - physW) / 2);
+            int effMarginY = physH + 2 * marginPx <= workArea.Height ? marginPx : Math.Max(0, (workArea.Height - physH) / 2);
+
+            int minX = workArea.Left + effMarginX;
+            int maxX = Math.Max(minX, workArea.Right - physW - effMarginX);
+            int minY = workArea.Top + effMarginY;
+            int maxY = Math.Max(minY, workArea.Bottom - physH - effMarginY);
+
+            switch (edge)
+            {
+                case TaskbarEdge.Top:
+                    x = Math.Clamp(anchorScreenPt.X - physW / 2, minX, maxX);
+                    y = minY;
+                    break;
+                case TaskbarEdge.Left:
+                    x = minX;
+                    y = Math.Clamp(anchorScreenPt.Y - physH / 2, minY, maxY);
+                    break;
+                case TaskbarEdge.Right:
+                    x = maxX;
+                    y = Math.Clamp(anchorScreenPt.Y - physH / 2, minY, maxY);
+                    break;
+                default: // Bottom
+                    x = Math.Clamp(anchorScreenPt.X - physW / 2, minX, maxX);
+                    y = maxY;
+                    break;
+            }
         }
 
         // Declarative logical segment table (§4.1)
@@ -259,6 +290,9 @@ public sealed class FlyoutHudForm : Form
 {
     private const int WM_APP_DISMISS = NativeConstants.WM_APP + 0x41;
     private const long RepaintThrottleMs = 250;
+    internal const long ForegroundDismissGraceMs = 400;
+    internal const long MouseDismissGraceMs = 80;
+    private const int DragThresholdPx = 3;
 
     private NativeThemePalette _palette;
     private readonly bool _isElevated;
@@ -269,14 +303,31 @@ public sealed class FlyoutHudForm : Form
     private bool _pinned;
     private bool _isPaused;
     private long _lastHiddenTick;
+    private long _lastShownTick;
+    private int _showGeneration;
     private long _lastPaintTickMs;
     private System.Windows.Forms.Timer? _trailingRepaintTimer;
     internal int RepaintRequestCountForTest { get; private set; }
+    internal Func<long> TickProvider { get; set; } = () => Environment.TickCount64;
+    internal Func<Point, (Rectangle WorkArea, Rectangle MonitorBounds, int Dpi)>? MonitorGeometryProviderForTest { get; set; }
+    internal int CurrentShowGenerationForTest => _showGeneration;
 
     // Single source of truth for per-monitor DPI & layout
     private int _effectiveDpi = 96;
     private Point _lastAnchorPt;
+    private Point? _customLocation;
     private FlyoutLayoutSpec _layout;
+
+    // Focus-free client drag state
+    private bool _isDragging;
+    private bool _dragMoved;
+    private Point _dragStartScreenPt;
+    private Point _dragStartOrigin;
+    private int _dragOffsetX;
+    private int _dragOffsetY;
+    private double _dragGrabRatioX;
+    private double _dragGrabRatioY;
+    private System.Windows.Forms.Timer? _dragTrackTimer;
 
     // Interactive hitboxes recomputed cleanly during layout/paint
     private readonly Dictionary<string, RectangleF> _tileRects = new(StringComparer.Ordinal);
@@ -303,12 +354,14 @@ public sealed class FlyoutHudForm : Form
     public event Action<bool>? PinnedChanged;
     public event Action<bool>? VisibilityStateChanged;
     public event Action<Point, bool, string>? ElevateFromFlyoutRequested;
+    public event Action<Point?>? PositionChanged;
 
     public bool IsPinned => _pinned;
     public bool IsPaused => _isPaused;
     public string ActiveSort => _sortBy;
     public long LastHiddenTick => _lastHiddenTick;
     public Point LastAnchorPoint => _lastAnchorPt;
+    public Point? SavedCustomLocation => _customLocation;
     public FlyoutLayoutSpec CurrentLayout => _layout;
 
     public FlyoutHudForm(NativeThemePalette palette, bool isElevated = false)
@@ -332,8 +385,17 @@ public sealed class FlyoutHudForm : Form
         Size = _layout.Bounds.Size;
 
         MouseMove += OnHudMouseMove;
-        MouseLeave += (_, _) => { _hoverKey = null; RequestImmediateRepaint(); };
+        MouseLeave += (_, _) =>
+        {
+            if (_isDragging) return;
+            _hoverKey = null;
+            Cursor = Cursors.Default;
+            RequestImmediateRepaint();
+        };
         MouseDown += OnHudMouseDown;
+        MouseUp += OnHudMouseUp;
+        MouseCaptureChanged += OnHudMouseCaptureChanged;
+        MouseDoubleClick += OnHudMouseDoubleClick;
     }
 
     protected override bool ShowWithoutActivation => true;
@@ -357,29 +419,28 @@ public sealed class FlyoutHudForm : Form
         }
         if (m.Msg == NativeConstants.WM_DPICHANGED)
         {
+            if (_isDragging)
+            {
+                m.Result = IntPtr.Zero;
+                return;
+            }
             int newDpi = (int)(m.WParam.ToInt64() & 0xFFFF);
             if (newDpi >= 96)
             {
                 _effectiveDpi = newDpi;
                 if (!_offscreenVerifyMode)
                 {
-                    var (wa, mb, _) = QueryMonitorGeometry(_lastAnchorPt);
-                    _layout = FlyoutLayoutSpec.Compute(_effectiveDpi, wa, mb, _lastAnchorPt);
-                    if (IsHandleCreated)
+                    if (_customLocation.HasValue)
                     {
-                        User32Api.SetWindowPos(
-                            Handle,
-                            IntPtr.Zero,
-                            _layout.Bounds.X,
-                            _layout.Bounds.Y,
-                            _layout.Bounds.Width,
-                            _layout.Bounds.Height,
-                            NativeConstants.SWP_NOACTIVATE | NativeConstants.SWP_NOZORDER);
+                        var (wa, mb, _) = QueryMonitorGeometry(_customLocation.Value);
+                        _layout = FlyoutLayoutSpec.ComputeWithCustomOrigin(_effectiveDpi, wa, mb, _customLocation.Value);
                     }
                     else
                     {
-                        Bounds = _layout.Bounds;
+                        var (wa, mb, _) = QueryMonitorGeometry(_lastAnchorPt);
+                        _layout = FlyoutLayoutSpec.Compute(_effectiveDpi, wa, mb, _lastAnchorPt);
                     }
+                    ApplyBoundsNoActivate(_layout.Bounds);
                     UpdateCachedBounds();
                     RequestImmediateRepaint();
                 }
@@ -389,7 +450,7 @@ public sealed class FlyoutHudForm : Form
         }
         if (m.Msg == WM_APP_DISMISS)
         {
-            if (!_pinned && Visible && !_offscreenVerifyMode)
+            if (m.WParam.ToInt64() == _showGeneration && !_isDragging && !_pinned && Visible && !_offscreenVerifyMode)
             {
                 HideHud();
             }
@@ -432,6 +493,20 @@ public sealed class FlyoutHudForm : Form
         if (norm is not ("cpu" or "mem" or "commit" or "disk" or "net")) norm = "cpu";
         _sortBy = norm;
         if (Visible) RequestImmediateRepaint();
+    }
+
+    public void SetSavedLocation(int? x, int? y)
+    {
+        if (x.HasValue && y.HasValue &&
+            x.Value > -30_000 && x.Value < 30_000 &&
+            y.Value > -30_000 && y.Value < 30_000)
+        {
+            _customLocation = new Point(x.Value, y.Value);
+        }
+        else
+        {
+            _customLocation = null;
+        }
     }
 
     public void UpdateTelemetry(FullCapturedFrame frame, IReadOnlyList<ProcessEntry> top5)
@@ -493,23 +568,44 @@ public sealed class FlyoutHudForm : Form
     public void ShowNearTray(Point? anchor = null)
     {
         _offscreenVerifyMode = false;
+        CancelDragState();
         Point pt = anchor ?? Cursor.Position;
         _lastAnchorPt = pt;
+        _showGeneration++;
+        _lastShownTick = TickProvider();
 
-        var (workArea, monitorBounds, monitorDpi) = QueryMonitorGeometry(pt);
-        _effectiveDpi = monitorDpi;
-        _layout = FlyoutLayoutSpec.Compute(_effectiveDpi, workArea, monitorBounds, pt);
+        if (_customLocation.HasValue)
+        {
+            var (workArea, monitorBounds, monitorDpi) = QueryMonitorGeometry(_customLocation.Value);
+            _effectiveDpi = monitorDpi;
+            _layout = FlyoutLayoutSpec.ComputeWithCustomOrigin(_effectiveDpi, workArea, monitorBounds, _customLocation.Value);
+        }
+        else
+        {
+            var (workArea, monitorBounds, monitorDpi) = QueryMonitorGeometry(pt);
+            _effectiveDpi = monitorDpi;
+            _layout = FlyoutLayoutSpec.Compute(_effectiveDpi, workArea, monitorBounds, pt);
+        }
 
         EnsureHandleCreated();
         User32Api.SetWindowPos(
             Handle,
-            IntPtr.Zero,
+            NativeConstants.HWND_TOPMOST,
             _layout.Bounds.X,
             _layout.Bounds.Y,
             _layout.Bounds.Width,
             _layout.Bounds.Height,
-            NativeConstants.SWP_NOACTIVATE | NativeConstants.SWP_NOZORDER);
+            NativeConstants.SWP_NOACTIVATE);
         User32Api.ShowWindow(Handle, NativeConstants.SW_SHOWNOACTIVATE);
+        // Re-assert HWND_TOPMOST after ShowWindow so HUD stays above recently clicked topmost Shell_TrayWnd
+        User32Api.SetWindowPos(
+            Handle,
+            NativeConstants.HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            NativeConstants.SWP_NOMOVE | NativeConstants.SWP_NOSIZE | NativeConstants.SWP_NOACTIVATE);
         UpdateCachedBounds();
         if (!_pinned) InstallDismissHooks();
         VisibilityStateChanged?.Invoke(true);
@@ -556,9 +652,10 @@ public sealed class FlyoutHudForm : Form
 
     public void HideHud()
     {
+        CancelDragState();
         StopTrailingRepaintTimer();
         UninstallDismissHooks();
-        _lastHiddenTick = Environment.TickCount64;
+        _lastHiddenTick = TickProvider();
         if (Visible)
         {
             Hide();
@@ -568,31 +665,50 @@ public sealed class FlyoutHudForm : Form
 
     public void RepositionOnDisplayChange()
     {
-        if (!Visible || _offscreenVerifyMode) return;
-        var (wa, mb, dpi) = QueryMonitorGeometry(_lastAnchorPt);
-        _effectiveDpi = dpi;
-        _layout = FlyoutLayoutSpec.Compute(_effectiveDpi, wa, mb, _lastAnchorPt);
-        if (IsHandleCreated)
+        if (!Visible || _offscreenVerifyMode || _isDragging) return;
+        if (_customLocation.HasValue)
         {
-            User32Api.SetWindowPos(
-                Handle,
-                IntPtr.Zero,
-                _layout.Bounds.X,
-                _layout.Bounds.Y,
-                _layout.Bounds.Width,
-                _layout.Bounds.Height,
-                NativeConstants.SWP_NOACTIVATE | NativeConstants.SWP_NOZORDER);
+            var (wa, mb, dpi) = QueryMonitorGeometry(_customLocation.Value);
+            _effectiveDpi = dpi;
+            _layout = FlyoutLayoutSpec.ComputeWithCustomOrigin(_effectiveDpi, wa, mb, _customLocation.Value);
+            _customLocation = _layout.Bounds.Location;
         }
         else
         {
-            Bounds = _layout.Bounds;
+            var (wa, mb, dpi) = QueryMonitorGeometry(_lastAnchorPt);
+            _effectiveDpi = dpi;
+            _layout = FlyoutLayoutSpec.Compute(_effectiveDpi, wa, mb, _lastAnchorPt);
         }
+        ApplyBoundsNoActivate(_layout.Bounds);
         UpdateCachedBounds();
         RequestImmediateRepaint();
     }
 
+    private void ApplyBoundsNoActivate(Rectangle bounds)
+    {
+        if (IsHandleCreated)
+        {
+            User32Api.SetWindowPos(
+                Handle,
+                NativeConstants.HWND_TOPMOST,
+                bounds.X,
+                bounds.Y,
+                bounds.Width,
+                bounds.Height,
+                NativeConstants.SWP_NOACTIVATE);
+        }
+        else
+        {
+            Bounds = bounds;
+        }
+    }
+
     private (Rectangle WorkArea, Rectangle MonitorBounds, int Dpi) QueryMonitorGeometry(Point pt)
     {
+        if (MonitorGeometryProviderForTest != null)
+        {
+            return MonitorGeometryProviderForTest(pt);
+        }
         try
         {
             IntPtr hMon = User32Api.MonitorFromPoint(new POINT { X = pt.X, Y = pt.Y }, NativeConstants.MONITOR_DEFAULTTONEAREST);
@@ -678,17 +794,36 @@ public sealed class FlyoutHudForm : Form
         }
     }
 
+    internal bool ShouldDismissOnForegroundEvent(IntPtr hwnd)
+    {
+        if (_pinned || _isDragging || _cachedHwnd == IntPtr.Zero || hwnd == _cachedHwnd)
+            return false;
+        if (TickProvider() - _lastShownTick < ForegroundDismissGraceMs)
+            return false;
+        return true;
+    }
+
+    internal bool ShouldDismissOnOutsideMouse(int px, int py)
+    {
+        if (_pinned || _isDragging || _cachedHwnd == IntPtr.Zero)
+            return false;
+        if (TickProvider() - _lastShownTick < MouseDismissGraceMs)
+            return false;
+        var r = _cachedScreenRect;
+        return px < r.Left || px > r.Right || py < r.Top || py > r.Bottom;
+    }
+
     private void OnForegroundChanged(IntPtr hHook, uint eventType, IntPtr hwnd, int idObj, int idChild, uint tid, uint time)
     {
-        if (!_pinned && _cachedHwnd != IntPtr.Zero && hwnd != _cachedHwnd)
+        if (ShouldDismissOnForegroundEvent(hwnd))
         {
-            User32Api.PostMessageW(_cachedHwnd, (uint)WM_APP_DISMISS, IntPtr.Zero, IntPtr.Zero);
+            User32Api.PostMessageW(_cachedHwnd, (uint)WM_APP_DISMISS, (IntPtr)_showGeneration, IntPtr.Zero);
         }
     }
 
     private unsafe IntPtr OnLowLevelMouse(int nCode, IntPtr wParam, IntPtr lParam)
     {
-        if (nCode >= 0 && !_pinned && _cachedHwnd != IntPtr.Zero)
+        if (nCode >= 0 && !_pinned && !_isDragging && _cachedHwnd != IntPtr.Zero)
         {
             int msg = unchecked((int)wParam.ToInt64());
             if (msg == NativeConstants.WM_LBUTTONDOWN ||
@@ -696,12 +831,9 @@ public sealed class FlyoutHudForm : Form
                 msg == NativeConstants.WM_MBUTTONDOWN)
             {
                 var info = (MSLLHOOKSTRUCT*)lParam;
-                int px = info->pt.X;
-                int py = info->pt.Y;
-                var r = _cachedScreenRect;
-                if (px < r.Left || px > r.Right || py < r.Top || py > r.Bottom)
+                if (ShouldDismissOnOutsideMouse(info->pt.X, info->pt.Y))
                 {
-                    User32Api.PostMessageW(_cachedHwnd, (uint)WM_APP_DISMISS, IntPtr.Zero, IntPtr.Zero);
+                    User32Api.PostMessageW(_cachedHwnd, (uint)WM_APP_DISMISS, (IntPtr)_showGeneration, IntPtr.Zero);
                 }
             }
         }
@@ -710,14 +842,220 @@ public sealed class FlyoutHudForm : Form
 
     private float S(float logicalPx) => logicalPx * _layout.RenderScale;
 
+    private bool IsHeaderDragZone(Point clientPt) => clientPt.Y >= 0 && clientPt.Y < S(_layout.TileRow1Y);
+
+    private static bool IsPrimaryMouseButtonDown()
+    {
+        bool swapped = User32Api.GetSystemMetrics(NativeConstants.SM_SWAPBUTTON) != 0;
+        int vKey = swapped ? NativeConstants.VK_RBUTTON : NativeConstants.VK_LBUTTON;
+        return (User32Api.GetAsyncKeyState(vKey) & 0x8000) != 0;
+    }
+
+    private void StopDragTrackTimer()
+    {
+        _dragTrackTimer?.Stop();
+    }
+
+    private void StartDragTrackTimer()
+    {
+        if (IsDisposed || InvokeRequired) return;
+        if (_dragTrackTimer == null)
+        {
+            _dragTrackTimer = new System.Windows.Forms.Timer { Interval = 16 };
+            _dragTrackTimer.Tick += (_, _) =>
+            {
+                if (IsDisposed || !_isDragging)
+                {
+                    StopDragTrackTimer();
+                    return;
+                }
+                if (!IsPrimaryMouseButtonDown())
+                {
+                    FinishDrag(commitPosition: true);
+                    return;
+                }
+                ContinueDrag(Cursor.Position);
+            };
+        }
+        _dragTrackTimer.Stop();
+        _dragTrackTimer.Start();
+    }
+
+    private void CancelDragState()
+    {
+        StopDragTrackTimer();
+        _isDragging = false;
+        _dragMoved = false;
+        if (IsHandleCreated && Capture)
+        {
+            Capture = false;
+        }
+    }
+
+    private void BeginDrag(Point screenPt, bool startTimer = true)
+    {
+        UpdateCachedBounds();
+        _dragStartScreenPt = screenPt;
+        _dragStartOrigin = new Point(_cachedScreenRect.Left, _cachedScreenRect.Top);
+        int curW = Math.Max(1, _cachedScreenRect.Right - _cachedScreenRect.Left);
+        int curH = Math.Max(1, _cachedScreenRect.Bottom - _cachedScreenRect.Top);
+        _dragOffsetX = screenPt.X - _dragStartOrigin.X;
+        _dragOffsetY = screenPt.Y - _dragStartOrigin.Y;
+        _dragGrabRatioX = Math.Clamp(_dragOffsetX / (double)curW, 0.0, 1.0);
+        _dragGrabRatioY = Math.Clamp(_dragOffsetY / (double)curH, 0.0, 1.0);
+        _isDragging = true;
+        _dragMoved = false;
+        Cursor = Cursors.SizeAll;
+        if (IsHandleCreated) Capture = true;
+        if (startTimer) StartDragTrackTimer();
+    }
+
+    private void ContinueDrag(Point curScreenPt)
+    {
+        if (!_isDragging) return;
+        int dx = curScreenPt.X - _dragStartScreenPt.X;
+        int dy = curScreenPt.Y - _dragStartScreenPt.Y;
+        if (!_dragMoved && Math.Abs(dx) < DragThresholdPx && Math.Abs(dy) < DragThresholdPx)
+            return;
+        _dragMoved = true;
+
+        var (wa, mb, monDpi) = QueryMonitorGeometry(curScreenPt);
+        bool dpiChanged = monDpi != _layout.EffectiveDpi;
+        if (dpiChanged)
+        {
+            _effectiveDpi = monDpi;
+            var resized = FlyoutLayoutSpec.ComputeWithCustomOrigin(_effectiveDpi, wa, mb, new Point(curScreenPt.X - _dragOffsetX, curScreenPt.Y - _dragOffsetY));
+            _layout = resized;
+            _dragOffsetX = (int)Math.Round(_dragGrabRatioX * resized.Bounds.Width);
+            _dragOffsetY = (int)Math.Round(_dragGrabRatioY * resized.Bounds.Height);
+        }
+
+        int targetX = curScreenPt.X - _dragOffsetX;
+        int targetY = curScreenPt.Y - _dragOffsetY;
+        var nextBounds = new Rectangle(targetX, targetY, _layout.Bounds.Width, _layout.Bounds.Height);
+        if (!dpiChanged && nextBounds == _layout.Bounds) return;
+        _layout = _layout with { Bounds = nextBounds };
+        ApplyBoundsNoActivate(nextBounds);
+        UpdateCachedBounds();
+        RequestImmediateRepaint();
+    }
+
+    private void FinishDrag(bool commitPosition)
+    {
+        if (!_isDragging) return;
+        bool moved = _dragMoved;
+        CancelDragState();
+
+        if (!commitPosition || !moved)
+        {
+            Cursor = Cursors.Default;
+            return;
+        }
+
+        UpdateCachedBounds();
+        int curW = Math.Max(1, _cachedScreenRect.Right - _cachedScreenRect.Left);
+        int curH = Math.Max(1, _cachedScreenRect.Bottom - _cachedScreenRect.Top);
+        var centerPt = new Point(_cachedScreenRect.Left + curW / 2, _cachedScreenRect.Top + curH / 2);
+        var (wa, mb, monDpi) = QueryMonitorGeometry(centerPt);
+        _effectiveDpi = monDpi;
+        _layout = FlyoutLayoutSpec.ComputeWithCustomOrigin(
+            _effectiveDpi,
+            wa,
+            mb,
+            new Point(_cachedScreenRect.Left, _cachedScreenRect.Top));
+        ApplyBoundsNoActivate(_layout.Bounds);
+        UpdateCachedBounds();
+        _customLocation = _layout.Bounds.Location;
+        PositionChanged?.Invoke(_customLocation);
+        Cursor = Cursors.Default;
+        RequestImmediateRepaint();
+    }
+
+    private void ResetCustomLocationToTray()
+    {
+        CancelDragState();
+        _customLocation = null;
+        var (wa, mb, monDpi) = QueryMonitorGeometry(_lastAnchorPt);
+        _effectiveDpi = monDpi;
+        _layout = FlyoutLayoutSpec.Compute(_effectiveDpi, wa, mb, _lastAnchorPt);
+        ApplyBoundsNoActivate(_layout.Bounds);
+        UpdateCachedBounds();
+        PositionChanged?.Invoke(null);
+        RequestImmediateRepaint();
+    }
+
+    internal void MarkShownForTest(Point? initialOrigin = null)
+    {
+        _offscreenVerifyMode = false;
+        _showGeneration++;
+        _lastShownTick = TickProvider();
+        EnsureHandleCreated();
+        if (initialOrigin.HasValue)
+        {
+            var (wa, mb, dpi) = QueryMonitorGeometry(initialOrigin.Value);
+            _effectiveDpi = dpi;
+            _layout = FlyoutLayoutSpec.ComputeWithCustomOrigin(dpi, wa, mb, initialOrigin.Value);
+            ApplyBoundsNoActivate(_layout.Bounds);
+        }
+        UpdateCachedBounds();
+    }
+
+    internal void SimulateDragForTest(Point startScreenPt, Point moveScreenPt, bool commit = true)
+    {
+        BeginDrag(startScreenPt, startTimer: false);
+        ContinueDrag(moveScreenPt);
+        FinishDrag(commit);
+    }
+
+    internal void ResetCustomLocationForTest() => ResetCustomLocationToTray();
+
     private void OnHudMouseMove(object? sender, MouseEventArgs e)
     {
+        if (_isDragging)
+        {
+            if (!IsPrimaryMouseButtonDown())
+            {
+                FinishDrag(commitPosition: true);
+                return;
+            }
+            ContinueDrag(Cursor.Position);
+            return;
+        }
+
         string? hit = HitTest(e.Location);
+        Cursor = hit != null
+            ? Cursors.Hand
+            : (IsHeaderDragZone(e.Location) ? Cursors.SizeAll : Cursors.Default);
+
         if (hit != _hoverKey)
         {
             _hoverKey = hit;
-            Cursor = hit != null ? Cursors.Hand : Cursors.Default;
             RequestImmediateRepaint();
+        }
+    }
+
+    private void OnHudMouseUp(object? sender, MouseEventArgs e)
+    {
+        if (_isDragging && e.Button == MouseButtons.Left)
+        {
+            FinishDrag(commitPosition: true);
+        }
+    }
+
+    private void OnHudMouseCaptureChanged(object? sender, EventArgs e)
+    {
+        if (_isDragging)
+        {
+            FinishDrag(commitPosition: true);
+        }
+    }
+
+    private void OnHudMouseDoubleClick(object? sender, MouseEventArgs e)
+    {
+        if (e.Button != MouseButtons.Left) return;
+        if (HitTest(e.Location) == null && IsHeaderDragZone(e.Location))
+        {
+            ResetCustomLocationToTray();
         }
     }
 
@@ -774,6 +1112,11 @@ public sealed class FlyoutHudForm : Form
                 LocateProcessRequested?.Invoke(item.Pid, item.CreateTime);
                 return;
             }
+        }
+
+        if (e.Clicks == 1)
+        {
+            BeginDrag(Cursor.Position);
         }
     }
 
@@ -1475,6 +1818,9 @@ public sealed class FlyoutHudForm : Form
     {
         if (disposing)
         {
+            StopDragTrackTimer();
+            _dragTrackTimer?.Dispose();
+            _dragTrackTimer = null;
             StopTrailingRepaintTimer();
             _trailingRepaintTimer?.Dispose();
             _trailingRepaintTimer = null;

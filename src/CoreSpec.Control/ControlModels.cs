@@ -106,6 +106,8 @@ public sealed class WorkspaceState
     public string DrawerTab { get; set; } = "overview";
     public string FlyoutSortBy { get; set; } = "cpu";
     public bool FlyoutPinned { get; set; } = false;
+    public int? FlyoutX { get; set; }
+    public int? FlyoutY { get; set; }
 }
 
 public sealed class AppSettings

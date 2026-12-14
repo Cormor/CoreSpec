@@ -253,14 +253,14 @@ public sealed class HostV13ContractTests
     }
 
     [Fact]
-    public void HostAssemblyVersion_Is_2_0_0_And_LogPathMatches()
+    public void HostAssemblyVersion_Is_2_0_1_And_LogPathMatches()
     {
         var asm = typeof(MainConsoleHost).Assembly;
-        Assert.Equal(new Version(2, 0, 0, 0), asm.GetName().Version);
+        Assert.Equal(new Version(2, 0, 1, 0), asm.GetName().Version);
 
         var infoAttr = asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>();
         Assert.NotNull(infoAttr);
-        Assert.StartsWith("2.0.0", infoAttr!.InformationalVersion);
+        Assert.StartsWith("2.0.1", infoAttr!.InformationalVersion);
 
         Assert.Equal(CoreSpecPaths.LogsDir, AppPaths.LogDirectory);
     }
@@ -437,11 +437,11 @@ public sealed class HostV13ContractTests
         await Task.Delay(250);
         fx.Engine.SampleOnce(forceProcessScan: true);
 
-        // 1. ui.ready returns appVersion 2.0.0 and MinimizeToTrayOnClose=true
+        // 1. ui.ready returns appVersion 2.0.1 and MinimizeToTrayOnClose=true
         var readyReply = await fx.InvokeAsync("ui.ready");
         Assert.True(readyReply.GetProperty("ok").GetBoolean());
         var readyData = readyReply.GetProperty("data");
-        Assert.Equal("2.0.0", readyData.GetProperty("appVersion").GetString());
+        Assert.Equal("2.0.1", readyData.GetProperty("appVersion").GetString());
         Assert.Equal("NOT_INITIALIZED", (await fx.InvokeAsync("governance.getState")).GetProperty("errorCode").GetString());
         Assert.True(readyData.GetProperty("settings").GetProperty("minimizeToTrayOnClose").GetBoolean());
 

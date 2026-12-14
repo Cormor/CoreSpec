@@ -136,7 +136,7 @@
 
 ### 第一步：下载并直接运行（零安装、零运行库依赖）
 
-1. 前往 [**GitHub Releases**](https://github.com/Cormor/CoreSpec/releases/latest) 下载单文件可执行程序 `CoreSpec-v2.0.0-win-x64.exe`（约 `20.4 MB`，已自包含 `.NET 6` 运行时，仅复用系统自带 WebView2）。
+1. 前往 [**GitHub Releases**](https://github.com/Cormor/CoreSpec/releases/latest) 下载单文件可执行程序 `CoreSpec-v2.0.1-win-x64.exe`（约 `20.4 MB`，已自包含 `.NET 6` 运行时，仅复用系统自带 WebView2）。
 2. 将文件放到任意固定目录（例如 `D:\Tools\CoreSpec\CoreSpec.exe`）双击即可运行，**无需安装**。
    - **普通权限即可使用**：系统遥测、硬件监控、显卡驾驶舱、L1 托盘 HUD 与普通应用调度。
    - **按需一键提权**：如需查看**单进程实时网速（ETW）**、调整系统进程优先级或管理开机管理员自启，点击主控台顶栏「**切换管理员**」即可无损无缝移交当前视图现场。
@@ -185,7 +185,7 @@ CoreSpec 在「**关于与说明**」页内置按需签名检查更新（托盘�
 - **内置发布公钥证书 SHA-256 指纹**：`18433d307b60c6962508c20e35e36206851bf69e2683a24fa43b2ec689ae69ca`
 - **核对安装包摘要**（与 Release 中的 `SHA256SUMS.txt` 一致）：
   ```powershell
-  Get-FileHash -Algorithm SHA256 .\CoreSpec-v2.0.0-win-x64.exe
+  Get-FileHash -Algorithm SHA256 .\CoreSpec-v2.0.1-win-x64.exe
   ```
 - **使用仓库公钥证书离线核验 `lixing-update-manifest.json` 与 `lixing-update-manifest.sig`**：
   ```powershell

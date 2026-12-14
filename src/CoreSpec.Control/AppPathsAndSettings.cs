@@ -291,6 +291,14 @@ public sealed class SettingsStore
         string fs = (w.FlyoutSortBy ?? "").Trim().ToLowerInvariant();
         res.FlyoutSortBy = fs is "cpu" or "mem" or "commit" or "disk" or "net" ? fs : "cpu";
         res.FlyoutPinned = w.FlyoutPinned;
+
+        if (w.FlyoutX.HasValue && w.FlyoutY.HasValue &&
+            w.FlyoutX.Value > -30_000 && w.FlyoutX.Value < 30_000 &&
+            w.FlyoutY.Value > -30_000 && w.FlyoutY.Value < 30_000)
+        {
+            res.FlyoutX = w.FlyoutX.Value;
+            res.FlyoutY = w.FlyoutY.Value;
+        }
         return res;
     }
 

@@ -535,6 +535,9 @@ public static class User32Api
     [DllImport("user32.dll", ExactSpelling = true)]
     public static extern int GetSystemMetrics(int nIndex);
 
+    [DllImport("user32.dll", ExactSpelling = true)]
+    public static extern short GetAsyncKeyState(int vKey);
+
     [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
     public static extern int GetSystemMetricsForDpi(int nIndex, uint dpi);
 

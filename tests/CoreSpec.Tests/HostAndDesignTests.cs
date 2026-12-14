@@ -805,4 +805,128 @@ public sealed class HostAndDesignTests
             try { File.Delete(tmpPng); } catch { }
         }
     }
+
+    [Fact]
+    public void FlyoutLayoutSpec_ComputeWithCustomOrigin_ClampsInsideWorkAreaAndSecondaryMonitor()
+    {
+        var primaryMon = new Rectangle(0, 0, 1920, 1080);
+        var primaryWork = new Rectangle(0, 0, 1920, 1040);
+
+        // Normal custom coordinate preserved verbatim
+        var exact = FlyoutLayoutSpec.ComputeWithCustomOrigin(96, primaryWork, primaryMon, new Point(320, 180));
+        Assert.Equal(320, exact.Bounds.X);
+        Assert.Equal(180, exact.Bounds.Y);
+        Assert.Equal(FlyoutLayoutSpec.StandardLogicalWidth, exact.Bounds.Width);
+
+        // Out-of-bounds right/bottom clamped cleanly inside working area
+        var clamped = FlyoutLayoutSpec.ComputeWithCustomOrigin(96, primaryWork, primaryMon, new Point(1900, 990));
+        Assert.Equal(primaryWork.Right - clamped.Bounds.Width, clamped.Bounds.X);
+        Assert.Equal(primaryWork.Bottom - clamped.Bounds.Height, clamped.Bounds.Y);
+        Assert.True(primaryWork.Contains(clamped.Bounds));
+
+        // Left secondary monitor negative coordinates supported & clamped
+        var leftMon = new Rectangle(-1920, 0, 1920, 1080);
+        var leftWork = new Rectangle(-1920, 0, 1920, 1040);
+        var leftSpec = FlyoutLayoutSpec.ComputeWithCustomOrigin(144, leftWork, leftMon, new Point(-2100, -50));
+        Assert.Equal(-1920, leftSpec.Bounds.X);
+        Assert.Equal(0, leftSpec.Bounds.Y);
+        Assert.True(leftWork.Contains(leftSpec.Bounds));
+    }
+
+    [Fact]
+    public void WorkspaceState_FlyoutPosition_NormalizesAndPersistsPairsOnly()
+    {
+        string tmpDir = Path.Combine(Path.GetTempPath(), $"corespec-flyout-pos-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            var store = new SettingsStore(Path.Combine(tmpDir, "settings.json"));
+            store.Update(s =>
+            {
+                s.Workspace.FlyoutX = -820;
+                s.Workspace.FlyoutY = 140;
+            });
+            var loaded = store.Load();
+            Assert.Equal(-820, loaded.Workspace.FlyoutX);
+            Assert.Equal(140, loaded.Workspace.FlyoutY);
+
+            // Half-missing or sentinel out-of-range coordinates must normalize to null pair
+            var half = SettingsStore.NormalizeWorkspaceState(new WorkspaceState { FlyoutX = 500, FlyoutY = null });
+            Assert.Null(half.FlyoutX);
+            Assert.Null(half.FlyoutY);
+
+            var bad = SettingsStore.NormalizeWorkspaceState(new WorkspaceState { FlyoutX = -32000, FlyoutY = 100 });
+            Assert.Null(bad.FlyoutX);
+            Assert.Null(bad.FlyoutY);
+        }
+        finally
+        {
+            try { Directory.Delete(tmpDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void FlyoutHudForm_ForegroundGracePeriod_DragCrossDpiAndReset_DeterministicNoFlash()
+    {
+        var assets = new EmbeddedAssetStore();
+        var pal = DesignTokenPaletteLoader.Load(assets, "telemetry", "dark", "standard");
+
+        long fakeTick = 10_000;
+        var leftWork = new Rectangle(-1920, 0, 1920, 1040);
+        var leftMon = new Rectangle(-1920, 0, 1920, 1080);
+        var rightWork = new Rectangle(0, 0, 2560, 1400);
+        var rightMon = new Rectangle(0, 0, 2560, 1440);
+
+        using var flyout = new FlyoutHudForm(pal, isElevated: false);
+        flyout.TickProvider = () => fakeTick;
+        flyout.MonitorGeometryProviderForTest = pt =>
+            pt.X < 0 ? (leftWork, leftMon, 96) : (rightWork, rightMon, 144);
+
+        Point? lastSaved = null;
+        int positionChangedCount = 0;
+        flyout.PositionChanged += pt =>
+        {
+            positionChangedCount++;
+            lastSaved = pt;
+        };
+
+        // Never calls ShowWindow -> zero desktop flash
+        flyout.MarkShownForTest(new Point(-600, 200));
+        int gen1 = flyout.CurrentShowGenerationForTest;
+        Assert.True(gen1 >= 1);
+
+        // Outside mouse click respects 80ms debounce before triggering
+        Assert.False(flyout.ShouldDismissOnOutsideMouse(-1800, 50));
+        fakeTick += FlyoutHudForm.MouseDismissGraceMs - 1;
+        Assert.False(flyout.ShouldDismissOnOutsideMouse(-1800, 50));
+        fakeTick += 1;
+        Assert.True(flyout.ShouldDismissOnOutsideMouse(-1800, 50));
+        Assert.False(flyout.ShouldDismissOnOutsideMouse(-500, 250)); // inside HUD
+
+        // Foreground switch inside 400ms grace period MUST NOT dismiss (prevents Win11 tray/overflow instant close)
+        IntPtr otherHwnd = new(0x123456);
+        Assert.False(flyout.ShouldDismissOnForegroundEvent(otherHwnd));
+        fakeTick = 10_000 + FlyoutHudForm.ForegroundDismissGraceMs - 1;
+        Assert.False(flyout.ShouldDismissOnForegroundEvent(otherHwnd));
+
+        // After 400ms grace period, external foreground change dismisses normally
+        fakeTick = 10_000 + FlyoutHudForm.ForegroundDismissGraceMs;
+        Assert.True(flyout.ShouldDismissOnForegroundEvent(otherHwnd));
+
+        // Cross-monitor & cross-DPI drag (from left 96 DPI to right 144 DPI monitor)
+        flyout.SimulateDragForTest(new Point(-500, 220), new Point(500, 300), commit: true);
+        Assert.Equal(1, positionChangedCount);
+        Assert.NotNull(lastSaved);
+        Assert.NotNull(flyout.SavedCustomLocation);
+        Assert.Equal(lastSaved, flyout.SavedCustomLocation);
+        Assert.True(rightWork.Contains(flyout.CurrentLayout.Bounds),
+            $"Dragged bounds {flyout.CurrentLayout.Bounds} must clamp cleanly inside target rightWork {rightWork}");
+        Assert.Equal(144, flyout.CurrentLayout.EffectiveDpi);
+
+        // Reset custom location clears saved coordinate and fires PositionChanged(null)
+        flyout.ResetCustomLocationForTest();
+        Assert.Equal(2, positionChangedCount);
+        Assert.Null(lastSaved);
+        Assert.Null(flyout.SavedCustomLocation);
+    }
 }

@@ -147,10 +147,16 @@ public static class NativeConstants
     public const uint WAIT_TIMEOUT = 0x00000102u;
 
     // Multi-monitor DPI & positioning
+    public static readonly IntPtr HWND_TOPMOST = new(-1);
     public const int WM_DPICHANGED = 0x02E0;
-    public const uint SWP_NOACTIVATE = 0x0010u;
+    public const uint SWP_NOSIZE = 0x0001u;
+    public const uint SWP_NOMOVE = 0x0002u;
     public const uint SWP_NOZORDER = 0x0004u;
+    public const uint SWP_NOACTIVATE = 0x0010u;
     public const int MDT_EFFECTIVE_DPI = 0;
+    public const int SM_SWAPBUTTON = 23;
+    public const int VK_LBUTTON = 0x01;
+    public const int VK_RBUTTON = 0x02;
 
     // Privileges, Tokens, UIPI & Shell COM
     public const uint TOKEN_ASSIGN_PRIMARY = 0x0001u;

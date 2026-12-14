@@ -213,6 +213,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _flyout.SetNetRateUnit(_settings.NetRateUnit);
         _flyout.SetSortBy(_settings.Workspace.FlyoutSortBy);
         _flyout.SetPinned(_settings.Workspace.FlyoutPinned);
+        _flyout.SetSavedLocation(_settings.Workspace.FlyoutX, _settings.Workspace.FlyoutY);
         _flyout.SetPaused(_engine.IsPaused);
 
         _flyout.OpenMainConsoleRequested += () => OpenMainConsole(null, 0);
@@ -232,6 +233,14 @@ public sealed class TrayApplicationContext : ApplicationContext
         _flyout.PinnedChanged += pinned =>
         {
             _settings = _settingsStore.Update(s => s.Workspace.FlyoutPinned = pinned);
+        };
+        _flyout.PositionChanged += pos =>
+        {
+            _settings = _settingsStore.Update(s =>
+            {
+                s.Workspace.FlyoutX = pos?.X;
+                s.Workspace.FlyoutY = pos?.Y;
+            });
         };
         _flyout.ElevateFromFlyoutRequested += (anchorPt, pinned, sortOverride) =>
             TriggerElevationFromSurface("flyout", anchorPt, pinned, sortOverride);
