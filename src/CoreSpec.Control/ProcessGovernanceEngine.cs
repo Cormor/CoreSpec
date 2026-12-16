@@ -230,6 +230,8 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
     private readonly GovernanceActionLog _log;
     private readonly Func<long> _clock;
     private readonly IReadOnlyList<CoreTopologyInfo> _cores;
+    private readonly HashSet<uint> _uniqueSetIds;
+    private readonly Lazy<uint[][]> _instanceSets;
     private readonly object _writer = new();
     private readonly SemaphoreSlim _lifecycle = new(1, 1);
     private volatile Channel<GovernanceInputSnapshot>? _queue;
@@ -287,6 +289,9 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
     {
         _control = control;
         _cores = topology.Cores;
+        _uniqueSetIds = _cores.GroupBy(c => c.CpuSetId)
+            .Where(g => g.Key != 0 && g.Count() == 1).Select(g => g.Key).ToHashSet();
+        _instanceSets = new(BuildInstanceSets);
         _ledger = ledger ?? new();
         _log = log ?? new();
         _power = power ?? new PowerPlanManager();
@@ -466,8 +471,7 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
         string? path = (needPath || aggregate) && Eligible(p) ? _control.TryQueryVerifiedExePath(p.Pid, p.CreateTime) : null;
         if (path != null && !Path.GetFileName(path).Equals(p.Name, StringComparison.OrdinalIgnoreCase)) path = null;
         bool Matches(GovernanceRule rule) => Match(rule, p.Name, path);
-        return new(p, path, _config.Rules.Where(Matches).OrderByDescending(r => r.MatchMode switch
-            { "path" => 2, "name" => 1, _ => 0 }).ToArray(),
+        return new(p, path, _config.Rules.Where(Matches).ToArray(), // 配置列表顺序即优先级：靠前者优先生效
             _config.CpuLimiterRules.Where(Matches).ToArray(), _config.WatchdogRules.Where(Matches).ToArray());
     }
 
@@ -483,6 +487,15 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
         if (!Fresh(now) || (_lastSeq >= 0 && now < _lastTime)) return;
         if (now - _lastTime > 5000)
             foreach (var state in _targets.Values) state.Holds.Clear();
+        else if (frame.CpuTotalPct is null)
+        {
+            // Also break holds on targets short-circuited by an earlier rule.
+            foreach (var state in _targets.Values)
+            {
+                state.Holds.Remove("balance");
+                state.Holds.Remove("restoreTotal");
+            }
+        }
         _lastSeq = frame.Seq;
         _lastTime = now;
         _mem = frame.PhysicalMemUsedPct;
@@ -515,6 +528,20 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
         {
             if (!Fresh(now)) return;
             var p = row.Process;
+            if (p.RatesPending && _targets.TryGetValue(Id(p), out var prior) && prior.Holds.Count > 0)
+            {
+                // Break rate continuity even if a different rule handles this
+                // frame first, or a path-based rule cannot currently match.
+                prior.Holds.Remove("balance");
+                prior.Holds.Remove("restoreProcess");
+                foreach (var r in _config.CpuLimiterRules) prior.Holds.Remove("l:" + r.Id);
+                foreach (var r in _config.WatchdogRules)
+                {
+                    if (!UsesProcessRate(r)) continue;
+                    prior.Holds.Remove("w:" + r.Id);
+                    prior.Holds.Remove("wr:" + r.Id);
+                }
+            }
             if (!Eligible(p)) continue;
             try
             {
@@ -555,9 +582,37 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
         NORMAL_PRIORITY_CLASS => "normal", ABOVE_NORMAL_PRIORITY_CLASS => "above_normal", _ => null
     };
     private static bool Same(uint[] a, uint[] b) => a.Length == b.Length && a.ToHashSet().SetEquals(b);
-    private uint[] CpuSets(Func<CoreTopologyInfo, bool> predicate) =>
-        _cores.Where(c => c.CpuSetId != 0 && predicate(c)).Select(c => c.CpuSetId).Distinct().ToArray();
-    private uint[] EfficiencySets() => CpuSets(c => c.Cluster == CoreClusterType.Efficiency);
+    private uint[] CompleteSets(IEnumerable<CoreTopologyInfo> cores)
+    {
+        var ids = cores.Select(c => c.CpuSetId).ToArray();
+        return ids.All(_uniqueSetIds.Contains) ? ids : Array.Empty<uint>();
+    }
+
+    private uint[][] BuildInstanceSets()
+    {
+        // Missing physical identities cannot form a catch-all core. Keep
+        // incomplete slots empty rather than assigning their instances elsewhere.
+        if (_cores.Any(c => c.CoreIndex < 0)) return Array.Empty<uint[]>();
+        return _cores.GroupBy(c => (c.Group, c.CoreIndex))
+            .OrderBy(g => g.Key.Group).ThenBy(g => g.Key.CoreIndex)
+            .Select(group => CompleteSets(group)).ToArray();
+    }
+
+    private uint[] EfficiencySets() => CompleteSets(_cores.Where(c => c.Cluster == CoreClusterType.Efficiency));
+
+    private uint[] RuleSets(ProcessRule rule)
+    {
+        if (rule.CpuSetMode == "e_cores") return EfficiencySets();
+        if (rule.CpuSetMode == "p_cores") return CompleteSets(_cores.Where(c => c.Cluster == CoreClusterType.Performance));
+        if (rule.CpuSetMode != "custom") return Array.Empty<uint>();
+        if (rule.CpuSetIds.Count > 0)
+            return rule.CpuSetIds.All(_uniqueSetIds.Contains) ? rule.CpuSetIds.ToArray() : Array.Empty<uint>();
+        var requested = rule.CpuSetIndices.ToHashSet();
+        var cores = _cores.Where(c => requested.Contains(c.LogicalIndex)).ToArray();
+        if (cores.Length != requested.Count || cores.Select(c => c.LogicalIndex).Distinct().Count() != requested.Count)
+            return Array.Empty<uint>();
+        return CompleteSets(cores);
+    }
 
     private bool Execute(ProcessEntry p, string category, string rule, GovernanceCommand command)
     {
@@ -608,32 +663,19 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
             { target.AppliedHardAffinityMask = mask; target.AppliedRuleId = r.Id; }
             else ok = false;
         }
-        if (slot >= 0 && _cores.Count != 0)
+        if (slot >= 0)
         {
-            var groups = _cores.GroupBy(c => (c.Group, c.CoreIndex)).OrderBy(g => g.Key.Group).ThenBy(g => g.Key.CoreIndex).ToArray();
-            var group = groups[slot % groups.Length];
-            var sets = CpuSets(c => c.Group == group.Key.Group && c.CoreIndex == group.Key.CoreIndex);
+            var groups = _instanceSets.Value;
+            var sets = groups.Length == 0 ? Array.Empty<uint>() : groups[slot % groups.Length];
             if (sets.Length > 0) Set(new("sets", Sets: sets));
-            else
-            {
-                ulong hard = group.Where(c => c.LogicalIndex is >= 0 and < 64)
-                    .Aggregate(0UL, (m, c) => m | (1UL << c.LogicalIndex));
-                if (hard != 0) Set(new("affinity", Mask: hard));
-                else ok = false;
-            }
+            else _log.Record("Always", p.Name, p.Pid, r.Id, "sets", "SKIPPED", groups.Length == 0
+                ? "多实例均衡：无法确认物理核分组" : "多实例均衡：目标物理核的 CPU Set ID 缺失或重复");
         }
         else if (r.CpuSetMode != "none")
         {
-            var sets = r.CpuSetMode == "custom" && r.CpuSetIds.Count > 0
-                ? CpuSets(c => r.CpuSetIds.Contains(c.CpuSetId))
-                : CpuSets(c => r.CpuSetMode switch
-                {
-                    "custom" => r.CpuSetIndices.Contains(c.LogicalIndex),
-                    "p_cores" => c.Cluster == CoreClusterType.Performance,
-                    "e_cores" => c.Cluster == CoreClusterType.Efficiency,
-                    _ => false
-                });
-            Set(new("sets", Sets: sets));
+            var sets = RuleSets(r);
+            if (sets.Length > 0) Set(new("sets", Sets: sets));
+            else _log.Record("Always", p.Name, p.Pid, r.Id, "sets", "SKIPPED", "无法完整匹配规则指定的 CPU Sets");
         }
         if (ok && !(r.IoPriority.HasValue && watchIoActive)) { target.Revision = _revision; target.Slot = slot; target.Retry = 0; }
     }
@@ -648,6 +690,8 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
         _config.Rules.Any(r => (r.Disallowed || r.MaxInstances > 0) && Match(r, name, path)) ||
         _config.WatchdogRules.Any(r => r.Action == "terminate" && Match(r, name, path));
 
+    private static bool UsesProcessRate(WatchdogRule rule) => rule.Metric is "cpu_pct" or "io_mb_sec";
+
     private bool Watch(Candidate row, Target state, Dictionary<string, int> counts, long now)
     {
         var p = row.Process;
@@ -657,6 +701,9 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
             Restore(orphanWatch);
         foreach (var rule in row.Watches)
         {
+            // A missing rate is not a low reading and must not rearm a
+            // manually restored watchdog during the same load burst.
+            if (p.RatesPending && UsesProcessRate(rule)) continue;
             if (rule.Metric == "instance_count" && row.Path == null) continue;
             string key = "w:" + rule.Id;
             double value = rule.Metric switch
@@ -825,7 +872,7 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
                 state.LimitAfter = now + 1000L * state.LimitCooldown;
             return;
         }
-        if (now < state.LimitAfter) return;
+        if (p.RatesPending || now < state.LimitAfter) return;
         foreach (var r in row.Limiters)
         {
             if (!state.Held("l:" + r.Id, p.CpuPct >= r.CpuThresholdPct, now, r.TriggerSeconds)) continue;
@@ -856,7 +903,7 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
         }
     }
 
-    private void ProBalance(Candidate row, Target state, long now, double total, bool background)
+    private void ProBalance(Candidate row, Target state, long now, double? total, bool background)
     {
         var p = row.Process;
         var b = _config.ProBalance;
@@ -865,15 +912,17 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
         if (_active.TryGetValue((Id(p), Balance), out var active))
         {
             if (!Owned(active)) return;
-            if (!eligible || state.Held("restore", total < b.RestoreTotalThresholdPct ||
-                p.CpuPct < b.ProcessCpuThresholdPct, now, b.RestoreHoldSec))
+            bool totalLow = state.Held("restoreTotal", total is double t && t < b.RestoreTotalThresholdPct, now, b.RestoreHoldSec);
+            bool processLow = state.Held("restoreProcess", !p.RatesPending && p.CpuPct < b.ProcessCpuThresholdPct, now, b.RestoreHoldSec);
+            if (!eligible || totalLow || processLow)
             {
                 if (Restore(active)) state.BalanceAfter = now + 1000L * b.CooldownSec;
-                state.Holds.Remove("restore");
+                state.Holds.Remove("restoreTotal");
+                state.Holds.Remove("restoreProcess");
             }
             return;
         }
-        if (!state.Held("balance", eligible && now >= state.BalanceAfter && total >= b.CpuTotalThresholdPct &&
+        if (!state.Held("balance", eligible && !p.RatesPending && now >= state.BalanceAfter && total is double value && value >= b.CpuTotalThresholdPct &&
             p.CpuPct >= b.ProcessCpuThresholdPct, now, b.TriggerHoldSec)) return;
         state.Holds.Remove("balance");
         state.BalanceAfter = now + 60000;
@@ -936,7 +985,7 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
                     new("affinity", Mask: mask), r.AffinityReleased,
                     () => pending = pending with { AffinityReleased = true });
             if (r.OriginalCpuSetIds is { } ids)
-                ok &= ids.All(id => _cores.Any(c => c.CpuSetId == id)) &&
+                ok &= ids.All(_uniqueSetIds.Contains) &&
                     RestoreOne(x => Same(x.CpuSetIds, ids), x => Same(x.CpuSetIds, r.AppliedCpuSetIds!),
                         new("sets", Sets: ids), r.CpuSetsReleased,
                         () => pending = pending with { CpuSetsReleased = true });

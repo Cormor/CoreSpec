@@ -221,15 +221,15 @@ public static class DesignTokenPaletteLoader
         Color chart3 = ParseColor(map, "chart-category-3", isLight ? "#C75B00" : "#F59E0B", canvas);
         Color chart4 = ParseColor(map, "chart-category-4", isLight ? "#B824B8" : "#E879F9", canvas);
 
-        Color vizCpuP = ParseColor(map, "viz-cpu-p", isLight ? "#00839E" : "#38E1F5", canvas);
+        Color vizCpuP = ParseColor(map, "viz-cpu-p", isLight ? "#006B83" : "#38E1F5", canvas);
         Color vizCpuE = ParseColor(map, "viz-cpu-e", isLight ? "#2563EB" : "#6BA8FF", canvas);
-        Color vizCpuKernel = ParseColor(map, "viz-cpu-kernel", isLight ? "#C75B00" : "#F59E0B", canvas);
-        Color vizMemPhys = ParseColor(map, "viz-mem-phys", isLight ? "#1D68D8" : "#5EA8FF", canvas);
+        Color vizCpuKernel = ParseColor(map, "viz-cpu-kernel", isLight ? "#A54B00" : "#F59E0B", canvas);
+        Color vizMemPhys = ParseColor(map, "viz-mem-phys", isLight ? "#1B60C6" : "#5EA8FF", canvas);
         Color vizMemCommit = ParseColor(map, "viz-mem-commit", isLight ? "#7C3AED" : "#C084FC", canvas);
-        Color vizDiskRead = ParseColor(map, "viz-disk-read", isLight ? "#05855A" : "#34D399", canvas);
-        Color vizDiskWrite = ParseColor(map, "viz-disk-write", isLight ? "#C45E00" : "#FBBF24", canvas);
-        Color vizNetDown = ParseColor(map, "viz-net-down", isLight ? "#00839E" : "#2DD4E8", canvas);
-        Color vizNetUp = ParseColor(map, "viz-net-up", isLight ? "#B824B8" : "#E879F9", canvas);
+        Color vizDiskRead = ParseColor(map, "viz-disk-read", isLight ? "#006D49" : "#34D399", canvas);
+        Color vizDiskWrite = ParseColor(map, "viz-disk-write", isLight ? "#A94A00" : "#FBBF24", canvas);
+        Color vizNetDown = ParseColor(map, "viz-net-down", isLight ? "#006B83" : "#2DD4E8", canvas);
+        Color vizNetUp = ParseColor(map, "viz-net-up", isLight ? "#A51FA5" : "#E879F9", canvas);
         Color vizDanger = ParseColor(map, "viz-danger", isLight ? "#DC2244" : "#FF7D8C", canvas);
         Color vizNetLoopback = ParseColor(map, "viz-net-loopback", isLight ? "#475569" : "#8CA6C2", canvas);
 

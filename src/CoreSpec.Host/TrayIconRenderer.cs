@@ -28,7 +28,9 @@ public sealed class TrayIconRenderer : IDisposable
         int MemBucket,
         int DiskBucket,
         int NetBucket,
-        uint MatrixTierMask);
+        uint MatrixTierMask,
+        bool CpuHot = false,
+        bool MemHot = false);
 
     private readonly record struct TaskbarPalette(
         Color TaskbarRef,
@@ -112,7 +114,19 @@ public sealed class TrayIconRenderer : IDisposable
         RenderIntoBitmap(_scratchBmp!, frame, normStyle, size, taskbarLight, palette.IsColorVision);
 
         IntPtr newHicon = _scratchBmp!.GetHicon();
-        Icon newIcon = Icon.FromHandle(newHicon);
+        Icon? newIcon = null;
+        try
+        {
+            newIcon = Icon.FromHandle(newHicon);
+            // NotifyIcon must see the replacement before the previous handle is released.
+            apply(newIcon);
+        }
+        catch
+        {
+            newIcon?.Dispose();
+            User32Api.DestroyIcon(newHicon);
+            throw;
+        }
 
         IntPtr prevHicon = _currentHicon;
         Icon? prevIcon = _currentIcon;
@@ -121,9 +135,6 @@ public sealed class TrayIconRenderer : IDisposable
         _currentIcon = newIcon;
         _lastKey = key;
         _hasLastKey = true;
-
-        // Strictly apply new icon to NotifyIcon BEFORE destroying previous icon/HICON
-        apply(newIcon);
 
         prevIcon?.Dispose();
         if (prevHicon != IntPtr.Zero)
@@ -134,6 +145,12 @@ public sealed class TrayIconRenderer : IDisposable
         return true;
     }
 
+    // Real bar loads are in [0,100]. Reserve a separate visual bucket for missing samples,
+    // including the interval before the first sample. Never use the compatibility zero.
+    private const int MissingLoad = -1;
+    private static double CpuReading(FullCapturedFrame? frame) =>
+        frame?.Cpu is { TimeAvailable: true } cpu ? cpu.TimePct : MissingLoad;
+
     public static TrayVisualKey ComputeVisualKey(
         FullCapturedFrame? frame,
         string style,
@@ -142,24 +159,64 @@ public sealed class TrayIconRenderer : IDisposable
         bool isColorVision)
     {
         string normStyle = NormalizeStyle(style);
-        double cpu = frame?.Cpu.TimePct ?? 0;
-        double mem = frame?.Memory.PhysicalUsedPct ?? 0;
-        double disk = frame != null ? Math.Min(100.0, (frame.Disk.TotalReadMbSec + frame.Disk.TotalWriteMbSec) / 5.0) : 0;
-        double net = frame != null ? Math.Min(100.0, (frame.Network.PhysicalDownMbps + frame.Network.PhysicalUpMbps) / 2.0) : 0;
         string health = frame?.HealthLevel ?? "healthy";
+        double cpu = CpuReading(frame);
+        if (normStyle == "matrix" && cpu != MissingLoad)
+        {
+            uint mask = ComputeMatrixTierMask(frame, size <= 22 ? 4 : 16);
+            return new TrayVisualKey(size, normStyle, taskbarLight, isColorVision, health, 0, 0, 0, 0, mask);
+        }
 
-        int cpuInt = (int)Math.Clamp(Math.Round(cpu), 0, 100);
-        int cpuBucket = normStyle == "digits" ? cpuInt : cpuInt / 2;
-        int memBucket = (int)Math.Clamp(Math.Round(mem), 0, 100) / 2;
-        int diskBucket = (int)Math.Clamp(Math.Round(disk), 0, 100) / 2;
-        int netBucket = (int)Math.Clamp(Math.Round(net), 0, 100) / 2;
+        double mem = MemoryReading(frame);
+        int cpuBucket, memBucket, diskBucket = 0, netBucket = 0;
+        if (normStyle == "bars")
+        {
+            int height = BarHeight(size);
+            cpuBucket = BarBucket(height, cpu);
+            memBucket = BarBucket(height, mem);
+            if (size > 17)
+            {
+                int activityHeight = size <= 22 ? 7 : height;
+                diskBucket = BarBucket(activityHeight, DiskLoad(frame));
+                netBucket = BarBucket(activityHeight, NetworkLoad(frame));
+            }
+        }
+        else if (cpu == MissingLoad)
+        {
+            // All non-bar styles share the dash + memory strip fallback.
+            cpuBucket = MissingLoad;
+            memBucket = BarBucket(DigitMemoryWidth(size), mem);
+        }
+        else
+        {
+            int cpuInt = (int)Math.Clamp(Math.Round(cpu), 0, 100);
+            cpuBucket = normStyle == "digits" ? cpuInt : cpuInt / 2;
+            memBucket = mem == MissingLoad ? MissingLoad : (int)Math.Clamp(Math.Round(mem), 0, 100) / 2;
+        }
 
-        uint matrixMask = normStyle == "matrix" ? ComputeMatrixTierMask(frame) : 0u;
-
-        return new TrayVisualKey(
-            size, normStyle, taskbarLight, isColorVision, health,
-            cpuBucket, memBucket, diskBucket, netBucket, matrixMask);
+        return new TrayVisualKey(size, normStyle, taskbarLight, isColorVision, health,
+            cpuBucket, memBucket, diskBucket, netBucket, 0, cpu >= 85, mem >= 85);
     }
+
+    private static double MemoryReading(FullCapturedFrame? frame) =>
+        frame?.Memory is { PhysicalTotalGb: > 0 } memory ? memory.PhysicalUsedPct : MissingLoad;
+
+    private static double DiskLoad(FullCapturedFrame? frame) =>
+        (frame?.Disk.TotalReadMbSec + frame?.Disk.TotalWriteMbSec) is double total
+            ? Math.Min(100.0, total / 5.0) : MissingLoad;
+
+    private static double NetworkLoad(FullCapturedFrame? frame) =>
+        (frame?.Network.PhysicalDownMbps + frame?.Network.PhysicalUpMbps) is double total
+            ? Math.Min(100.0, total / 2.0) : MissingLoad;
+
+    private static int BarBucket(int span, double pct) =>
+        pct == MissingLoad ? MissingLoad : FilledPixels(span, pct);
+
+    private static int BarHeight(int size) =>
+        size <= 17 ? 12 : size <= 22 ? 16 : size - 2 * Math.Max(3, size / 10);
+
+    private static int FilledPixels(int span, double pct) =>
+        Math.Clamp((int)Math.Round(span * Math.Clamp(pct, 0, 100) / 100.0), 1, span);
 
     public static Bitmap RenderBitmapForTest(
         FullCapturedFrame? frame,
@@ -355,19 +412,31 @@ public sealed class TrayIconRenderer : IDisposable
         canvas.Save(outputPath, ImageFormat.Png);
     }
 
-    public static string BuildSafeTooltip(FullCapturedFrame? frame, bool isElevated = false)
+    public static string BuildSafeTooltip(FullCapturedFrame? frame, bool isElevated = false,
+        string netRateUnit = "bytes", bool isPaused = false)
     {
         string title = isElevated ? "核鉴 CoreSpec（管理员）" : "核鉴 CoreSpec";
+        if (isPaused) title += " · 已暂停";
         if (frame == null)
         {
-            string init = $"{title} · 正在初始化采样...";
+            string init = isPaused ? title : $"{title} · 正在初始化采样…";
             return init.Length <= 127 ? init : init[..127];
         }
 
+        if (frame.HealthLevel != "healthy" &&
+            LoadPressure.Evaluate(frame.Cpu, frame.Memory, frame.Disk) is { } pressure)
+            title += " · " + pressure.ShortLabel();
+        string cpu = frame.Cpu.TimeAvailable
+            ? $"CPU {frame.Cpu.TimePct:0}% ({frame.Cpu.EquivCores:0.0}核)" : "CPU 未读到";
+        string disk = (frame.Disk.TotalReadMbSec + frame.Disk.TotalWriteMbSec) is double total
+            ? FlyoutHudForm.FormatDiskRate(total, compact: true) : "—";
+        string physical = frame.Memory.PhysicalTotalGb > 0 ? $"{frame.Memory.PhysicalUsedPct:0}%" : "—";
+        string commit = frame.Memory is { CommitChargeGb: double used, CommitLimitGb: > 0 }
+            ? $"{used:0.0}/{frame.Memory.CommitLimitGb:0.0} GiB" : "—";
         string s = $"{title}\n" +
-                   $"CPU {frame.Cpu.TimePct:0}% ({frame.Cpu.EquivCores:0.0}核) | 物理 {frame.Memory.PhysicalUsedPct:0}%\n" +
-                   $"提交 {frame.Memory.CommitChargeGb:0.0}/{frame.Memory.CommitLimitGb:0.0}G | 盘 {frame.Disk.TotalReadMbSec + frame.Disk.TotalWriteMbSec:0}M/s\n" +
-                   $"网 {frame.Network.PhysicalDownMbps + frame.Network.PhysicalUpMbps:0.0}Mbps";
+                   $"{cpu} | 物理 {physical}\n" +
+                   $"提交 {commit} | 盘 {disk}\n" +
+                   $"↓{FlyoutHudForm.FormatNetMbps(frame.Network.PhysicalDownMbps, netRateUnit)}  ↑{FlyoutHudForm.FormatNetMbps(frame.Network.PhysicalUpMbps, netRateUnit)}";
 
         return s.Length <= 127 ? s : s[..127];
     }
@@ -456,17 +525,15 @@ public sealed class TrayIconRenderer : IDisposable
         bool taskbarLight,
         bool isColorVision)
     {
-        double cpu = frame?.Cpu.TimePct ?? 0;
-        double mem = frame?.Memory.PhysicalUsedPct ?? 0;
-        double disk = frame != null ? Math.Min(100.0, (frame.Disk.TotalReadMbSec + frame.Disk.TotalWriteMbSec) / 5.0) : 0;
-        double net = frame != null ? Math.Min(100.0, (frame.Network.PhysicalDownMbps + frame.Network.PhysicalUpMbps) / 2.0) : 0;
+        double cpu = CpuReading(frame);
+        double mem = MemoryReading(frame);
         string health = frame?.HealthLevel ?? "healthy";
         var tb = GetTaskbarPalette(taskbarLight, isColorVision);
 
-        if (style == "digits")
+        if (style == "digits" || (cpu == MissingLoad && style != "bars"))
         {
             // Pure LockBits direct BGRA pixel-buffer path (0 Graphics / 0 Font)
-            RenderDigitsLockBits(bmp, size, cpu, mem, health, tb);
+            RenderDigitsLockBits(bmp, size, cpu, mem == MissingLoad ? null : mem, health, tb);
             return;
         }
 
@@ -486,7 +553,7 @@ public sealed class TrayIconRenderer : IDisposable
                 DrawMatrix(g, size, frame, tb);
                 break;
             default:
-                DrawBars(g, size, cpu, mem, disk, net, tb);
+                DrawBars(g, size, cpu, mem, DiskLoad(frame), NetworkLoad(frame), tb);
                 break;
         }
 
@@ -520,27 +587,27 @@ public sealed class TrayIconRenderer : IDisposable
     private static void DrawBars(Graphics g, int size, double cpu, double mem, double disk, double net, TaskbarPalette tb)
     {
         using var trackBrush = new SolidBrush(tb.Track);
+        int innerH = BarHeight(size);
 
         if (size <= 17)
         {
             // 16px: 2 wide bars (5px + 2px + 5px), y=2..13
-            DrawSingleBar(g, 2, 2, 5, 12, cpu, cpu >= 85 ? tb.Crit : tb.Cpu, trackBrush);
-            DrawSingleBar(g, 9, 2, 5, 12, mem, mem >= 85 ? tb.Warn : tb.Mem, trackBrush);
+            DrawSingleBar(g, 2, 2, 5, innerH, cpu, cpu >= 85 ? tb.Crit : tb.Cpu, trackBrush);
+            DrawSingleBar(g, 9, 2, 5, innerH, mem, mem >= 85 ? tb.Warn : tb.Mem, trackBrush);
             return;
         }
 
         if (size <= 22)
         {
             // 20px: 2 wide bars (6px) + right 2px disk/net activity strip, y=2..17
-            DrawSingleBar(g, 2, 2, 6, 16, cpu, cpu >= 85 ? tb.Crit : tb.Cpu, trackBrush);
-            DrawSingleBar(g, 9, 2, 6, 16, mem, mem >= 85 ? tb.Warn : tb.Mem, trackBrush);
+            DrawSingleBar(g, 2, 2, 6, innerH, cpu, cpu >= 85 ? tb.Crit : tb.Cpu, trackBrush);
+            DrawSingleBar(g, 9, 2, 6, innerH, mem, mem >= 85 ? tb.Warn : tb.Mem, trackBrush);
             DrawSingleBar(g, 16, 2, 2, 7, disk, tb.Disk, trackBrush);
             DrawSingleBar(g, 16, 11, 2, 7, net, tb.Net, trackBrush);
             return;
         }
 
         int y0 = 3;
-        int innerH = size - 6;
         int x0, barW, gap;
         if (size <= 26)
         {
@@ -564,7 +631,6 @@ public sealed class TrayIconRenderer : IDisposable
             barW = Math.Max(4, (size - pad * 2 - gap * 3) / 4);
             x0 = (size - (barW * 4 + gap * 3)) / 2;
             y0 = Math.Max(3, size / 10);
-            innerH = size - y0 * 2;
         }
 
         double[] vals = { cpu, mem, disk, net };
@@ -578,8 +644,14 @@ public sealed class TrayIconRenderer : IDisposable
     private static void DrawSingleBar(Graphics g, int x, int y, int w, int maxH, double pct, Color fillCol, Brush trackBrush)
     {
         g.FillRectangle(trackBrush, x, y, w, maxH);
-        int fillH = Math.Clamp((int)Math.Round(maxH * Math.Clamp(pct, 0, 100) / 100.0), 1, maxH);
         using var b = new SolidBrush(fillCol);
+        if (pct == MissingLoad)
+        {
+            int dashH = Math.Max(2, maxH / 9);
+            g.FillRectangle(b, x, y + (maxH - dashH) / 2, w, dashH);
+            return;
+        }
+        int fillH = FilledPixels(maxH, pct);
         g.FillRectangle(b, x, y + maxH - fillH, w, fillH);
     }
 
@@ -619,7 +691,8 @@ public sealed class TrayIconRenderer : IDisposable
             using var memTrack = new SolidBrush(tb.Track);
             int barY = size - padTop - memBarH;
             g.FillRectangle(memTrack, padSide, barY, innerW, memBarH);
-            int fillW = Math.Clamp((int)Math.Round(innerW * Math.Clamp(mem, 0, 100) / 100.0), 1, innerW);
+            if (mem == MissingLoad) return;
+            int fillW = FilledPixels(innerW, mem);
             using var memBrush = new SolidBrush(mem >= 85 ? tb.Warn : tb.Mem);
             g.FillRectangle(memBrush, padSide, barY, fillW, memBarH);
             return;
@@ -652,7 +725,8 @@ public sealed class TrayIconRenderer : IDisposable
             hg.DrawArc(trkOuter, outerRect, 0f, 360f);
             hg.DrawArc(cpuPen, outerRect, -90f, (float)Math.Clamp(cpu * 3.6, 16.0, 360.0));
             hg.DrawArc(trkInner, innerRect, 0f, 360f);
-            hg.DrawArc(memPen, innerRect, -90f, (float)Math.Clamp(mem * 3.6, 16.0, 360.0));
+            if (mem != MissingLoad)
+                hg.DrawArc(memPen, innerRect, -90f, (float)Math.Clamp(mem * 3.6, 16.0, 360.0));
         }
 
         DrawDownsampledSupersample(g, hiDual, padSide, padTop, innerW, innerH);
@@ -752,30 +826,34 @@ public sealed class TrayIconRenderer : IDisposable
         return maxLoad;
     }
 
-    private static uint ComputeMatrixTierMask(FullCapturedFrame? frame)
+    private static uint ComputeMatrixTierMask(FullCapturedFrame? frame, int buckets)
     {
         var cores = frame?.Cpu.Cores;
         uint mask = 0;
-        for (int i = 0; i < 16; i++)
+        for (int i = 0; i < buckets; i++)
         {
-            double load = SampleClusterLoad(cores, i, 16);
-            uint tier = load >= 80 ? 3u : load >= 45 ? 2u : load >= 12 ? 1u : 0u;
+            uint tier = MatrixTier(SampleClusterLoad(cores, i, buckets));
             mask |= tier << (i * 2);
         }
         return mask;
     }
 
-    private static Color PickMatrixColor(double load, TaskbarPalette tb) => load >= 80
-        ? tb.Crit
-        : load >= 45
-            ? tb.Warn
-            : load >= 12
-                ? tb.Cpu
-                : tb.Track;
+    private static uint MatrixTier(double load) =>
+        load >= 80 ? 3u : load >= 45 ? 2u : load >= 12 ? 1u : 0u;
+
+    private static Color PickMatrixColor(double load, TaskbarPalette tb) => MatrixTier(load) switch
+    {
+        3 => tb.Crit,
+        2 => tb.Warn,
+        1 => tb.Cpu,
+        _ => tb.Track
+    };
 
     // ==================== Pure Bitmap.LockBits Digits Renderer (0 Graphics / 0 Font) ====================
 
-    private static void RenderDigitsLockBits(Bitmap bmp, int size, double cpu, double mem, string health, TaskbarPalette tb)
+    private static int DigitMemoryWidth(int size) => size - 2 * Math.Max(2, size / 12);
+
+    private static void RenderDigitsLockBits(Bitmap bmp, int size, double cpu, double? mem, string health, TaskbarPalette tb)
     {
         var rect = new Rectangle(0, 0, size, size);
         BitmapData data = bmp.LockBits(rect, ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
@@ -826,26 +904,28 @@ public sealed class TrayIconRenderer : IDisposable
 
             Color digitCol = saturated100 || cpu >= 85 ? tb.Crit : tb.Text;
 
-            int dw, dh, gap, dy, memH, memY, memPad;
+            int dw, dh, gap, dy, memH, memY;
+            int memW = DigitMemoryWidth(size);
+            int memPad = (size - memW) / 2;
             if (size <= 17)
             {
-                dw = 4; dh = 7; gap = 2; dy = 3; memH = 2; memY = 12; memPad = 2;
+                dw = 4; dh = 7; gap = 2; dy = 3; memH = 2; memY = 12;
             }
             else if (size <= 22)
             {
-                dw = 5; dh = 9; gap = 2; dy = 3; memH = 2; memY = 15; memPad = 2;
+                dw = 5; dh = 9; gap = 2; dy = 3; memH = 2; memY = 15;
             }
             else if (size <= 26)
             {
-                dw = 6; dh = 11; gap = 2; dy = 4; memH = 3; memY = 18; memPad = 2;
+                dw = 6; dh = 11; gap = 2; dy = 4; memH = 3; memY = 18;
             }
             else if (size <= 30)
             {
-                dw = 7; dh = 13; gap = 2; dy = 4; memH = 3; memY = 21; memPad = 2;
+                dw = 7; dh = 13; gap = 2; dy = 4; memH = 3; memY = 21;
             }
             else if (size <= 34)
             {
-                dw = 8; dh = 15; gap = 2; dy = 4; memH = 4; memY = 24; memPad = 2;
+                dw = 8; dh = 15; gap = 2; dy = 4; memH = 4; memY = 24;
             }
             else
             {
@@ -854,7 +934,6 @@ public sealed class TrayIconRenderer : IDisposable
                 gap = Math.Max(2, size / 16);
                 dy = Math.Max(4, size / 8);
                 memH = Math.Max(2, size / 8);
-                memPad = Math.Max(2, size / 12);
                 memY = size - memPad - memH - 1;
             }
 
@@ -862,14 +941,21 @@ public sealed class TrayIconRenderer : IDisposable
             int dx1 = (size - totalDigitsW) / 2;
             int dx0 = dx1 + dw + gap;
 
-            DrawBitmapDigit(PutPixel, FillRect, dx1, dy, dw, dh, d1, digitCol);
-            DrawBitmapDigit(PutPixel, FillRect, dx0, dy, dw, dh, d0, digitCol);
+            if (cpu == MissingLoad)
+            {
+                int dashH = Math.Max(2, dh / 5);
+                FillRect((size - dw * 2) / 2, dy + (dh - dashH) / 2, dw * 2, dashH, tb.Text);
+            }
+            else
+            {
+                DrawBitmapDigit(PutPixel, FillRect, dx1, dy, dw, dh, d1, digitCol);
+                DrawBitmapDigit(PutPixel, FillRect, dx0, dy, dw, dh, d0, digitCol);
+            }
 
             // Bottom memory bar
-            int memW = size - memPad * 2;
             FillRect(memPad, memY, memW, memH, tb.Track);
-            int fillW = Math.Clamp((int)Math.Round(memW * Math.Clamp(mem, 0, 100) / 100.0), 1, memW);
-            FillRect(memPad, memY, fillW, memH, mem >= 85 ? tb.Warn : tb.Mem);
+            if (mem is double used)
+                FillRect(memPad, memY, FilledPixels(memW, used), memH, used >= 85 ? tb.Warn : tb.Mem);
 
             // 3. Outer 1px border + non-occluding top health strip
             bool isCrit = saturated100 || health == "crit";

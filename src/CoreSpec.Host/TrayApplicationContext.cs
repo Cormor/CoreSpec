@@ -2,8 +2,22 @@ using System.Runtime.InteropServices;
 using CoreSpec.Control;
 using CoreSpec.Native;
 using CoreSpec.Telemetry;
+using Microsoft.Web.WebView2.Core;
 
 namespace CoreSpec.Host;
+
+internal static class TelemetryPreferences
+{
+    // Also used by an independently hosted console. Applying unrelated edits
+    // must not reset CPU windows, schedule scans or cancel a pending observation.
+    internal static void Apply(SystemTelemetryEngine engine, AppSettings settings)
+    {
+        if (engine.SampleIntervalMs != settings.SampleIntervalMs)
+            engine.SetSampleIntervalMs(settings.SampleIntervalMs);
+        engine.SetNetTraceMode(settings.NetTraceMode);
+        engine.SetTrayFollowUp(settings.TrayFollowUp);
+    }
+}
 
 /// <summary>
 /// Hidden message-only window that listens for Shell "TaskbarCreated" (explorer.exe restart recovery),
@@ -70,6 +84,85 @@ internal sealed class ShellEventListenerWindow : NativeWindow, IDisposable
     }
 }
 
+// Queue a signal rather than a captured process snapshot. A busy STA needs only the latest reading.
+internal sealed class TrayRefreshQueue
+{
+    private readonly SynchronizationContext _context;
+    private readonly SendOrPostCallback _deliver;
+    private int _queued;
+
+    public TrayRefreshQueue(SynchronizationContext context, Action refresh)
+    {
+        _context = context;
+        _deliver = _ =>
+        {
+            // Allow a new signal during refresh, including one racing with the snapshot read.
+            Interlocked.Exchange(ref _queued, 0);
+            refresh();
+        };
+    }
+
+    public void Request()
+    {
+        if (Interlocked.Exchange(ref _queued, 1) != 0) return;
+        try { _context.Post(_deliver, null); }
+        catch
+        {
+            Interlocked.Exchange(ref _queued, 0);
+            throw;
+        }
+    }
+}
+
+// All launch routes, including the native retry button, share one UI-thread observer.
+// Keep individual requests (e.g. different process targets), but only report the latest.
+internal sealed class ConsoleOpenFeedback
+{
+    internal const string OpenLabel = "打开核鉴主控台";
+    private readonly Action<string, string?> _present;
+    private readonly Action<Exception> _log;
+    private long _request;
+    private bool _closed;
+
+    internal ConsoleOpenFeedback(Action<string, string?> present, Action<Exception> log)
+    {
+        _present = present;
+        _log = log;
+    }
+
+    internal void Close() => _closed = true;
+
+    internal async Task ObserveAsync(Func<Task> open)
+    {
+        if (_closed) return;
+        long request = ++_request;
+        Exception? failure = null;
+        try { await open(); }
+        catch (Exception ex) { failure = ex; }
+        if (_closed || request != _request) return;
+        try
+        {
+            if (failure == null)
+            {
+                _present(OpenLabel, null);
+                return;
+            }
+
+            _log(failure);
+            for (Exception? cause = failure; cause != null; cause = cause.InnerException)
+            {
+                if (cause is not WebView2RuntimeNotFoundException) continue;
+                _present("重试打开主控台（缺少 WebView2）",
+                    "未找到 Microsoft Edge WebView2 运行时。请安装或修复后，右键托盘图标重试。");
+                return;
+            }
+            _present("重试打开核鉴主控台",
+                "请右键托盘图标重试。如仍无法打开，可查看 %LOCALAPPDATA%\\Lixing\\CoreSpec\\logs 中的日志。");
+        }
+        catch (Exception ex) { _log(ex); } // Explorer may be restarting.
+    }
+}
+
 /// <summary>
 /// ApplicationContext hosting L0 NotifyIcon, L1 pure-native GDI+ FlyoutHudForm,
 /// and orchestrating on-demand L2 MainConsoleForm with strict zero-leak lifecycle.
@@ -94,12 +187,13 @@ public sealed class TrayApplicationContext : ApplicationContext
     private string _effectiveTheme;
     private NativeThemePalette _palette;
     private bool _taskbarLight;
-    private long _lastTrayRenderTickMs;
+    private long _nextTrayRenderTickMs;
     private volatile string _lastTrayHealth = "";
     private volatile bool _flyoutVisible;
 
     private readonly TrayIconRenderer _trayRenderer;
     private readonly NotifyIcon _notifyIcon;
+    private readonly ConsoleOpenFeedback _openFeedback;
     private readonly ContextMenuStrip _trayMenu;
     private readonly ToolStripMenuItem _miPause;
     private readonly ToolStripMenuItem _miAutoOff;
@@ -116,7 +210,8 @@ public sealed class TrayApplicationContext : ApplicationContext
     private AutostartTakeoverSnapshot? _pendingTakeoverSnapshot;
     private bool _autoElevateDeclined;
     private MainConsoleHost? _mainConsole;
-    private bool _exiting;
+    private volatile bool _exiting;
+    private readonly TrayRefreshQueue _trayRefresh;
 
     private readonly GovernanceSession _governance;
     private readonly ToolStripMenuItem _governanceMenu;
@@ -197,9 +292,9 @@ public sealed class TrayApplicationContext : ApplicationContext
             _uiSync = wfSync;
         }
 
+        _trayRefresh = new TrayRefreshQueue(_uiSync, RefreshTrayFromLatest);
         _settings = _settingsStore.Load();
-        _engine.SetSampleIntervalMs(_settings.SampleIntervalMs);
-        _engine.SetNetTraceMode(_settings.NetTraceMode);
+        TelemetryPreferences.Apply(_engine, _settings);
         if (handoffSnapshot?.WasPaused == true)
         {
             _engine.SetPaused(true);
@@ -209,7 +304,8 @@ public sealed class TrayApplicationContext : ApplicationContext
         _palette = DesignTokenPaletteLoader.Load(_assets, _settings.Palette, _effectiveTheme, _settings.A11y);
         _taskbarLight = SystemThemeHelper.GetTaskbarLightTheme();
         _trayRenderer = new TrayIconRenderer();
-        _flyout = new FlyoutHudForm(_palette, _engine.IsElevated);
+        _flyout = new FlyoutHudForm(_palette, _engine.IsElevated, _engine.GetLatestRawFrame, _engine.ReadFlyoutHistory);
+        _flyout.SetReducedMotion(_settings.ReducedMotion);
         _flyout.SetNetRateUnit(_settings.NetRateUnit);
         _flyout.SetSortBy(_settings.Workspace.FlyoutSortBy);
         _flyout.SetPinned(_settings.Workspace.FlyoutPinned);
@@ -218,6 +314,7 @@ public sealed class TrayApplicationContext : ApplicationContext
 
         _flyout.OpenMainConsoleRequested += () => OpenMainConsole(null, 0);
         _flyout.LocateProcessRequested += (pid, ct) => OpenMainConsole(pid, ct);
+        _flyout.ReviewLoadRequested += timestamp => OpenMainConsole(null, 0, timestamp);
         _flyout.VisibilityStateChanged += visible =>
         {
             _flyoutVisible = visible;
@@ -225,29 +322,32 @@ public sealed class TrayApplicationContext : ApplicationContext
         };
         _flyout.SortChanged += sort =>
         {
-            _settings = _settingsStore.Update(s => s.Workspace.FlyoutSortBy = sort);
+            SaveFlyoutWorkspace(s => s.Workspace.FlyoutSortBy = sort);
             var raw = _engine.GetLatestRawFrame();
             if (raw != null)
-                _flyout.UpdateTelemetry(raw, _engine.GetTopProcessesForFlyout(sort, 5));
+                _flyout.UpdateTelemetry(raw, SystemTelemetryEngine.GetTopProcessesForFlyout(raw, sort));
         };
         _flyout.PinnedChanged += pinned =>
         {
-            _settings = _settingsStore.Update(s => s.Workspace.FlyoutPinned = pinned);
+            SaveFlyoutWorkspace(s => s.Workspace.FlyoutPinned = pinned);
         };
         _flyout.PositionChanged += pos =>
         {
-            _settings = _settingsStore.Update(s =>
+            SaveFlyoutWorkspace(s =>
             {
                 s.Workspace.FlyoutX = pos?.X;
                 s.Workspace.FlyoutY = pos?.Y;
             });
         };
         _flyout.ElevateFromFlyoutRequested += (anchorPt, pinned, sortOverride) =>
-            TriggerElevationFromSurface("flyout", anchorPt, pinned, sortOverride);
+            RequestDeparture(false, null, () => TriggerElevationFromSurface("flyout", anchorPt, pinned, sortOverride));
+
+        void ExitFromTray(ConsoleSuspension? consent) => RequestDeparture(true, consent, () => ExitCleanly(isHandoff: false));
+        void ElevateFromTray(ConsoleSuspension? consent) => RequestDeparture(false, consent, TriggerTrayElevation);
 
         // Native Unicode Tray Context Menu
         _trayMenu = new ContextMenuStrip();
-        var miOpen = new ToolStripMenuItem("打开核鉴主控台", null, (_, _) => OpenMainConsole(null, 0));
+        var miOpen = new ToolStripMenuItem(ConsoleOpenFeedback.OpenLabel, null, (_, _) => OpenMainConsole(null, 0));
         miOpen.Font = new Font(miOpen.Font, FontStyle.Bold);
         var miFlyout = new ToolStripMenuItem("显示 / 隐藏托盘快览", null, (_, _) => ToggleFlyout());
 
@@ -258,7 +358,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         }
         else
         {
-            miElevateSlot = new ToolStripMenuItem("切换为管理员运行", null, (_, _) => TriggerTrayElevation());
+            miElevateSlot = ConsoleSuspension.DepartureItem("切换为管理员运行", ElevateFromTray);
         }
 
         var miStyleParent = new ToolStripMenuItem("托盘图标样式");
@@ -280,10 +380,12 @@ public sealed class TrayApplicationContext : ApplicationContext
         miAutoStartParent.DropDownItems.Add(_miAutoStandard);
         miAutoStartParent.DropDownItems.Add(_miAutoElevated);
 
-        var miExit = new ToolStripMenuItem("退出核鉴", null, (_, _) => ExitCleanly(isHandoff: false));
+        var miExit = ConsoleSuspension.DepartureItem("退出核鉴", ExitFromTray);
 
         _trayMenu.Items.Add(miOpen);
         _trayMenu.Items.Add(miFlyout);
+        var sessionNotice = new ToolStripMenuItem("配置受保护 · 设置仅本次有效") { Enabled = false };
+        _trayMenu.Items.Add(sessionNotice);
         _trayMenu.Items.Add(miElevateSlot);
         _trayMenu.Items.Add(new ToolStripSeparator());
         _trayMenu.Items.Add(miStyleParent);
@@ -304,9 +406,32 @@ public sealed class TrayApplicationContext : ApplicationContext
         _trayMenu.Items.Add(miAutoStartParent);
         _trayMenu.Items.Add(new ToolStripSeparator());
         _trayMenu.Items.Add(miExit);
+        ToolStripMenuItem? releaseItem = null;
         _trayMenu.Opening += (_, _) =>
         {
-            _miPause.Checked = _engine.IsPaused;
+            var hidden = _mainConsole?.SuspendedPage;
+            ConsoleSuspension.BindDeparture(miExit, hidden, "舍弃未提交的编辑并退出", ExitFromTray);
+            if (!_engine.IsElevated)
+                ConsoleSuspension.BindDeparture(miElevateSlot, hidden, "舍弃未提交的编辑并切换管理员", ElevateFromTray);
+            if (releaseItem != null)
+            {
+                releaseItem.Dispose();
+                releaseItem = null;
+            }
+            if (!_exiting && _mainConsole is { SuspendedPage: { } page } owner)
+            {
+                releaseItem = page.CreateMenuItem(
+                    discard => owner.ReleaseFromTrayAsync(page, discard),
+                    ex =>
+                    {
+                        _logger.Warn("WebView2", $"Release from tray: {ex.GetType().Name} (0x{ex.HResult:X8})");
+                        if (!_exiting) _notifyIcon?.ShowBalloonTip(3000, "核鉴 · 主控台",
+                            "本次释放未完成，重新打开主控台后可再试。", ToolTipIcon.Warning);
+                    });
+                _trayMenu.Items.Insert(_trayMenu.Items.IndexOf(miFlyout) + 1, releaseItem);
+            }
+            sessionNotice.Visible = _settingsStore.IsSessionOnly;
+            _miPause.Text = PauseAction(_engine.IsPaused);
             SyncAutoStartMenuChecks();
             SyncStyleMenuChecks();
         };
@@ -315,8 +440,16 @@ public sealed class TrayApplicationContext : ApplicationContext
         {
             Visible = true,
             ContextMenuStrip = _trayMenu,
-            Text = TrayIconRenderer.BuildSafeTooltip(_engine.GetLatestRawFrame(), _engine.IsElevated)
+            Text = BuildTooltip(_engine.GetLatestRawFrame())
         };
+        _openFeedback = new ConsoleOpenFeedback((label, hint) =>
+        {
+            // Keep a retry route even when Windows notification banners are suppressed.
+            miOpen.Text = label;
+            miOpen.ToolTipText = hint ?? "";
+            if (hint != null)
+                _notifyIcon.ShowBalloonTip(5000, "核鉴主控台未能打开", hint, ToolTipIcon.Warning);
+        }, ex => _logger.Warn("WebView2", $"Open: {ex.GetType().Name} (0x{ex.HResult:X8})"));
         RefreshTrayIcon(_engine.GetLatestRawFrame(), force: true);
         _notifyIcon.MouseClick += OnTrayMouseClick;
         _notifyIcon.MouseDoubleClick += (_, e) =>
@@ -408,7 +541,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _flyout.SetPaused(_engine.IsPaused);
         var raw = _engine.GetLatestRawFrame();
         if (raw != null)
-            _flyout.UpdateTelemetry(raw, _engine.GetTopProcessesForFlyout(_flyout.ActiveSort, 5));
+            _flyout.UpdateTelemetry(raw, SystemTelemetryEngine.GetTopProcessesForFlyout(raw, _flyout.ActiveSort));
 
         _flyout.ShowNearTray(Cursor.Position);
     }
@@ -417,55 +550,106 @@ public sealed class TrayApplicationContext : ApplicationContext
     {
         bool next = !_engine.IsPaused;
         _engine.SetPaused(next);
-        _miPause.Checked = next;
-        _flyout.SetPaused(next);
+        UpdatePauseIndicators();
         _mainConsole?.PushPauseState(next);
+    }
+
+    private void SaveFlyoutWorkspace(Action<AppSettings> change)
+    {
+        bool wasTemporary = _settingsStore.IsSessionOnly;
+        ApplySettingsUpdate(_settingsStore.Update(change));
+        if (wasTemporary != _settingsStore.IsSessionOnly)
+            _mainConsole?.NotifyExternalSettingsChanged(_settings, _engine.IsPaused);
     }
 
     internal void ApplyExternalSettingsFromTray(Action<AppSettings> mutator)
     {
-        var updated = _settingsStore.Update(mutator);
-        ApplySettingsUpdate(updated);
+        var result = _settingsStore.UpdateWithResult(mutator);
+        ApplySettingsUpdate(result.Settings);
         _mainConsole?.NotifyExternalSettingsChanged(_settings, _engine.IsPaused);
+        if (result.Status == SettingsWriteStatus.Rejected)
+            _notifyIcon.ShowBalloonTip(3000, "未能保存托盘样式", "核鉴保留了原来的设置。", ToolTipIcon.Warning);
     }
 
-    private void SyncPauseStateFromConsole(bool paused)
+    internal static string PauseAction(bool isPaused) => isPaused ? "恢复采样" : "暂停采样";
+
+    private string BuildTooltip(FullCapturedFrame? frame) =>
+        TrayIconRenderer.BuildSafeTooltip(frame, _engine.IsElevated, _settings.NetRateUnit, _engine.IsPaused);
+
+    private void UpdatePauseIndicators()
+    {
+        // A queued UI notification may be overtaken by another pause toggle.
+        bool paused = _engine.IsPaused;
+        _miPause.Text = PauseAction(paused);
+        _flyout.SetPaused(paused);
+        _notifyIcon.Text = BuildTooltip(_engine.GetLatestRawFrame());
+    }
+
+    private void SyncPauseStateFromConsole(bool ignored)
     {
         _uiSync.Post(_ =>
         {
             if (_exiting) return;
-            _miPause.Checked = paused;
-            _flyout.SetPaused(paused);
+            UpdatePauseIndicators();
         }, null);
     }
 
-    private void SyncAutoStartMenuChecks()
+    private void SyncAutoStartMenuChecks(AutoStartStatus? status = null)
     {
-        var st = _autoStartMgr.GetStatus();
+        var st = status ?? _autoStartMgr.GetStatus();
         _miAutoOff.Checked = st.Mode == "off";
         _miAutoStandard.Checked = st.Mode == "standard";
         _miAutoElevated.Checked = st.Mode == "elevated";
         _miAutoElevated.Enabled = st.ElevatedSupported;
     }
 
-    private void TriggerAutoStartMode(string mode)
+    private async void TriggerAutoStartMode(string mode)
     {
-        _ = Task.Run(() =>
+        ControlActionResult res;
+        try
         {
-            var res = _autoStartMgr.SetMode(mode, repairPath: true);
-            var dto = (res.Data as AutoStartStatus)?.ToClientDto() ?? _autoStartMgr.GetStatus().ToClientDto();
-            _logger.Info("AutoStart", $"Tray mode={mode} ok={res.Ok} code={res.ErrorCode} msg={res.Message}");
-            _uiSync.Post(_ =>
+            res = await _autoStartMgr.SetModeAsync(mode, repairPath: true);
+        }
+        catch (Exception ex)
+        {
+            res = ControlActionResult.Fail("AUTOSTART_FAILED", 0, $"更改开机自启失败：{ex.Message}");
+        }
+        if (_exiting) return;
+        _logger.Info("AutoStart", $"Tray mode={mode} ok={res.Ok} code={res.ErrorCode} msg={res.Message}");
+        if (res.Data is AutoStartStatus actual)
+        {
+            SyncAutoStartMenuChecks(actual);
+            _mainConsole?.NotifyAutoStartChanged(actual.ToClientDto());
+        }
+        if (!res.Ok && res.ErrorCode != "UAC_CANCELLED")
+            _notifyIcon.ShowBalloonTip(3000, "核鉴 · 开机自动启动", res.Message, ToolTipIcon.Warning);
+    }
+
+    private void NotifyCloseDecision(string message)
+    {
+        if (!_exiting) _notifyIcon.ShowBalloonTip(4000, "核鉴 · 主控台", message, ToolTipIcon.Info);
+    }
+
+    private async void RequestDeparture(bool exit, ConsoleSuspension? consent, Action proceed)
+    {
+        if (_exiting) return;
+        try
+        {
+            var owner = _mainConsole;
+            if (owner?.SuspendedPage?.NeedsConfirmation == true && consent == null)
             {
-                if (_exiting) return;
-                SyncAutoStartMenuChecks();
-                _mainConsole?.NotifyAutoStartChanged(dto);
-                if (!res.Ok && res.ErrorCode != "UAC_CANCELLED")
-                {
-                    MessageBox.Show(res.Message, "核鉴 · 开机自动启动", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                }
-            }, null);
-        });
+                NotifyCloseDecision("请先返回主控台处理未提交的编辑，或右键托盘图标选择是否舍弃。");
+                return;
+            }
+            if (owner != null && !await owner.ConfirmTrayDepartureAsync(exit, consent)) return;
+            if (!_exiting && owner == _mainConsole && (consent == null || consent == owner?.SuspendedPage))
+                proceed();
+        }
+        catch (Exception ex)
+        {
+            _logger.Warn("Tray", $"Departure failed: {ex.GetType().Name} (0x{ex.HResult:X8})");
+            NotifyCloseDecision("操作未完成，请回到主控台查看。");
+        }
     }
 
     private void TriggerTrayElevation()
@@ -527,7 +711,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _flyoutVisible = true;
         _engine.SetFlyoutVisible(true);
         var frame = _engine.SampleOnce(forceProcessScan: true);
-        _flyout.UpdateTelemetry(frame, _engine.GetTopProcessesForFlyout(_flyout.ActiveSort, 5));
+        _flyout.UpdateTelemetry(frame, SystemTelemetryEngine.GetTopProcessesForFlyout(frame, _flyout.ActiveSort));
         _flyout.ShowNearTray(new Point(snap.FlyoutAnchorX, snap.FlyoutAnchorY));
     }
 
@@ -585,23 +769,27 @@ public sealed class TrayApplicationContext : ApplicationContext
         _mainConsole?.PushLiveFrame(frame);
 
         long now = Environment.TickCount64;
-        long lastTrayTick = Volatile.Read(ref _lastTrayRenderTickMs);
+        long due = Volatile.Read(ref _nextTrayRenderTickMs);
         string health = frame.HealthLevel ?? "healthy";
         bool healthJumped = !string.Equals(health, _lastTrayHealth, StringComparison.Ordinal);
-        bool needTrayRefresh = healthJumped || lastTrayTick == 0 || (now - lastTrayTick) >= 1000;
+        bool needTrayRefresh = healthJumped || TrayRenderDue(due, now);
 
         if (_flyoutVisible || needTrayRefresh)
-        {
-            _uiSync.Post(_ =>
-            {
-                if (_exiting) return;
-                RefreshTrayIcon(frame, force: false);
-                if (_flyoutVisible && _flyout.Visible)
-                {
-                    _flyout.UpdateTelemetry(frame, _engine.GetTopProcessesForFlyout(_flyout.ActiveSort, 5));
-                }
-            }, null);
-        }
+            _trayRefresh.Request();
+    }
+
+    // Both sides of the UI dispatch must use the same deadline. When frame N
+    // ran slightly late, frame N+1 is not a whole period too early.
+    internal static bool TrayRenderDue(long due, long now) => now + 50 >= due;
+    internal static long NextTrayRender(long due, long now) =>
+        due == 0 || !TrayRenderDue(due, now) || now - due >= 500 ? now + 1000 : due + 1000;
+
+    private void RefreshTrayFromLatest()
+    {
+        if (_exiting || _engine.GetLatestRawFrame() is not { } frame) return;
+        RefreshTrayIcon(frame);
+        if (_flyoutVisible && _flyout.Visible)
+            _flyout.UpdateTelemetry(frame, SystemTelemetryEngine.GetTopProcessesForFlyout(frame, _flyout.ActiveSort));
     }
 
     private void RefreshTrayIcon(FullCapturedFrame? frame, bool force = false)
@@ -612,10 +800,9 @@ public sealed class TrayApplicationContext : ApplicationContext
             string health = frame?.HealthLevel ?? "healthy";
             bool healthJumped = !string.Equals(health, _lastTrayHealth, StringComparison.Ordinal);
 
-            if (!force && !healthJumped && Volatile.Read(ref _lastTrayRenderTickMs) > 0 && (now - Volatile.Read(ref _lastTrayRenderTickMs)) < 1000)
-                return;
-
-            Volatile.Write(ref _lastTrayRenderTickMs, now);
+            long due = Volatile.Read(ref _nextTrayRenderTickMs);
+            if (!force && !healthJumped && !TrayRenderDue(due, now)) return;
+            Volatile.Write(ref _nextTrayRenderTickMs, NextTrayRender(due, now));
             _lastTrayHealth = health;
 
             _trayRenderer.RenderAndApply(
@@ -625,7 +812,7 @@ public sealed class TrayApplicationContext : ApplicationContext
                 _taskbarLight,
                 force || healthJumped,
                 icon => _notifyIcon.Icon = icon);
-            _notifyIcon.Text = TrayIconRenderer.BuildSafeTooltip(frame, _engine.IsElevated);
+            _notifyIcon.Text = BuildTooltip(frame);
         }
         catch
         {
@@ -668,16 +855,16 @@ public sealed class TrayApplicationContext : ApplicationContext
 
     public void ApplySettingsUpdate(AppSettings updated)
     {
+        TelemetryPreferences.Apply(_engine, updated);
+        RefreshSettings(updated);
+    }
+
+    private void RefreshSettings(AppSettings updated)
+    {
         var prev = _settings;
         _settings = updated;
-        if (prev.SampleIntervalMs != _settings.SampleIntervalMs || _engine.SampleIntervalMs != _settings.SampleIntervalMs)
-        {
-            _engine.SetSampleIntervalMs(_settings.SampleIntervalMs);
-        }
-        if (!string.Equals(prev.NetTraceMode, _settings.NetTraceMode, StringComparison.OrdinalIgnoreCase))
-        {
-            _engine.SetNetTraceMode(_settings.NetTraceMode);
-        }
+
+        _flyout.SetReducedMotion(updated.ReducedMotion);
 
         bool visualChanged =
             !string.Equals(prev.Palette, _settings.Palette, StringComparison.OrdinalIgnoreCase) ||
@@ -698,35 +885,39 @@ public sealed class TrayApplicationContext : ApplicationContext
         RefreshTrayIcon(_engine.GetLatestRawFrame(), force: true);
     }
 
-    private void OpenMainConsole(uint? focusPid, long focusCreateTime)
+    private void OpenMainConsole(uint? focusPid, long focusCreateTime, long reviewTimestampMs = 0)
     {
         if (_exiting) return;
+        _ = _openFeedback.ObserveAsync(() => ShowMainConsoleAsync(focusPid, focusCreateTime, reviewTimestampMs));
+    }
+
+    private Task ShowMainConsoleAsync(uint? focusPid, long focusCreateTime, long reviewTimestampMs)
+    {
         if (_mainConsole == null)
         {
-            var handoffSnap = _pendingHandoffSnapshot;
-            _pendingHandoffSnapshot = null;
-            var takeoverSnap = _pendingTakeoverSnapshot;
-            _pendingTakeoverSnapshot = null;
-            bool declined = _autoElevateDeclined;
-            _autoElevateDeclined = false;
-
             _mainConsole = new MainConsoleHost(
                 _engine, _processCtrl, _startupMgr, _serviceMgr, _autoStartMgr,
                 _settingsStore, _assets, _logger,
-                onSettingsChanged: ApplySettingsUpdate,
+                onSettingsChanged: RefreshSettings,
                 onRequestExit: () => ExitCleanly(isHandoff: false),
                 initialView: _initialView,
                 initialSortBy: _initialSortBy,
                 initialSortDesc: _initialSortDesc,
-                handoffSnapshot: handoffSnap,
-                takeoverSnapshot: takeoverSnap,
-                autoElevateDeclined: declined,
+                handoffSnapshot: _pendingHandoffSnapshot,
+                takeoverSnapshot: _pendingTakeoverSnapshot,
+                autoElevateDeclined: _autoElevateDeclined,
                 elevationCoordinator: _elevationCoord,
                 onPauseChanged: SyncPauseStateFromConsole,
-                governanceEngine: _governance.Engine) { Governance = _governance };
+                governanceEngine: _governance.Engine)
+                { Governance = _governance, OpenFeedback = _openFeedback, CloseNotice = NotifyCloseDecision };
+            _pendingHandoffSnapshot = null;
+            _pendingTakeoverSnapshot = null;
+            _autoElevateDeclined = false;
         }
 
-        _ = _mainConsole.ShowOrActivateAsync(focusPid, focusCreateTime);
+        return reviewTimestampMs > 0
+            ? _mainConsole.ShowLoadReviewAsync(reviewTimestampMs)
+            : _mainConsole.ShowOrActivateAsync(focusPid, focusCreateTime);
     }
 
     /// <summary>
@@ -738,6 +929,8 @@ public sealed class TrayApplicationContext : ApplicationContext
     {
         if (_exiting) return;
         _exiting = true;
+        _mainConsole?.BeginDownloadShutdown();
+        _openFeedback.Close();
         _logger.Info("Lifecycle", isHandoff
             ? "Silent elevated handoff exit initiated (preserving suspended ledger)."
             : "Clean exit initiated.");
@@ -788,6 +981,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         {
         }
 
+        _mainConsole?.FinishDownloadShutdown();
         _flyout.Dispose();
         _shellListener.Dispose();
         _notifyIcon.Dispose();

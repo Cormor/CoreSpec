@@ -29,8 +29,7 @@ public readonly record struct SystemPerformanceFastSample(
     uint NonPagedPoolPages);
 
 /// <summary>
-/// Reusable unmanaged-buffer reader for NtQuerySystemInformation(SystemProcessInformation = 5)
-/// and SystemProcessorPerformanceInformation = 8.
+/// Reuses the process list buffer (class 5). CPU samples (class 8) use caller-owned spans.
 /// Follows exact Windows x64 SYSTEM_PROCESS_INFORMATION offsets with strict bounds validation.
 /// </summary>
 public sealed unsafe class NtSystemSnapshotReader : IDisposable
@@ -46,8 +45,6 @@ public sealed unsafe class NtSystemSnapshotReader : IDisposable
     private readonly Dictionary<(uint Pid, long CreateTime), string> _nameCache = new();
     private readonly HashSet<(uint Pid, long CreateTime)> _aliveNameKeysScratch = new();
     private readonly List<(uint Pid, long CreateTime)> _pruneNameKeysScratch = new();
-    private IntPtr _cpuBuf;
-    private uint _cpuBufSize;
     private volatile bool _disposed;
 
     public NtSystemSnapshotReader()
@@ -83,36 +80,69 @@ public sealed unsafe class NtSystemSnapshotReader : IDisposable
         }
     }
 
+    // The original overload accepts oversized caller storage. Engine callers
+    // already own a verified startup plan and do not need another enumeration.
+    private ProcessorGroupPlan? _compatibilityGroups;
+    private volatile bool _processorQueryUnavailable;
+    private static readonly ProcessorQuery QueryCounters = QueryNativeCounters;
+
+    internal delegate int ProcessorQuery(int informationClass, ushort? group, uint groupBytes,
+        IntPtr output, uint outputBytes, out uint returnedBytes);
+
     public int ReadProcessorPerformance(Span<SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION> destination)
     {
         if (_disposed) throw new ObjectDisposedException(nameof(NtSystemSnapshotReader));
-        if (destination.Length == 0) return 0;
+        if (destination.IsEmpty) return 0;
+        var plan = LazyInitializer.EnsureInitialized(ref _compatibilityGroups, ProcessorGroupPlan.Detect);
+        return destination.Length < plan.LogicalProcessorCount ? 0 :
+            ReadProcessorPerformance(destination[..plan.LogicalProcessorCount], plan);
+    }
 
-        int structSize = sizeof(SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION);
-        if (structSize != 48)
-            throw new InvalidOperationException($"Unexpected SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION size: {structSize}");
+    public int ReadProcessorPerformance(Span<SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION> destination,
+        ProcessorGroupPlan plan) => ReadProcessorPerformance(destination, plan, QueryCounters);
 
-        uint neededBytes = (uint)(destination.Length * structSize);
-        if (_cpuBuf == IntPtr.Zero || _cpuBufSize < neededBytes)
-        {
-            if (_cpuBuf != IntPtr.Zero) Marshal.FreeHGlobal(_cpuBuf);
-            _cpuBuf = Marshal.AllocHGlobal((int)neededBytes);
-            _cpuBufSize = neededBytes;
-        }
-
-        int status = NtApi.NtQuerySystemInformation(
-            NativeConstants.SystemProcessorPerformanceInformation,
-            _cpuBuf,
-            neededBytes,
-            out uint retLen);
-
-        if (status != NativeConstants.STATUS_SUCCESS)
+    internal int ReadProcessorPerformance(Span<SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION> destination,
+        ProcessorGroupPlan plan, ProcessorQuery query)
+    {
+        if (_disposed) throw new ObjectDisposedException(nameof(NtSystemSnapshotReader));
+        if (_processorQueryUnavailable || plan.GroupCount == 0 || destination.Length != plan.LogicalProcessorCount)
             return 0;
+        const int stride = 48;
+        if (sizeof(SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION) != stride)
+            throw new InvalidOperationException("Unexpected processor performance record size.");
 
-        int count = Math.Min(destination.Length, (int)(retLen / (uint)structSize));
-        var src = new ReadOnlySpan<SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION>((void*)_cpuBuf, count);
-        src.CopyTo(destination);
-        return count;
+        // Pin only for the synchronous query. A failed read invalidates the
+        // entire sample, including any already-filled prefix of this scratch span.
+        bool multi = plan.GroupCount > 1;
+        try
+        {
+            foreach (var segment in plan.Segments)
+            {
+                var slice = destination.Slice(segment.Offset, segment.Count);
+                uint bytes = (uint)(slice.Length * stride);
+                fixed (SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION* output = slice)
+                {
+                    int status = query(NativeConstants.SystemProcessorPerformanceInformation,
+                        multi ? segment.Group : null, multi ? sizeof(ushort) : 0u,
+                        (IntPtr)output, bytes, out uint returned);
+                    if (status != NativeConstants.STATUS_SUCCESS || returned != bytes) return 0;
+                }
+            }
+            return destination.Length;
+        }
+        catch (Exception ex) when (ex is EntryPointNotFoundException or DllNotFoundException)
+        {
+            _processorQueryUnavailable = true;
+            return 0;
+        }
+    }
+
+    private static int QueryNativeCounters(int informationClass, ushort? group, uint groupBytes,
+        IntPtr output, uint outputBytes, out uint returnedBytes)
+    {
+        if (group is ushort number)
+            return NtApi.QueryProcessorGroup(informationClass, ref number, groupBytes, output, outputBytes, out returnedBytes);
+        return NtApi.NtQuerySystemInformation(informationClass, output, outputBytes, out returnedBytes);
     }
 
     public int ReadAllProcesses(List<RawProcessRecord> output) =>
@@ -532,12 +562,6 @@ public sealed unsafe class NtSystemSnapshotReader : IDisposable
             _aliveNameKeysScratch.TrimExcess();
             _pruneNameKeysScratch.Clear();
             _pruneNameKeysScratch.TrimExcess();
-        }
-        if (_cpuBuf != IntPtr.Zero)
-        {
-            Marshal.FreeHGlobal(_cpuBuf);
-            _cpuBuf = IntPtr.Zero;
-            _cpuBufSize = 0;
         }
     }
 }

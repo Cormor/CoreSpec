@@ -9,7 +9,31 @@ namespace CoreSpec.Telemetry;
 public sealed record ProcessNetAggregate(
     int ActiveConnections,
     string PrimaryDomain,
-    string PortsSummary);
+    string PortsSummary)
+{
+    internal long OwnerCreateTime { get; init; }
+}
+
+/// <summary>Identity from a completed process sample, not a lookup against a later live PID.</summary>
+public readonly record struct CapturedProcessIdentity(
+    string Name,
+    [property: System.Text.Json.Serialization.JsonConverter(typeof(Int64StringJsonConverter))] long CreateTime)
+{
+    public static Dictionary<uint, CapturedProcessIdentity> IndexOwners(IReadOnlyList<ProcessEntry> processes)
+    {
+        var owners = new Dictionary<uint, CapturedProcessIdentity>(processes.Count);
+        for (int i = 0; i < processes.Count; i++)
+        {
+            var p = processes[i];
+            if (p.Pid == 0) continue;
+            var identity = new CapturedProcessIdentity(p.Name, Math.Max(0L, p.CreateTime));
+            // Conflicting instances in a composite snapshot must not select a winner by order.
+            if (!owners.TryAdd(p.Pid, identity) && owners[p.Pid].CreateTime != identity.CreateTime)
+                owners[p.Pid] = new CapturedProcessIdentity($"PID {p.Pid}", 0);
+        }
+        return owners;
+    }
+}
 
 /// <summary>
 /// Tier-0 GetIfTable2 adapter throughput (physical vs SoftwareLoopback) and
@@ -23,8 +47,62 @@ public sealed unsafe class NetworkTelemetryCollector : IDisposable
         bool IsVirtual,
         bool IsIgnoredFilter);
 
-    private readonly Dictionary<ulong, (ulong InOctets, ulong OutOctets)> _prevOctets = new();
-    private readonly Dictionary<ulong, (ulong BaseIn, ulong BaseOut)> _baseOctets = new();
+    internal sealed class AdapterCounters
+    {
+        private readonly record struct Sample(long Sequence, ulong BaseIn, ulong BaseOut, ulong In, ulong Out);
+        private readonly Dictionary<ulong, Sample> _samples = new();
+        private long _sequence;
+        private long _lastSuccessfulTable = -1;
+
+        // Skip a sequence on resume. Failed reads and adapters missing for
+        // one scan also break adjacency, but never reset launch totals.
+        internal void BeginScan(bool resetRates) => _sequence += resetRates ? 2 : 1;
+
+        // A successful, empty table is distinct from a failed query. Offline
+        // traffic can be a real zero even though no NIC could feed the baseline.
+        internal bool CompleteTable()
+        {
+            bool adjacent = _lastSuccessfulTable == _sequence - 1;
+            _lastSuccessfulTable = _sequence;
+            return adjacent;
+        }
+
+        internal (bool Valid, double Down, double Up, double TotalDown, double TotalUp) Read(
+            ulong luid, ulong incoming, ulong outgoing, double elapsedSec)
+        {
+            if (!_samples.TryGetValue(luid, out var prev))
+                prev = new Sample(_sequence, incoming, outgoing, incoming, outgoing);
+            _samples[luid] = new Sample(_sequence, prev.BaseIn, prev.BaseOut, incoming, outgoing);
+            bool valid = prev.Sequence == _sequence - 1 && incoming >= prev.In && outgoing >= prev.Out;
+            double scale = 8.0 / (Math.Max(0.1, elapsedSec) * 1_000_000.0);
+            return (valid,
+                valid ? (incoming - prev.In) * scale : 0,
+                valid ? (outgoing - prev.Out) * scale : 0,
+                incoming >= prev.BaseIn ? (incoming - prev.BaseIn) / 1048576.0 : 0,
+                outgoing >= prev.BaseOut ? (outgoing - prev.BaseOut) / 1048576.0 : 0);
+        }
+    }
+
+    internal struct RateSum
+    {
+        private bool _seen, _incomplete;
+        private double _down, _up;
+
+        internal void Add(bool valid, double down, double up)
+        {
+            _seen = true;
+            _incomplete |= !valid;
+            _down += down;
+            _up += up;
+        }
+
+        internal readonly (double? Down, double? Up, bool Measured) Read(bool adjacent) =>
+            adjacent && !_incomplete
+                ? (_down, _up, _seen)
+                : (null, null, false);
+    }
+
+    private readonly AdapterCounters _adapterCounters = new();
     private readonly Dictionary<ulong, AdapterStaticMeta> _adapterMetaCache = new();
     private readonly object _adapterLock = new();
     private readonly object _connBufLock = new();
@@ -68,52 +146,73 @@ public sealed unsafe class NetworkTelemetryCollector : IDisposable
     private uint _connBufSize;
     private volatile bool _disposed;
 
-    private volatile List<NetworkConnectionEntry> _cachedConnections = new();
-    private volatile Dictionary<uint, ProcessNetAggregate> _cachedPidAgg = new();
-    private volatile Dictionary<uint, List<NetworkConnectionEntry>> _cachedPidConns = new();
-    private volatile int _activeTcpCount;
-    private volatile int _activeUdpCount;
-    private volatile int _loopbackConnCount;
-    private volatile int _lanConnCount;
-    private volatile int _wanConnCount;
-
-    public NetworkTelemetryCollector()
+    internal sealed record ConnectionSnapshot(
+        IReadOnlyList<NetworkConnectionEntry> Rows,
+        IReadOnlyDictionary<uint, (ProcessNetAggregate Aggregate, IReadOnlyList<NetworkConnectionEntry> Rows)> ByPid,
+        int Tcp, int Udp, int Loopback, int Lan, int Wan)
     {
+        internal static readonly ConnectionSnapshot Empty = new(Array.Empty<NetworkConnectionEntry>(),
+            new Dictionary<uint, (ProcessNetAggregate, IReadOnlyList<NetworkConnectionEntry>)>(), 0, 0, 0, 0, 0);
+
+        internal ProcessNetAggregate? GetAggregate(uint pid, long created) =>
+            pid != 0 && created > 0 && ByPid.TryGetValue(pid, out var owner) &&
+            owner.Aggregate.OwnerCreateTime == created ? owner.Aggregate : null;
+
+        internal IReadOnlyList<NetworkConnectionEntry> GetRows(uint pid, long created) =>
+            pid != 0 && created > 0 && ByPid.TryGetValue(pid, out var owner) &&
+            owner.Aggregate.OwnerCreateTime == created ? owner.Rows : Array.Empty<NetworkConnectionEntry>();
     }
+
+    private volatile ConnectionSnapshot _connections = ConnectionSnapshot.Empty;
+    private long _connectionGeneration;
+    private readonly object _publicationLock = new();
+    internal ConnectionSnapshot Connections => _connections;
+
+    // Reserve before queueing work, not when a delayed worker happens to start.
+    internal long BeginRefresh()
+    {
+        // Pause can retire a ticket from the STA without waiting for the
+        // native table lock. Only ticket changes and pointer swaps serialize.
+        lock (_publicationLock) return Interlocked.Increment(ref _connectionGeneration);
+    }
+    internal bool IsCurrentRefresh(long generation) =>
+        !_disposed && Volatile.Read(ref _connectionGeneration) == generation;
 
     public void TrimConnectionBuffer()
     {
-        lock (_connBufLock)
-        {
-            if (_connBuf != IntPtr.Zero)
-            {
-                Marshal.FreeHGlobal(_connBuf);
-                _connBuf = IntPtr.Zero;
-                _connBufSize = 0;
-            }
-        }
-        _cachedConnections = new List<NetworkConnectionEntry>(0);
-        _cachedPidAgg = new Dictionary<uint, ProcessNetAggregate>(0);
-        _cachedPidConns = new Dictionary<uint, List<NetworkConnectionEntry>>(0);
-        _activeTcpCount = 0;
-        _activeUdpCount = 0;
-        _loopbackConnCount = 0;
-        _lanConnCount = 0;
-        _wanConnCount = 0;
+        lock (_connBufLock) ResetConnectionsLocked();
     }
 
-    public NetworkTelemetry CollectAdapters(double elapsedSec)
+    private void ResetConnectionsLocked()
+    {
+        lock (_publicationLock)
+        {
+            Interlocked.Increment(ref _connectionGeneration);
+            _connections = ConnectionSnapshot.Empty;
+        }
+        if (_connBuf == IntPtr.Zero) return;
+        Marshal.FreeHGlobal(_connBuf);
+        _connBuf = IntPtr.Zero;
+        _connBufSize = 0;
+    }
+
+    public NetworkTelemetry CollectAdapters(double elapsedSec) => CollectAdapters(elapsedSec, true, false, out _);
+
+    internal NetworkTelemetry CollectAdapters(double elapsedSec, bool includeConnections, bool resetRates, out bool hasPhysicalRate)
     {
         lock (_adapterLock)
         {
-            return CollectAdaptersLocked(elapsedSec);
+            _adapterCounters.BeginScan(resetRates);
+            return CollectAdaptersLocked(elapsedSec, includeConnections, out hasPhysicalRate);
         }
     }
 
-    private NetworkTelemetry CollectAdaptersLocked(double elapsedSec)
+    private NetworkTelemetry CollectAdaptersLocked(double elapsedSec, bool includeConnections, out bool hasPhysicalRate)
     {
         var adapters = new List<NetworkAdapterTelemetry>();
-        double physDown = 0, physUp = 0, loopDown = 0, loopUp = 0;
+        var physical = new RateSum();
+        var loopback = new RateSum();
+        bool adjacent = false;
 
         if (IpHelperApi.GetIfTable2(out IntPtr tablePtr) == 0 && tablePtr != IntPtr.Zero)
         {
@@ -123,8 +222,6 @@ public sealed unsafe class NetworkTelemetryCollector : IDisposable
                 // MIB_IF_TABLE2: NumEntries (4 bytes) + 4 bytes alignment padding before MIB_IF_ROW2[0] (starts with ulong InterfaceLuid)
                 byte* rowBase = (byte*)tablePtr + 8;
                 int rowStride = sizeof(MIB_IF_ROW2);
-
-                double safeDt = Math.Max(0.1, elapsedSec);
 
                 for (uint i = 0; i < count; i++)
                 {
@@ -155,42 +252,17 @@ public sealed unsafe class NetworkTelemetryCollector : IDisposable
                         continue;
                     }
 
-                    ulong inOct = row->InOctets;
-                    ulong outOct = row->OutOctets;
-
-                    if (!_baseOctets.ContainsKey(luid))
-                    {
-                        _baseOctets[luid] = (inOct, outOct);
-                    }
-
-                    double downMbps = 0;
-                    double upMbps = 0;
-                    if (_prevOctets.TryGetValue(luid, out var prev))
-                    {
-                        ulong dIn = inOct >= prev.InOctets ? (inOct - prev.InOctets) : 0;
-                        ulong dOut = outOct >= prev.OutOctets ? (outOct - prev.OutOctets) : 0;
-                        downMbps = (dIn * 8.0) / (safeDt * 1_000_000.0);
-                        upMbps = (dOut * 8.0) / (safeDt * 1_000_000.0);
-                    }
-                    _prevOctets[luid] = (inOct, outOct);
+                    var (hasPrevious, downMbps, upMbps, totalDownMb, totalUpMb) =
+                        _adapterCounters.Read(luid, row->InOctets, row->OutOctets, elapsedSec);
 
                     if (!isUp && downMbps < 0.001 && upMbps < 0.001 && !isLoopback)
                         continue;
 
                     if (isLoopback)
-                    {
-                        loopDown += downMbps;
-                        loopUp += upMbps;
-                    }
+                        loopback.Add(hasPrevious, downMbps, upMbps);
                     else if (ShouldCountAsPhysicalAdapter(isLoopback, isUp, meta.IsVirtual, meta.IsIgnoredFilter))
-                    {
-                        physDown += downMbps;
-                        physUp += upMbps;
-                    }
+                        physical.Add(hasPrevious, downMbps, upMbps);
 
-                    var baseVal = _baseOctets[luid];
-                    double totalDownMb = inOct >= baseVal.BaseIn ? (inOct - baseVal.BaseIn) / (1024.0 * 1024.0) : 0;
-                    double totalUpMb = outOct >= baseVal.BaseOut ? (outOct - baseVal.BaseOut) / (1024.0 * 1024.0) : 0;
                     double linkMbps = row->ReceiveLinkSpeed > 0 && row->ReceiveLinkSpeed < ulong.MaxValue / 2
                         ? Math.Round(row->ReceiveLinkSpeed / 1_000_000.0, 0)
                         : 0;
@@ -201,12 +273,13 @@ public sealed unsafe class NetworkTelemetryCollector : IDisposable
                         IsLoopback: isLoopback,
                         IsUp: isUp,
                         LinkSpeedMbps: linkMbps,
-                        DownMbps: Math.Round(downMbps, 2),
-                        UpMbps: Math.Round(upMbps, 2),
+                        DownMbps: hasPrevious ? downMbps : null,
+                        UpMbps: hasPrevious ? upMbps : null,
                         TotalDownMb: Math.Round(totalDownMb, 2),
                         TotalUpMb: Math.Round(totalUpMb, 2),
                         IsVirtual: meta.IsVirtual));
                 }
+                adjacent = _adapterCounters.CompleteTable();
             }
             finally
             {
@@ -219,22 +292,26 @@ public sealed unsafe class NetworkTelemetryCollector : IDisposable
             int rankA = a.IsLoopback ? 2 : (a.IsVirtual ? 1 : 0);
             int rankB = b.IsLoopback ? 2 : (b.IsVirtual ? 1 : 0);
             if (rankA != rankB) return rankA.CompareTo(rankB);
-            int cmp = (b.DownMbps + b.UpMbps).CompareTo(a.DownMbps + a.UpMbps);
+            int cmp = Nullable.Compare(b.DownMbps + b.UpMbps, a.DownMbps + a.UpMbps);
             return cmp != 0 ? cmp : string.CompareOrdinal(a.Name, b.Name);
         });
 
+        var snapshot = includeConnections ? _connections : ConnectionSnapshot.Empty;
+        var phys = physical.Read(adjacent);
+        var loop = loopback.Read(adjacent);
+        hasPhysicalRate = phys.Measured;
         return new NetworkTelemetry(
-            PhysicalDownMbps: Math.Round(physDown, 2),
-            PhysicalUpMbps: Math.Round(physUp, 2),
-            LoopbackDownMbps: Math.Round(loopDown, 2),
-            LoopbackUpMbps: Math.Round(loopUp, 2),
-            ActiveTcpCount: _activeTcpCount,
-            ActiveUdpCount: _activeUdpCount,
-            LoopbackConnCount: _loopbackConnCount,
-            LanConnCount: _lanConnCount,
-            WanConnCount: _wanConnCount,
+            PhysicalDownMbps: phys.Down,
+            PhysicalUpMbps: phys.Up,
+            LoopbackDownMbps: loop.Down,
+            LoopbackUpMbps: loop.Up,
+            ActiveTcpCount: snapshot.Tcp,
+            ActiveUdpCount: snapshot.Udp,
+            LoopbackConnCount: snapshot.Loopback,
+            LanConnCount: snapshot.Lan,
+            WanConnCount: snapshot.Wan,
             Adapters: adapters,
-            Connections: _cachedConnections);
+            Connections: snapshot.Rows);
     }
 
     public void RefreshConnections(
@@ -243,19 +320,51 @@ public sealed unsafe class NetworkTelemetryCollector : IDisposable
         IReadOnlyDictionary<UdpConnRateKey, (double DownBytesSec, double UpBytesSec)>? udpRates = null)
     {
         if (_disposed) return;
+        // Legacy name-only callers can still read the endpoints, but not infer an instance.
+        RefreshConnections(BeginRefresh(), pidNames.ToDictionary(p => p.Key, p => new CapturedProcessIdentity(p.Value, 0)), tcpRates, udpRates);
+    }
+
+    internal bool RefreshConnections(long generation,
+        IReadOnlyDictionary<uint, CapturedProcessIdentity> owners,
+        IReadOnlyDictionary<TcpConnRateKey, (double DownBytesSec, double UpBytesSec)>? tcpRates,
+        IReadOnlyDictionary<UdpConnRateKey, (double DownBytesSec, double UpBytesSec)>? udpRates)
+    {
+        if (!IsCurrentRefresh(generation)) return false;
         var list = new List<NetworkConnectionEntry>(512);
         int tcpCount = 0, udpCount = 0, loopCount = 0, lanCount = 0, wanCount = 0;
 
         lock (_connBufLock)
         {
-            if (_disposed) return;
-            if (!EnsureConnBuffer(256 * 1024)) return;
-            ReadTcp4(list, pidNames, tcpRates, ref tcpCount, ref loopCount, ref lanCount, ref wanCount);
-            ReadTcp6(list, pidNames, tcpRates, ref tcpCount, ref loopCount, ref lanCount, ref wanCount);
-            ReadUdp4(list, pidNames, udpRates, ref udpCount, ref loopCount, ref lanCount, ref wanCount);
-            ReadUdp6(list, pidNames, udpRates, ref udpCount, ref loopCount, ref lanCount, ref wanCount);
+            if (!IsCurrentRefresh(generation)) return false;
+            if (!EnsureConnBuffer(256 * 1024)) return false;
+            bool read = ReadTcp4(list, owners, tcpRates, ref tcpCount, ref loopCount, ref lanCount, ref wanCount);
+            read |= ReadTcp6(list, owners, tcpRates, ref tcpCount, ref loopCount, ref lanCount, ref wanCount);
+            read |= ReadUdp4(list, owners, udpRates, ref udpCount, ref loopCount, ref lanCount, ref wanCount);
+            read |= ReadUdp6(list, owners, udpRates, ref udpCount, ref loopCount, ref lanCount, ref wanCount);
+            // A confirmed empty table differs from every provider failing.
+            // Keep partial coverage when a protocol family is unavailable.
+            if (!read) return false;
         }
 
+        return PublishConnections(list, tcpCount, udpCount, loopCount, lanCount, wanCount, generation);
+    }
+
+    internal static NetworkConnectionEntry DescribeConnection(
+        IReadOnlyDictionary<uint, CapturedProcessIdentity> owners, uint pid, string protocol, string state,
+        string localAddress, int localPort, string remoteAddress, int remotePort, string domain,
+        double downBytesSec, double upBytesSec)
+    {
+        owners.TryGetValue(pid, out var owner);
+        return new NetworkConnectionEntry(pid, owner.Name ?? $"PID {pid}", protocol, state, localAddress,
+            localPort, remoteAddress, remotePort, domain, downBytesSec, upBytesSec, owner.CreateTime);
+    }
+
+    // Input is one finished table sample. The caller must not mutate it after publication.
+    internal bool PublishConnections(List<NetworkConnectionEntry> list,
+        int tcpCount, int udpCount, int loopCount, int lanCount, int wanCount, long? generation = null)
+    {
+        long ticket = generation ?? BeginRefresh();
+        if (!IsCurrentRefresh(ticket)) return false;
         var byPid = new Dictionary<uint, List<NetworkConnectionEntry>>();
         foreach (var c in list)
         {
@@ -267,16 +376,18 @@ public sealed unsafe class NetworkTelemetryCollector : IDisposable
             pList.Add(c);
         }
 
-        var agg = new Dictionary<uint, ProcessNetAggregate>(byPid.Count);
+        var index = new Dictionary<uint, (ProcessNetAggregate, IReadOnlyList<NetworkConnectionEntry>)>(byPid.Count);
         var portSet = new HashSet<int>();
         var portList = new List<int>(16);
         var sb = new StringBuilder(64);
         foreach (var kv in byPid)
         {
             int wan = 0, lan = 0, loop = 0;
+            long ownerCreateTime = kv.Value[0].CreateTime;
             portSet.Clear();
             foreach (var c in kv.Value)
             {
+                if (c.CreateTime != ownerCreateTime) ownerCreateTime = 0;
                 if (c.Domain == "WAN") wan++;
                 else if (c.Domain == "LAN") lan++;
                 else if (c.Domain == "LOOPBACK") loop++;
@@ -315,26 +426,41 @@ public sealed unsafe class NetworkTelemetryCollector : IDisposable
             {
                 portsSummary = "-";
             }
-            agg[kv.Key] = new ProcessNetAggregate(kv.Value.Count, domain, portsSummary);
+            // Never bind a mixed or unverified group to a single instance.
+            var aggregate = new ProcessNetAggregate(kv.Value.Count, domain, portsSummary)
+            {
+                OwnerCreateTime = ownerCreateTime
+            };
+            index.Add(kv.Key, (aggregate, kv.Value.AsReadOnly()));
         }
 
-        _activeTcpCount = tcpCount;
-        _activeUdpCount = udpCount;
-        _loopbackConnCount = loopCount;
-        _lanConnCount = lanCount;
-        _wanConnCount = wanCount;
-        _cachedConnections = list;
-        _cachedPidAgg = agg;
-        _cachedPidConns = byPid;
+        return CommitConnections(ticket, new ConnectionSnapshot(list.AsReadOnly(), index, tcpCount, udpCount, loopCount, lanCount, wanCount));
+    }
+
+    internal bool CommitConnections(long ticket, ConnectionSnapshot snapshot)
+    {
+        // Check and publish atomically with respect to pause, trim and disposal.
+        lock (_publicationLock)
+        {
+            if (!IsCurrentRefresh(ticket)) return false;
+            _connections = snapshot;
+            return true;
+        }
     }
 
     public ProcessNetAggregate? GetProcessAggregate(uint pid) =>
-        _cachedPidAgg.TryGetValue(pid, out var a) ? a : null;
+        _connections.ByPid.TryGetValue(pid, out var owner) ? owner.Aggregate : null;
 
     public IReadOnlyList<NetworkConnectionEntry> GetProcessConnections(uint pid) =>
-        _cachedPidConns.TryGetValue(pid, out var list) ? list : Array.Empty<NetworkConnectionEntry>();
+        _connections.ByPid.TryGetValue(pid, out var owner) ? owner.Rows : Array.Empty<NetworkConnectionEntry>();
 
-    public IReadOnlyList<NetworkConnectionEntry> CurrentConnections => _cachedConnections;
+    internal ProcessNetAggregate? GetProcessAggregate(uint pid, long createTime) =>
+        _connections.GetAggregate(pid, createTime);
+
+    internal IReadOnlyList<NetworkConnectionEntry> GetProcessConnections(uint pid, long createTime) =>
+        _connections.GetRows(pid, createTime);
+
+    public IReadOnlyList<NetworkConnectionEntry> CurrentConnections => _connections.Rows;
 
     private bool EnsureConnBuffer(uint needed)
     {
@@ -350,9 +476,9 @@ public sealed unsafe class NetworkTelemetryCollector : IDisposable
         return true;
     }
 
-    private void ReadTcp4(
+    private bool ReadTcp4(
         List<NetworkConnectionEntry> list,
-        IReadOnlyDictionary<uint, string> names,
+        IReadOnlyDictionary<uint, CapturedProcessIdentity> owners,
         IReadOnlyDictionary<TcpConnRateKey, (double DownBytesSec, double UpBytesSec)>? tcpRates,
         ref int tcpCount, ref int loopCount, ref int lanCount, ref int wanCount)
     {
@@ -363,7 +489,7 @@ public sealed unsafe class NetworkTelemetryCollector : IDisposable
             size = _connBufSize;
             ret = IpHelperApi.GetExtendedTcpTable(_connBuf, ref size, false, NativeConstants.AF_INET, NativeConstants.TCP_TABLE_OWNER_PID_ALL, 0);
         }
-        if (ret != 0) return;
+        if (ret != 0) return false;
 
         uint num = *(uint*)_connBuf;
         var rows = (MIB_TCPROW_OWNER_PID*)((byte*)_connBuf + 4);
@@ -383,17 +509,16 @@ public sealed unsafe class NetworkTelemetryCollector : IDisposable
 
             tcpCount++;
             CountDomain(domain, ref loopCount, ref lanCount, ref wanCount);
-            list.Add(new NetworkConnectionEntry(
-                r.OwningPid,
-                names.TryGetValue(r.OwningPid, out var pn) ? pn : $"PID {r.OwningPid}",
+            list.Add(DescribeConnection(owners, r.OwningPid,
                 "TCP", state, FormatIpv4(r.LocalAddr), lPort, r.State == 2 ? "*" : FormatIpv4(r.RemoteAddr), rPort, domain,
                 downBps, upBps));
         }
+        return true;
     }
 
-    private void ReadTcp6(
+    private bool ReadTcp6(
         List<NetworkConnectionEntry> list,
-        IReadOnlyDictionary<uint, string> names,
+        IReadOnlyDictionary<uint, CapturedProcessIdentity> owners,
         IReadOnlyDictionary<TcpConnRateKey, (double DownBytesSec, double UpBytesSec)>? tcpRates,
         ref int tcpCount, ref int loopCount, ref int lanCount, ref int wanCount)
     {
@@ -404,7 +529,7 @@ public sealed unsafe class NetworkTelemetryCollector : IDisposable
             size = _connBufSize;
             ret = IpHelperApi.GetExtendedTcpTable(_connBuf, ref size, false, NativeConstants.AF_INET6, NativeConstants.TCP_TABLE_OWNER_PID_ALL, 0);
         }
-        if (ret != 0) return;
+        if (ret != 0) return false;
 
         uint num = *(uint*)_connBuf;
         var rows = (MIB_TCP6ROW_OWNER_PID*)((byte*)_connBuf + 4);
@@ -438,17 +563,16 @@ public sealed unsafe class NetworkTelemetryCollector : IDisposable
 
             tcpCount++;
             CountDomain(domain, ref loopCount, ref lanCount, ref wanCount);
-            list.Add(new NetworkConnectionEntry(
-                r.OwningPid,
-                names.TryGetValue(r.OwningPid, out var pn) ? pn : $"PID {r.OwningPid}",
+            list.Add(DescribeConnection(owners, r.OwningPid,
                 "TCP6", state, localAddr, lPort, remoteAddr, rPort, domain,
                 downBps, upBps));
         }
+        return true;
     }
 
-    private void ReadUdp4(
+    private bool ReadUdp4(
         List<NetworkConnectionEntry> list,
-        IReadOnlyDictionary<uint, string> names,
+        IReadOnlyDictionary<uint, CapturedProcessIdentity> owners,
         IReadOnlyDictionary<UdpConnRateKey, (double DownBytesSec, double UpBytesSec)>? udpRates,
         ref int udpCount, ref int loopCount, ref int lanCount, ref int wanCount)
     {
@@ -459,7 +583,7 @@ public sealed unsafe class NetworkTelemetryCollector : IDisposable
             size = _connBufSize;
             ret = IpHelperApi.GetExtendedUdpTable(_connBuf, ref size, false, NativeConstants.AF_INET, NativeConstants.UDP_TABLE_OWNER_PID, 0);
         }
-        if (ret != 0) return;
+        if (ret != 0) return false;
 
         uint num = *(uint*)_connBuf;
         var rows = (MIB_UDPROW_OWNER_PID*)((byte*)_connBuf + 4);
@@ -477,17 +601,16 @@ public sealed unsafe class NetworkTelemetryCollector : IDisposable
 
             udpCount++;
             CountDomain(domain, ref loopCount, ref lanCount, ref wanCount);
-            list.Add(new NetworkConnectionEntry(
-                r.OwningPid,
-                names.TryGetValue(r.OwningPid, out var pn) ? pn : $"PID {r.OwningPid}",
+            list.Add(DescribeConnection(owners, r.OwningPid,
                 "UDP", "OPEN", FormatIpv4(r.LocalAddr), lPort, "*", 0, domain,
                 downBps, upBps));
         }
+        return true;
     }
 
-    private void ReadUdp6(
+    private bool ReadUdp6(
         List<NetworkConnectionEntry> list,
-        IReadOnlyDictionary<uint, string> names,
+        IReadOnlyDictionary<uint, CapturedProcessIdentity> owners,
         IReadOnlyDictionary<UdpConnRateKey, (double DownBytesSec, double UpBytesSec)>? udpRates,
         ref int udpCount, ref int loopCount, ref int lanCount, ref int wanCount)
     {
@@ -498,7 +621,7 @@ public sealed unsafe class NetworkTelemetryCollector : IDisposable
             size = _connBufSize;
             ret = IpHelperApi.GetExtendedUdpTable(_connBuf, ref size, false, NativeConstants.AF_INET6, NativeConstants.UDP_TABLE_OWNER_PID, 0);
         }
-        if (ret != 0) return;
+        if (ret != 0) return false;
 
         uint num = *(uint*)_connBuf;
         var rows = (MIB_UDP6ROW_OWNER_PID*)((byte*)_connBuf + 4);
@@ -518,12 +641,11 @@ public sealed unsafe class NetworkTelemetryCollector : IDisposable
 
             udpCount++;
             CountDomain(domain, ref loopCount, ref lanCount, ref wanCount);
-            list.Add(new NetworkConnectionEntry(
-                r.OwningPid,
-                names.TryGetValue(r.OwningPid, out var pn) ? pn : $"PID {r.OwningPid}",
+            list.Add(DescribeConnection(owners, r.OwningPid,
                 "UDP6", "OPEN", localAddr, lPort, "*", 0, domain,
                 downBps, upBps));
         }
+        return true;
     }
 
     private static string FormatIpv4(uint rawAddr)
@@ -694,12 +816,7 @@ public sealed unsafe class NetworkTelemetryCollector : IDisposable
         {
             if (_disposed) return;
             _disposed = true;
-            if (_connBuf != IntPtr.Zero)
-            {
-                Marshal.FreeHGlobal(_connBuf);
-                _connBuf = IntPtr.Zero;
-                _connBufSize = 0;
-            }
+            ResetConnectionsLocked();
         }
     }
 }

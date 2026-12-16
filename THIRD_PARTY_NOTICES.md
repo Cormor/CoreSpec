@@ -18,7 +18,7 @@ CoreSpec incorporates or redistributes the following third-party and shared comp
 
 ## 3. LixingComponents Web & LixingDesign
 
-- **Version**: `0.3.2` (Git commit `44410989cc3cc7c4b5778fd11a192d4d54b619d7`, locked via `release.json` SHA-256 manifests)
+- **Version**: `0.3.3` (Git commit `0017813c5dc4b09f078631376c46c59c5eb9bba5`, locked via `release.json` SHA-256 manifests)
 - **Locations**: `ui/vendor/lixing-components/` and `ui/vendor/lixing-design/`
 - **Copyright**: Copyright (c) 2026 Cormor
 - **License**: SimRacingOverlay Non-Commercial Source-Available License 1.0 (full text preserved in [ui/vendor/lixing-components/NOTICE.txt](ui/vendor/lixing-components/NOTICE.txt))

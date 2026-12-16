@@ -13,13 +13,13 @@ public sealed record PdhSampleResult(
 
 public sealed record PdhLogicalDiskSample(
     string DriveName,
-    double ReadBytesSec,
-    double WriteBytesSec,
-    double ReadIops,
-    double WriteIops,
-    double AvgSecPerTransfer,
-    double QueueLength,
-    double DiskTimePct);
+    double? ReadBytesSec,
+    double? WriteBytesSec,
+    double? ReadIops,
+    double? WriteIops,
+    double? AvgSecPerTransfer,
+    double? QueueLength,
+    double? DiskTimePct);
 
 /// <summary>
 /// English-invariant PDH collector (PdhAddEnglishCounterW) with reused unmanaged array buffers.
@@ -54,11 +54,15 @@ public sealed unsafe class PdhTelemetryCollector : IDisposable
     private IntPtr _diskArrayBuf;
     private uint _diskArrayBufSize;
     private volatile IReadOnlyList<PdhLogicalDiskSample> _cachedDisks = Array.Empty<PdhLogicalDiskSample>();
+    internal IReadOnlyList<PdhLogicalDiskSample> CachedDisks => _cachedDisks;
 
-    private bool _warmedUp;
+    private RateBaseline _fastBaseline;
+    private RateBaseline _diskBaseline;
     private volatile bool _disposed;
 
-    public PdhTelemetryCollector()
+    public PdhTelemetryCollector() : this(true) { }
+
+    internal PdhTelemetryCollector(bool readCorePerformance)
     {
         if (PdhApi.PdhOpenQueryW(null, IntPtr.Zero, out _query) != 0)
         {
@@ -71,7 +75,8 @@ public sealed unsafe class PdhTelemetryCollector : IDisposable
 
         // Strictly use PdhAddEnglishCounterW so counters work on zh-CN / any OS locale
         TryAddCounter(_query, @"\Processor Information(_Total)\% Processor Utility", out _hCpuUtility);
-        TryAddCounter(_query, @"\Processor Information(*)\% Processor Performance", out _hCpuPerfArray);
+        if (readCorePerformance)
+            TryAddCounter(_query, @"\Processor Information(*)\% Processor Performance", out _hCpuPerfArray);
 
         TryAddCounter(_query, @"\Memory\Standby Cache Core Bytes", out _hStandbyCore);
         TryAddCounter(_query, @"\Memory\Standby Cache Normal Priority Bytes", out _hStandbyNormal);
@@ -97,12 +102,46 @@ public sealed unsafe class PdhTelemetryCollector : IDisposable
         }
 
         // Mandatory 2-pass warmup for rate/utility counters (both fast and disk queries)
-        PdhApi.PdhCollectQueryData(_query);
-        if (_diskQuery != IntPtr.Zero) PdhApi.PdhCollectQueryData(_diskQuery);
+        PrimeFast();
+        PrimeDisk();
         Thread.Sleep(50);
-        PdhApi.PdhCollectQueryData(_query);
-        _warmedUp = true;
+        _fastBaseline.Accept(PdhApi.PdhCollectQueryData(_query) == 0);
         RefreshDiskSamples();
+    }
+
+    internal struct RateBaseline
+    {
+        private bool _primed;
+
+        internal bool Accept(bool success)
+        {
+            bool usable = success && _primed;
+            _primed |= success;
+            return usable;
+        }
+    }
+
+    // Called only by the corresponding background worker, never by the UI.
+    // A failed primer must still discard the first later successful reading.
+    internal void PrimeFast()
+    {
+        lock (_fastLock)
+        {
+            _fastBaseline = default;
+            if (!_disposed && _query != IntPtr.Zero)
+                _fastBaseline.Accept(PdhApi.PdhCollectQueryData(_query) == 0);
+        }
+    }
+
+    internal void PrimeDisk()
+    {
+        lock (_diskLock)
+        {
+            _cachedDisks = Array.Empty<PdhLogicalDiskSample>();
+            _diskBaseline = default;
+            if (!_disposed && _diskQuery != IntPtr.Zero)
+                _diskBaseline.Accept(PdhApi.PdhCollectQueryData(_diskQuery) == 0);
+        }
     }
 
     public PdhSampleResult Collect()
@@ -122,34 +161,27 @@ public sealed unsafe class PdhTelemetryCollector : IDisposable
                 return new PdhSampleResult(null, corePerf, null, null, null, _cachedDisks);
             }
 
-            if (!_warmedUp)
-            {
-                PdhApi.PdhCollectQueryData(_query);
-                _warmedUp = true;
-            }
-
-            if (PdhApi.PdhCollectQueryData(_query) != 0)
+            if (!_fastBaseline.Accept(PdhApi.PdhCollectQueryData(_query) == 0))
             {
                 return new PdhSampleResult(null, corePerf, null, null, null, _cachedDisks);
             }
 
             double? cpuUtil = ReadScalar(_hCpuUtility, NativeConstants.PDH_FMT_DOUBLE | NativeConstants.PDH_FMT_NOCAP100);
-            if (cpuUtil.HasValue) cpuUtil = Math.Clamp(cpuUtil.Value, 0.0, 200.0);
+            if (cpuUtil is < 0) cpuUtil = null;
 
+            bool unambiguous = true;
             ReadArray(_hCpuPerfArray, NativeConstants.PDH_FMT_DOUBLE | NativeConstants.PDH_FMT_NOCAP100,
                 ref _arrayBuf, ref _arrayBufSize, (name, val) =>
                 {
-                    if (TryParseProcessorInstance(name, out int idx))
-                    {
-                        corePerf[idx] = Math.Clamp(val, 5.0, 250.0);
-                    }
+                    if (unambiguous) unambiguous = AddCorePerformance(corePerf, name, val);
                 });
+            if (!unambiguous) corePerf.Clear();
 
             double? sCore = ReadScalar(_hStandbyCore, NativeConstants.PDH_FMT_DOUBLE);
             double? sNorm = ReadScalar(_hStandbyNormal, NativeConstants.PDH_FMT_DOUBLE);
             double? sResv = ReadScalar(_hStandbyReserve, NativeConstants.PDH_FMT_DOUBLE);
-            double? standby = (sCore.HasValue && sNorm.HasValue && sResv.HasValue)
-                ? Math.Max(0.0, sCore.Value + sNorm.Value + sResv.Value)
+            double? standby = sCore >= 0 && sNorm >= 0 && sResv >= 0
+                ? sCore + sNorm + sResv
                 : null;
             double? freeBytes = ReadScalar(_hFreeZero, NativeConstants.PDH_FMT_DOUBLE);
             double? modBytes = ReadScalar(_hModified, NativeConstants.PDH_FMT_DOUBLE);
@@ -163,10 +195,10 @@ public sealed unsafe class PdhTelemetryCollector : IDisposable
         lock (_diskLock)
         {
             if (_disposed || _diskQuery == IntPtr.Zero || _diskArrayBuf == IntPtr.Zero)
-                return _cachedDisks;
+                return _cachedDisks = Array.Empty<PdhLogicalDiskSample>();
 
-            if (PdhApi.PdhCollectQueryData(_diskQuery) != 0)
-                return _cachedDisks;
+            if (!_diskBaseline.Accept(PdhApi.PdhCollectQueryData(_diskQuery) == 0))
+                return _cachedDisks = Array.Empty<PdhLogicalDiskSample>();
 
             var diskMap = new Dictionary<string, MutableDisk>(StringComparer.OrdinalIgnoreCase);
             ReadDiskArray(_hDiskReadBytes, diskMap, (d, v) => d.ReadBytesSec = Math.Max(0, v));
@@ -211,19 +243,18 @@ public sealed unsafe class PdhTelemetryCollector : IDisposable
     {
         ReadArray(hCounter, NativeConstants.PDH_FMT_DOUBLE, ref _diskArrayBuf, ref _diskArrayBufSize, (name, val) =>
         {
-            if (string.IsNullOrEmpty(name) || name.Equals("_Total", StringComparison.OrdinalIgnoreCase))
-                return;
-            // Only keep drive letters like "C:" or "D:" (skip HarddiskVolumeX)
-            if (name.Length != 2 || name[1] != ':')
-                return;
+            if (FindDrive(name, map) is { } drive) assign(drive, val);
+        }, name => FindDrive(name, map));
+    }
 
-            if (!map.TryGetValue(name, out var d))
-            {
-                d = new MutableDisk { Name = name.ToUpperInvariant() };
-                map[name] = d;
-            }
-            assign(d, val);
-        });
+    private static MutableDisk? FindDrive(string name, Dictionary<string, MutableDisk> map)
+    {
+        // Only drive letters; skip _Total and non-mounted volume IDs.
+        if (name.Length != 2 || name[1] != ':' || char.ToUpperInvariant(name[0]) is < 'A' or > 'Z')
+            return null;
+        if (!map.TryGetValue(name, out var drive))
+            map[name] = drive = new MutableDisk { Name = name.ToUpperInvariant() };
+        return drive;
     }
 
     internal static void ReadArray(
@@ -231,7 +262,8 @@ public sealed unsafe class PdhTelemetryCollector : IDisposable
         uint format,
         ref IntPtr buf,
         ref uint bufSizeLimit,
-        Action<string, double> onItem)
+        Action<string, double> onItem,
+        Action<string>? onMissing = null)
     {
         if (hCounter == IntPtr.Zero || buf == IntPtr.Zero) return;
 
@@ -258,38 +290,38 @@ public sealed unsafe class PdhTelemetryCollector : IDisposable
         var items = (PDH_FMT_COUNTERVALUE_ITEM_DOUBLE*)buf;
         for (uint i = 0; i < itemCount; i++)
         {
-            uint cs = items[i].CStatus;
-            if (cs != NativeConstants.PDH_CSTATUS_VALID_DATA && cs != NativeConstants.PDH_CSTATUS_NEW_DATA)
-                continue;
-            double v = items[i].DoubleValue;
-            if (!double.IsFinite(v)) continue;
-            string? name = Marshal.PtrToStringUni(items[i].szName);
-            if (name != null)
-            {
-                onItem(name, v);
-            }
+            VisitCounter(items[i], onItem, onMissing);
         }
     }
 
-    private static bool TryParseProcessorInstance(string name, out int logicalIndex)
+    internal static void VisitCounter(in PDH_FMT_COUNTERVALUE_ITEM_DOUBLE item,
+        Action<string, double> onItem, Action<string>? onMissing)
     {
-        logicalIndex = -1;
-        if (string.IsNullOrEmpty(name) || name.StartsWith("_", StringComparison.Ordinal))
-            return false;
-
-        int comma = name.IndexOf(',');
-        if (comma > 0)
+        bool found = item.CStatus is NativeConstants.PDH_CSTATUS_VALID_DATA or NativeConstants.PDH_CSTATUS_NEW_DATA;
+        if (found && double.IsFinite(item.DoubleValue))
         {
-            if (int.TryParse(name.AsSpan(0, comma), out int group) &&
-                int.TryParse(name.AsSpan(comma + 1), out int core))
-            {
-                logicalIndex = group * 64 + core;
-                return logicalIndex >= 0;
-            }
-            return false;
+            if (Marshal.PtrToStringUni(item.szName) is string name) onItem(name, item.DoubleValue);
         }
+        else if (onMissing != null && (found || item.CStatus is
+            NativeConstants.PDH_CSTATUS_INVALID_DATA or NativeConstants.PDH_CALC_NEGATIVE_DENOMINATOR or
+            NativeConstants.PDH_CALC_NEGATIVE_TIMEBASE or NativeConstants.PDH_CALC_NEGATIVE_VALUE))
+        {
+            // Counter exists, value unusable. Preserve membership even if all
+            // seven values are missing; otherwise a partial sum appears complete.
+            if (Marshal.PtrToStringUni(item.szName) is string name) onMissing(name);
+        }
+    }
 
-        return int.TryParse(name, out logicalIndex) && logicalIndex >= 0;
+    // Processor Information can be numbered by NUMA node. A node is not
+    // a processor group. Don't silently overlay two sets of local indices.
+    internal static bool AddCorePerformance(Dictionary<int, double> values, string name, double value)
+    {
+        if (name.EndsWith("_Total", StringComparison.OrdinalIgnoreCase)) return true;
+        var id = name.AsSpan();
+        if (id.StartsWith("0,")) id = id[2..];
+        if (!int.TryParse(id, System.Globalization.NumberStyles.None, null, out int core) ||
+            (uint)core >= 64) return false;
+        return !double.IsFinite(value) || value < 0 || values.TryAdd(core, value);
     }
 
     public void Dispose()
@@ -345,12 +377,12 @@ public sealed unsafe class PdhTelemetryCollector : IDisposable
     private sealed class MutableDisk
     {
         public string Name = "";
-        public double ReadBytesSec;
-        public double WriteBytesSec;
-        public double ReadIops;
-        public double WriteIops;
-        public double AvgSecPerTransfer;
-        public double QueueLength;
-        public double DiskTimePct;
+        public double? ReadBytesSec;
+        public double? WriteBytesSec;
+        public double? ReadIops;
+        public double? WriteIops;
+        public double? AvgSecPerTransfer;
+        public double? QueueLength;
+        public double? DiskTimePct;
     }
 }

@@ -33,6 +33,7 @@ public sealed class SingleInstanceManager : IDisposable
     };
 
     private readonly string _pipeName;
+    private readonly bool _isolated;
     private readonly BoundedLogger? _logger;
     private Mutex? _mutex;
     private readonly bool _isPrimary;
@@ -43,10 +44,20 @@ public sealed class SingleInstanceManager : IDisposable
     public bool IsPrimary => _isPrimary;
     public uint LastLabelSecurityWin32Error { get; private set; }
 
-    public SingleInstanceManager(BoundedLogger? logger = null)
+    public SingleInstanceManager(BoundedLogger? logger = null) : this(logger, "") { }
+
+    // The test host shares the user's session even on a non-input desktop.
+    internal static SingleInstanceManager CreateIsolatedForTest(Guid scope, BoundedLogger? logger = null) =>
+        new(logger, $"_Test_{scope:N}");
+
+    internal string PipeNameForTest => _pipeName;
+
+    private SingleInstanceManager(BoundedLogger? logger, string suffix)
     {
         _logger = logger;
-        _pipeName = GetCurrentUserPipeName();
+        _isolated = suffix.Length > 0;
+        _pipeName = GetCurrentUserPipeName() + suffix;
+        string mutexName = MutexName + suffix;
         try
         {
             var userSid = WindowsIdentity.GetCurrent().User;
@@ -54,12 +65,12 @@ public sealed class SingleInstanceManager : IDisposable
             {
                 var mutexSec = new MutexSecurity();
                 mutexSec.AddAccessRule(new MutexAccessRule(userSid, MutexRights.FullControl, AccessControlType.Allow));
-                _mutex = MutexAcl.Create(initiallyOwned: true, MutexName, out bool createdNew, mutexSec);
+                _mutex = MutexAcl.Create(initiallyOwned: true, mutexName, out bool createdNew, mutexSec);
                 _isPrimary = createdNew;
             }
             else
             {
-                _mutex = new Mutex(true, MutexName, out bool createdNew);
+                _mutex = new Mutex(true, mutexName, out bool createdNew);
                 _isPrimary = createdNew;
             }
         }
@@ -88,24 +99,27 @@ public sealed class SingleInstanceManager : IDisposable
     }
 
     public bool SendCommandToPrimary(string command, int timeoutMs = 1500) =>
-        SendCommandToRunningPrimary(command, timeoutMs);
+        SendToPipe(_isolated ? _pipeName : null, command, timeoutMs);
 
     /// <summary>
     /// Sends a whitelisted command directly to the running primary instance's NamedPipe
     /// without acquiring the single-instance Mutex first (required for --elevated-handoff).
     /// </summary>
-    public static bool SendCommandToRunningPrimary(string command, int timeoutMs = 1500)
+    public static bool SendCommandToRunningPrimary(string command, int timeoutMs = 1500) =>
+        SendToPipe(null, command, timeoutMs);
+
+    private static bool SendToPipe(string? isolatedPipeName, string command, int timeoutMs)
     {
         if (!IsAllowedCommand(command)) return false;
 
         try
         {
-            if (string.Equals(command.Trim(), CmdShowL2, StringComparison.Ordinal))
+            if (isolatedPipeName == null && string.Equals(command.Trim(), CmdShowL2, StringComparison.Ordinal))
             {
                 try { User32Api.AllowSetForegroundWindow(NativeConstants.ASFW_ANY); } catch { }
             }
 
-            string pipeName = GetCurrentUserPipeName();
+            string pipeName = isolatedPipeName ?? GetCurrentUserPipeName();
             using var client = new NamedPipeClientStream(".", pipeName, PipeDirection.Out, PipeOptions.None);
             client.Connect(timeoutMs);
             byte[] bytes = Encoding.UTF8.GetBytes(command.Trim() + "\n");

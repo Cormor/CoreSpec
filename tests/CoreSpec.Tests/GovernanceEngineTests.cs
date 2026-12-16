@@ -6,7 +6,7 @@ using static CoreSpec.Native.NativeConstants;
 
 namespace CoreSpec.Tests;
 
-public sealed class GovernanceEngineTests : IDisposable
+public sealed partial class GovernanceEngineTests : IDisposable
 {
     private const string Name = "CoreSpec.TestTarget.exe";
     // SafeExe requires an existing local file. Only the fake receives the launch request.
@@ -98,7 +98,8 @@ public sealed class GovernanceEngineTests : IDisposable
     private readonly GovernanceActionLog _log = new(persist: false);
     private ProcessGovernanceEngine? _engine;
     private long _now = 100000, _seq;
-    private ProcessGovernanceEngine Engine => _engine ??= new(_os, Topology, _config,
+    private CpuTopology _topology = Topology;
+    private ProcessGovernanceEngine Engine => _engine ??= new(_os, _topology, _config,
         new GovernanceRecoveryLedger(FileName), _log, _os, _os, () => _now);
 
     public void Dispose()
@@ -111,7 +112,7 @@ public sealed class GovernanceEngineTests : IDisposable
         new($"{pid}:{ct}", pid, 0, ct, Name, Name, "app", "L0", false, false, false, false,
             10, 0, 0, 512, 512, 512, 0, false, 0, 0, 1, 1, 8, 0, "", "", "", "", Exe, "", Array.Empty<double>());
 
-    private void Frame(long delta = 0, double cpu = 80, double ram = 0, ProcessEntry[]? rows = null,
+    private void Frame(long delta = 0, double? cpu = 80, double ram = 0, ProcessEntry[]? rows = null,
         bool complete = true, long age = 0)
     {
         _now += delta;
@@ -128,15 +129,20 @@ public sealed class GovernanceEngineTests : IDisposable
     };
 
     [Theory]
-    [InlineData("path", "above_normal")]
-    [InlineData("name", "normal")]
-    [InlineData("wildcard", "idle")]
-    public void MostSpecificMatchOncePerIdentityAndRevision(string winner, string priority)
+    [InlineData("full,exact,wild", "above_normal")]
+    [InlineData("wild,exact,full", "idle")]
+    [InlineData("exact,wild,full", "normal")]
+    [InlineData("other,full,wild", "above_normal")]
+    public void FirstListedMatchWinsOncePerIdentityAndRevision(string order, string priority)
     {
-        _config.Rules.Add(Rule("wild") with { MatchMode = "wildcard", Pattern = "Core*.exe", CpuPriority = "idle" });
-        _config.Rules.Add(Rule("exact") with { Pattern = winner == "wildcard" ? "other.exe" : Name, CpuPriority = "normal" });
-        _config.Rules.Add(Rule("full") with { MatchMode = "path", Pattern = Exe, CpuPriority = "above_normal" });
-        if (winner != "path") _os.Path = Path.Combine(@"D:\Other", Name);
+        var rules = new Dictionary<string, ProcessRule>
+        {
+            ["wild"] = Rule("wild") with { MatchMode = "wildcard", Pattern = "Core*.exe", CpuPriority = "idle" },
+            ["exact"] = Rule("exact") with { CpuPriority = "normal" },
+            ["full"] = Rule("full") with { MatchMode = "path", Pattern = Exe, CpuPriority = "above_normal" },
+            ["other"] = Rule("other") with { Pattern = "other.exe", CpuPriority = "high" }
+        };
+        foreach (var key in order.Split(',')) _config.Rules.Add(rules[key]);
         Frame();
         Frame(1000);
         Assert.Equal(priority, Assert.Single(_os.Calls).Cmd.Priority);
@@ -164,6 +170,126 @@ public sealed class GovernanceEngineTests : IDisposable
         Frame(60000);
         Assert.Equal(3, _os.Calls.Count);
         Assert.Equal(IDLE_PRIORITY_CLASS, _os.States[(101, 42)].PriorityClass);
+    }
+
+    [Fact]
+    public void MissingTotalBreaksBalanceHoldsButNotWatchdogOrProcessScans()
+    {
+        _config.ProBalance.Enabled = true;
+        _config.WatchdogRules.Add(Watch("log"));
+        Frame();
+        Frame(2000, null);
+        Assert.Single(_log.Query("Watchdog"));
+        Frame(1000);
+        Frame(2999);
+        Assert.Empty(_os.Calls);
+        Frame(1);
+        Assert.Equal("below_normal", Assert.Single(_os.Calls).Cmd.Priority);
+
+        Frame(1, 0);
+        Frame(4000, null);
+        Frame(1000, null);
+        Frame(1, 0);
+        Frame(4999, 0);
+        Assert.Single(Disk.Restraints);
+        Frame(1, 0);
+        Assert.Empty(Disk.Restraints);
+        Assert.Equal("normal", _os.Calls.Last().Cmd.Priority);
+    }
+
+    [Fact]
+    public void ProcessRecoveryHasItsOwnClockDuringMissingTotal()
+    {
+        _config.ProBalance.Enabled = true;
+        Frame();
+        Frame(3000);
+        Frame(1, 20);
+        Frame(4000, 20);
+        var quiet = new[] { Row() with { CpuPct = 1 } };
+        Frame(1000, null, rows: quiet);
+        Frame(4999, null, rows: quiet);
+        Assert.Single(Disk.Restraints);
+        Frame(1, null, rows: quiet);
+        Assert.Empty(Disk.Restraints);
+        Assert.Equal("normal", _os.Calls.Last().Cmd.Priority);
+    }
+
+    [Fact]
+    public void MissingTotalDoesNotBlockForegroundExemption()
+    {
+        _config.ProBalance.Enabled = true;
+        Frame();
+        Frame(3000);
+        Assert.Single(Disk.Restraints);
+        _os.ForegroundPid = 101;
+        Frame(1, null);
+        Assert.Empty(Disk.Restraints);
+        Assert.Equal("normal", _os.Calls.Last().Cmd.Priority);
+    }
+
+    [Theory]
+    [InlineData("physical")]
+    [InlineData("absent")]
+    [InlineData("partial")]
+    [InlineData("duplicate")]
+    public void InstanceBalanceRequiresCompletePhysicalCoreAndNeverInventsHardAffinity(string fault)
+    {
+        int core = fault == "physical" ? -1 : 0;
+        _topology = Topology with { Cores = new[] {
+            Topology.Cores[0] with { CoreIndex = core, CpuSetId = fault == "absent" ? 0u : 11u },
+            Topology.Cores[1] with { CoreIndex = core, LogicalProcessorIndex = 1,
+                CpuSetId = fault == "duplicate" ? 11u : fault == "physical" ? 22u : 0u }
+        }};
+        _config.Rules.Add(Rule() with { InstanceBalance = true, CpuPriority = "above_normal" });
+        Frame(cpu: null);
+        Frame(60001);
+        Assert.Equal("above_normal", Assert.Single(_os.Calls).Cmd.Priority);
+        var skipped = Assert.Single(_log.Query("Always"), e => e.Outcome == "SKIPPED");
+        Assert.Equal("sets", skipped.Action);
+        Assert.Contains(fault == "physical" ? "物理核分组" : "CPU Set ID", skipped.Detail);
+    }
+
+    [Fact]
+    public void InstanceBalanceKeepsPhysicalSlotsAcrossGroupsWithoutTruncatingSiblings()
+    {
+        _topology = Topology with { LogicalCoreCount = 4, Cores = new[] {
+            Topology.Cores[0],
+            Topology.Cores[0] with { LogicalIndex = 1, LogicalProcessorIndex = 1, CpuSetId = 0 },
+            Topology.Cores[0] with { LogicalIndex = 64, Group = 1, CpuSetId = 33 },
+            Topology.Cores[0] with { LogicalIndex = 65, Group = 1, LogicalProcessorIndex = 1, CpuSetId = 44 }
+        }};
+        _config.Rules.Add(Rule() with { InstanceBalance = true });
+        Frame(rows: new[] { Row(102), Row() });
+        var call = Assert.Single(_os.Calls);
+        Assert.Equal(102u, call.Pid);
+        Assert.Equal(new uint[] { 33, 44 }, call.Cmd.Sets);
+        Assert.Contains(_log.Query("Always"), e => e.Pid == 101 && e.Outcome == "SKIPPED");
+    }
+
+    [Theory]
+    [InlineData("id")]
+    [InlineData("index")]
+    [InlineData("cluster")]
+    public void MissingRuleSetMemberCannotSilentlyShrinkOrFallBack(string fault)
+    {
+        var rule = Rule() with { CpuSetMode = "custom", CpuPriority = "above_normal" };
+        if (fault == "id")
+        {
+            rule.CpuSetIds.AddRange(new uint[] { 11, 999 });
+            rule.CpuSetIndices.Add(1);
+        }
+        else if (fault == "index") rule.CpuSetIndices.AddRange(new[] { 0, 99 });
+        else
+        {
+            rule.CpuSetMode = "e_cores";
+            _topology = Topology with { Cores = new[] {
+                Topology.Cores[0] with { Cluster = CoreClusterType.Efficiency, CpuSetId = 0 }, Topology.Cores[1]
+            }};
+        }
+        _config.Rules.Add(rule);
+        Frame();
+        Assert.Equal("above_normal", Assert.Single(_os.Calls).Cmd.Priority);
+        Assert.Contains(_log.Query("Always"), e => e.Action == "sets" && e.Outcome == "SKIPPED");
     }
 
     [Theory]

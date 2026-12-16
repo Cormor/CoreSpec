@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using CoreSpec.Native;
+using CoreSpec.Telemetry;
 using Microsoft.Win32;
 
 namespace CoreSpec.Control;
@@ -22,7 +23,7 @@ public sealed class ServiceManager
 
     public static bool IsCriticalService(string serviceName) => CriticalServices.Contains(serviceName);
 
-    public unsafe IReadOnlyList<WindowsServiceEntry> ListAll()
+    public unsafe IReadOnlyList<WindowsServiceEntry> ListAll(IReadOnlyList<ProcessEntry>? captured = null)
     {
         var list = new List<WindowsServiceEntry>(256);
         IntPtr scm = Advapi32Api.OpenSCManagerW(null, null, NativeConstants.SC_MANAGER_ENUMERATE_SERVICE);
@@ -70,6 +71,9 @@ public sealed class ServiceManager
                     return list;
                 }
 
+                // Bind to the original capture, not whichever process has this PID
+                // when the user later opens the cached service row.
+                var owners = captured == null ? null : CapturedProcessIdentity.IndexOwners(captured);
                 var items = (ENUM_SERVICE_STATUS_PROCESS*)buf;
                 for (uint i = 0; i < returned; i++)
                 {
@@ -78,6 +82,7 @@ public sealed class ServiceManager
                     if (string.IsNullOrEmpty(name)) continue;
 
                     var ssp = items[i].ServiceStatusProcess;
+                    var owner = owners?.GetValueOrDefault(ssp.dwProcessId) ?? default;
                     bool isCrit = IsCriticalService(name);
                     bool acceptsStop = (ssp.dwControlsAccepted & 0x00000001) != 0; // SERVICE_ACCEPT_STOP
                     var meta = ReadServiceMetadata(scm, name, cfgBuf, cfgBufCap);
@@ -97,7 +102,9 @@ public sealed class ServiceManager
                         SignatureStatus: meta.SignatureStatus,
                         SignatureTarget: meta.SignatureTarget,
                         IsMicrosoftSigned: meta.IsMicrosoftSigned,
-                        DependentCount: meta.DependentCount));
+                        DependentCount: meta.DependentCount,
+                        CreateTime: owner.CreateTime,
+                        ProcessName: owner.Name ?? ""));
                 }
             }
             finally

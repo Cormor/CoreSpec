@@ -6,6 +6,28 @@ using CoreSpec.Native;
 
 namespace CoreSpec.Telemetry;
 
+// Called only under the collector lifecycle lock. No timer runs in the tray.
+internal sealed class EtwStartGate
+{
+    private int _conflicts;
+    private long _nextAttempt;
+
+    internal bool Allows(string status, long tickMs) =>
+        status == "paused_tier0" || (status == "error" && _conflicts > 0 && tickMs >= _nextAttempt);
+
+    internal void RecordStart(uint result, long tickMs)
+    {
+        if (result != EtwApi.ERROR_ALREADY_EXISTS)
+        {
+            // In particular, a later provider/reader failure must not inherit an old retry.
+            _conflicts = 0;
+            return;
+        }
+        _conflicts = Math.Min(_conflicts + 1, 3);
+        _nextAttempt = tickMs + (_conflicts switch { 1 => 5000, 2 => 15000, _ => 60000 });
+    }
+}
+
 public readonly record struct ParsedNetPacket(
     uint Pid,
     uint SizeBytes,
@@ -89,6 +111,7 @@ public sealed unsafe class EtwNetworkTraceCollector : IDisposable
 
     private readonly string _sessionName;
     private readonly object _lifecycleLock = new();
+    private readonly EtwStartGate _startGate = new();
 
     private readonly ConcurrentDictionary<uint, PidAccumulator> _pidAccum = new();
     private readonly ConcurrentDictionary<TcpConnRateKey, ConnAccumulator> _tcpConnAccum = new();
@@ -105,6 +128,7 @@ public sealed unsafe class EtwNetworkTraceCollector : IDisposable
 
     private volatile bool _running;
     private volatile bool _stopping;
+    private volatile bool _consumerExited;
     private volatile int _connectionScope; // 0 = off, -1 = all, >0 = focused PID only
     private volatile string _status;
     private volatile string _lastError = "";
@@ -115,9 +139,9 @@ public sealed unsafe class EtwNetworkTraceCollector : IDisposable
     private bool _disposed;
 
     public bool IsElevated { get; }
-    public string Status => _status;
+    public string Status => _running && _consumerExited ? "error" : _status;
     public string LastError => _lastError;
-    public bool IsActive => _running && _status == "active";
+    public bool IsActive => _running && !_consumerExited && _status == "active";
     public long EventsLost => Volatile.Read(ref _eventsLost);
     public double EventsPerSec => Volatile.Read(ref _eventsPerSec);
 
@@ -171,8 +195,11 @@ public sealed unsafe class EtwNetworkTraceCollector : IDisposable
     {
         lock (_lifecycleLock)
         {
-            if (_disposed) return false;
-            if (_running) return true;
+            if (_disposed || !IsElevated) return false;
+            if (_running) return IsActive;
+            if (!_startGate.Allows(_status, Environment.TickCount64)) return false;
+            // A previous native callback may still be unwinding after a bounded Stop.
+            if (_traceThread?.IsAlive == true) return false;
 
             _stopping = false;
             int propsStructSize = Marshal.SizeOf<EVENT_TRACE_PROPERTIES>();
@@ -182,15 +209,14 @@ public sealed unsafe class EtwNetworkTraceCollector : IDisposable
             {
                 InitTraceProperties(propsPtr, (uint)totalSize, (uint)propsStructSize);
                 uint status = EtwApi.StartTraceW(out ulong sessionHandle, _sessionName, propsPtr);
+                _startGate.RecordStart(status, Environment.TickCount64);
 
                 if (status == EtwApi.ERROR_ALREADY_EXISTS)
                 {
-                    // Self-heal stale session from previous abnormal termination
-                    InitTraceProperties(propsPtr, (uint)totalSize, (uint)propsStructSize);
-                    EtwApi.ControlTraceW(0, _sessionName, propsPtr, EtwApi.EVENT_TRACE_CONTROL_STOP);
-
-                    InitTraceProperties(propsPtr, (uint)totalSize, (uint)propsStructSize);
-                    status = EtwApi.StartTraceW(out sessionHandle, _sessionName, propsPtr);
+                    // A matching name is not proof that the existing session belongs to us.
+                    _status = "error";
+                    _lastError = "单进程网速采集通道正被占用，将自动重试。仍可查看网卡总速率。";
+                    return false;
                 }
 
                 if (status == EtwApi.ERROR_ACCESS_DENIED)
@@ -246,7 +272,7 @@ public sealed unsafe class EtwNetworkTraceCollector : IDisposable
                 if (traceHandle == EtwApi.INVALID_PROCESSTRACE_HANDLE)
                 {
                     int err = Marshal.GetLastWin32Error();
-                    FreeLoggerNameLocked();
+                    FreeLoggerName();
                     StopSessionLocked();
                     _status = err == EtwApi.ERROR_ACCESS_DENIED ? "elevation_required" : "error";
                     _lastError = _status == "elevation_required"
@@ -256,6 +282,7 @@ public sealed unsafe class EtwNetworkTraceCollector : IDisposable
                 }
 
                 _traceHandle = traceHandle;
+                _consumerExited = false;
                 _running = true;
                 _status = "active";
                 _lastError = "";
@@ -275,14 +302,26 @@ public sealed unsafe class EtwNetworkTraceCollector : IDisposable
         }
     }
 
+    // Called by the existing sampler, never by the consumer thread that Stop joins.
+    internal bool ReapFailedConsumer()
+    {
+        if (!_consumerExited || !_running) return false;
+        lock (_lifecycleLock)
+        {
+            if (!_consumerExited || !_running || _stopping) return false;
+            _lastError = "单进程网速读取中断，仍可查看网卡总速率。";
+            Stop("error");
+            return true;
+        }
+    }
+
     public void Stop(string nextStatus = "paused_tier0")
     {
         lock (_lifecycleLock)
         {
             if (!_running && _sessionHandle == 0 && _traceHandle == EtwApi.INVALID_PROCESSTRACE_HANDLE)
             {
-                if (_status != "elevation_required")
-                    _status = nextStatus;
+                // Closing/reopening a window does not reset terminal errors or conflict cooldown.
                 return;
             }
 
@@ -307,11 +346,10 @@ public sealed unsafe class EtwNetworkTraceCollector : IDisposable
             {
                 joined = _traceThread.Join(1500);
             }
-            _traceThread = null;
-
             if (joined)
             {
-                FreeLoggerNameLocked();
+                _traceThread = null;
+                FreeLoggerName();
                 _recordCallback = null;
                 _bufferCallback = null;
             }
@@ -540,6 +578,15 @@ public sealed unsafe class EtwNetworkTraceCollector : IDisposable
         {
             // Keep background OS trace thread crash-free
         }
+        finally
+        {
+            // The join can time out. Start still checks IsAlive, so this pointer cannot
+            // refer to a new consumer. Do not block on the lock held by Stop/Join.
+            _consumerExited = true;
+            if (_stopping) FreeLoggerName();
+            GC.KeepAlive(_recordCallback);
+            GC.KeepAlive(_bufferCallback);
+        }
     }
 
     private uint OnBufferCallback(IntPtr logfilePtr)
@@ -648,7 +695,7 @@ public sealed unsafe class EtwNetworkTraceCollector : IDisposable
         try
         {
             InitTraceProperties(propsPtr, (uint)totalSize, (uint)propsStructSize);
-            EtwApi.ControlTraceW(_sessionHandle, _sessionName, propsPtr, EtwApi.EVENT_TRACE_CONTROL_STOP);
+            EtwApi.ControlTraceW(_sessionHandle, null, propsPtr, EtwApi.EVENT_TRACE_CONTROL_STOP);
         }
         finally
         {
@@ -657,20 +704,20 @@ public sealed unsafe class EtwNetworkTraceCollector : IDisposable
         }
     }
 
-    private void FreeLoggerNameLocked()
+    private void FreeLoggerName()
     {
-        if (_loggerNamePtr != IntPtr.Zero)
-        {
-            Marshal.FreeHGlobal(_loggerNamePtr);
-            _loggerNamePtr = IntPtr.Zero;
-        }
+        var pointer = Interlocked.Exchange(ref _loggerNamePtr, IntPtr.Zero);
+        if (pointer != IntPtr.Zero) Marshal.FreeHGlobal(pointer);
     }
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
-        Stop("paused_tier0");
+        lock (_lifecycleLock)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            Stop("paused_tier0");
+        }
     }
 
     private static readonly IReadOnlyDictionary<TcpConnRateKey, (double, double)> EmptyTcpRates =

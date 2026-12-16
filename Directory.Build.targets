@@ -1,0 +1,9 @@
+<Project>
+  <!-- WebView2 imports both presentation stacks, including in test projects
+       through buildTransitive. All CoreSpec hosts use WinForms only. -->
+  <Target Name="RemoveUnusedWebView2Wpf" BeforeTargets="ResolveAssemblyReferences">
+    <ItemGroup>
+      <Reference Remove="@(Reference)" Condition="'%(Reference.Filename)' == 'Microsoft.Web.WebView2.Wpf' or '%(Reference.Identity)' == 'Microsoft.Web.WebView2.Wpf'" />
+    </ItemGroup>
+  </Target>
+</Project>

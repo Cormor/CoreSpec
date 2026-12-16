@@ -2,7 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
-using System.Runtime;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using CoreSpec.Control;
@@ -13,278 +13,16 @@ using Microsoft.Web.WebView2.WinForms;
 
 namespace CoreSpec.Host;
 
-public enum L2LifecycleState
-{
-    Unloaded,
-    Initializing,
-    Active,
-    Suspended,
-    Disposing,
-    WaitingBrowserExit
-}
-
-public sealed record ElevatedHandoffOptions(
-    bool IsElevatedHandoff,
-    uint HandoffPid,
-    string View,
-    string SortBy,
-    bool SortDesc,
-    long HandoffCreateTime = 0,
-    string HandoffCallerSid = "",
-    string HandoffToken = "");
-
-public sealed class ElevationCoordinator
-{
-    private int _elevationInFlight;
-
-    public async Task<ControlActionResult> RelaunchElevatedAsync(ElevatedHandoffSnapshot snapshot, BoundedLogger logger)
-    {
-        if (Interlocked.CompareExchange(ref _elevationInFlight, 1, 0) != 0)
-        {
-            return ControlActionResult.Fail("ELEVATION_IN_FLIGHT", 0, "正在等待管理员权限确认，请先完成当前系统确认弹窗。");
-        }
-
-        string? token = null;
-        try
-        {
-            var cap = TokenPrivilegeHelper.GetElevationCapability();
-            if (cap == ElevationCapability.AlreadyElevated)
-            {
-                return ControlActionResult.Success("当前已处于管理员权限运行。", new { ok = true });
-            }
-            if (cap == ElevationCapability.StandardUserCannotAutoElevate)
-            {
-                return ControlActionResult.Fail(
-                    "STANDARD_USER_NOT_SUPPORTED",
-                    0,
-                    "当前登录账户为标准账户，无法直接切换为管理员。请先退出核鉴，再使用管理员账户右键打开。",
-                    new { ok = false, code = "STANDARD_USER_NOT_SUPPORTED" });
-            }
-
-            string? exePath = Environment.ProcessPath;
-            if (string.IsNullOrWhiteSpace(exePath))
-            {
-                return ControlActionResult.Fail("NO_EXE_PATH", 0, "无法定位当前程序路径。", new { ok = false, code = "NO_EXE_PATH" });
-            }
-
-            token = HandoffStateStore.WriteHandoff(snapshot);
-            long selfCt = GetSelfCreationTime();
-            string callerSid = TokenPrivilegeHelper.GetCurrentUserSid();
-            string launchArgs = ElevatedHandoffArgs.BuildArguments(
-                Environment.ProcessId,
-                selfCt,
-                callerSid,
-                token,
-                snapshot.ActiveView,
-                snapshot.SortBy,
-                snapshot.SortDesc);
-
-            await Task.Run(() =>
-            {
-                var psi = new ProcessStartInfo
-                {
-                    FileName = exePath,
-                    Arguments = launchArgs,
-                    UseShellExecute = true,
-                    Verb = "runas"
-                };
-                Process.Start(psi);
-            });
-
-            logger.Info("Elevation", $"Spawned elevated handoff instance surface={snapshot.Surface} token={token}; awaiting QUIT_HANDOFF.");
-            return ControlActionResult.Success("正在切换为管理员权限...", new { ok = true });
-        }
-        catch (Win32Exception wex) when (wex.NativeErrorCode == 1223)
-        {
-            if (token != null) HandoffStateStore.DeleteHandoff(token);
-            logger.Info("Elevation", "User cancelled UAC elevation prompt (1223).");
-            return ControlActionResult.Fail("UAC_CANCELLED", 1223, "已取消管理员授权，继续以当前权限运行。", new { ok = false, code = "UAC_CANCELLED" });
-        }
-        catch (Exception ex)
-        {
-            if (token != null) HandoffStateStore.DeleteHandoff(token);
-            logger.Error("Elevation", $"Failed to launch elevated instance: {ex.Message}");
-            return ControlActionResult.Fail("ELEVATION_FAILED", 0, $"切换管理员运行失败：{ex.Message}", new { ok = false, code = "ELEVATION_FAILED" });
-        }
-        finally
-        {
-            Interlocked.Exchange(ref _elevationInFlight, 0);
-        }
-    }
-
-    private static long GetSelfCreationTime()
-    {
-        try
-        {
-            if (Kernel32Api.GetProcessTimes(Kernel32Api.GetCurrentProcess(), out var ct, out _, out _, out _))
-                return ct.ToInt64();
-        }
-        catch
-        {
-        }
-        return 0;
-    }
-}
-
-public static class ElevatedHandoffArgs
-{
-    private static readonly Dictionary<string, string> AllowedViews = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ["overview"] = "overview",
-        ["hardware"] = "hardware",
-        ["network"] = "network",
-        ["startup"] = "startup",
-        ["governance"] = "governance",
-        ["settings"] = "settings",
-        ["about"] = "about"
-    };
-
-    private static readonly Dictionary<string, string> AllowedSortColumns = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ["name"] = "name",
-        ["pid"] = "pid",
-        ["ppid"] = "ppid",
-        ["cpu"] = "cpu",
-        ["cpuUtil"] = "cpuUtil",
-        ["spark"] = "spark",
-        ["mem"] = "mem",
-        ["workingSet"] = "workingSet",
-        ["commit"] = "commit",
-        ["commitRatio"] = "commitRatio",
-        ["disk"] = "disk",
-        ["ioRead"] = "ioRead",
-        ["ioWrite"] = "ioWrite",
-        ["netTotal"] = "netTotal",
-        ["net"] = "netTotal",
-        ["netDown"] = "netDown",
-        ["netUp"] = "netUp",
-        ["netLoopback"] = "netLoopback",
-        ["netConns"] = "netConns",
-        ["ruleBadge"] = "ruleBadge",
-        ["threads"] = "threads",
-        ["handles"] = "handles",
-        ["status"] = "status",
-        ["risk"] = "risk",
-        ["priority"] = "priority",
-        ["startTime"] = "startTime",
-        ["publisher"] = "publisher",
-        ["services"] = "services",
-        ["exePath"] = "exePath"
-    };
-
-    public static bool IsAllowedView(string? view) =>
-        !string.IsNullOrWhiteSpace(view) && AllowedViews.ContainsKey(view.Trim());
-
-    public static string NormalizeView(string? view, string fallback = "overview")
-    {
-        if (!string.IsNullOrWhiteSpace(view) && AllowedViews.TryGetValue(view.Trim(), out string? canonical))
-            return canonical;
-        if (!string.IsNullOrWhiteSpace(fallback) && AllowedViews.TryGetValue(fallback.Trim(), out string? fb))
-            return fb;
-        return "overview";
-    }
-
-    public static bool IsAllowedSortBy(string? sortBy) =>
-        !string.IsNullOrWhiteSpace(sortBy) && AllowedSortColumns.ContainsKey(sortBy.Trim());
-
-    public static string NormalizeSortBy(string? sortBy, string fallback = "cpu")
-    {
-        if (!string.IsNullOrWhiteSpace(sortBy) && AllowedSortColumns.TryGetValue(sortBy.Trim(), out string? canonical))
-            return canonical;
-        if (!string.IsNullOrWhiteSpace(fallback) && AllowedSortColumns.TryGetValue(fallback.Trim(), out string? fb))
-            return fb;
-        return "cpu";
-    }
-
-    public static string BuildArguments(int currentPid, string? activeView, string? sortBy, bool sortDesc)
-    {
-        string view = NormalizeView(activeView);
-        string sort = NormalizeSortBy(sortBy);
-        int desc = sortDesc ? 1 : 0;
-        return $"--elevated-handoff --handoff-pid={currentPid} --handoff-view={view} --handoff-sort={sort} --handoff-desc={desc}";
-    }
-
-    public static string BuildArguments(
-        int currentPid,
-        long createTime,
-        string? callerSid,
-        string? token,
-        string? activeView,
-        string? sortBy,
-        bool sortDesc)
-    {
-        string view = NormalizeView(activeView);
-        string sort = NormalizeSortBy(sortBy);
-        int desc = sortDesc ? 1 : 0;
-        var sb = new StringBuilder();
-        sb.Append($"--elevated-handoff --handoff-pid={currentPid}");
-        if (createTime > 0) sb.Append($" --handoff-ct={createTime}");
-        if (!string.IsNullOrWhiteSpace(callerSid)) sb.Append($" --handoff-caller-sid={callerSid.Trim()}");
-        if (HandoffStateStore.IsValidToken(token)) sb.Append($" --handoff-token={token}");
-        sb.Append($" --handoff-view={view} --handoff-sort={sort} --handoff-desc={desc}");
-        return sb.ToString();
-    }
-
-    public static ElevatedHandoffOptions Parse(string[]? args)
-    {
-        bool isHandoff = false;
-        uint pid = 0;
-        long ct = 0;
-        string callerSid = "";
-        string token = "";
-        string view = "overview";
-        string sortBy = "cpu";
-        bool sortDesc = true;
-
-        if (args != null)
-        {
-            for (int i = 0; i < args.Length; i++)
-            {
-                string a = args[i] ?? "";
-                if (a.Equals("--elevated-handoff", StringComparison.OrdinalIgnoreCase))
-                    isHandoff = true;
-                else if (a.StartsWith("--handoff-pid=", StringComparison.OrdinalIgnoreCase) &&
-                         uint.TryParse(a["--handoff-pid=".Length..], out uint hp))
-                    pid = hp;
-                else if (a.StartsWith("--handoff-ct=", StringComparison.OrdinalIgnoreCase) &&
-                         long.TryParse(a["--handoff-ct=".Length..], out long hct))
-                    ct = hct;
-                else if (a.StartsWith("--handoff-caller-sid=", StringComparison.OrdinalIgnoreCase))
-                    callerSid = a["--handoff-caller-sid=".Length..].Trim();
-                else if (a.StartsWith("--handoff-token=", StringComparison.OrdinalIgnoreCase))
-                {
-                    string rawTok = a["--handoff-token=".Length..].Trim();
-                    if (HandoffStateStore.IsValidToken(rawTok)) token = rawTok;
-                }
-                else if (a.StartsWith("--handoff-view=", StringComparison.OrdinalIgnoreCase))
-                    view = NormalizeView(a["--handoff-view=".Length..]);
-                else if (a.StartsWith("--handoff-sort=", StringComparison.OrdinalIgnoreCase))
-                    sortBy = NormalizeSortBy(a["--handoff-sort=".Length..]);
-                else if (a.StartsWith("--handoff-desc=", StringComparison.OrdinalIgnoreCase))
-                {
-                    string raw = a["--handoff-desc=".Length..].Trim();
-                    if (raw == "0" || raw.Equals("false", StringComparison.OrdinalIgnoreCase))
-                        sortDesc = false;
-                    else if (raw == "1" || raw.Equals("true", StringComparison.OrdinalIgnoreCase))
-                        sortDesc = true;
-                }
-            }
-        }
-
-        return new ElevatedHandoffOptions(isHandoff, pid, view, sortBy, sortDesc, ct, callerSid, token);
-    }
-}
-
 /// <summary>
 /// Secure L2 Main Console host backed by WebView2 with zero listening ports (https://corespec.localhost/),
-/// default --disable-gpu --disable-gpu-compositing (0 VRAM / 0 GPU interference),
+/// default software rendering (--disable-gpu --disable-gpu-compositing),
 /// strict URI/CSP/navigation lockdown, and explicit BrowserProcessExited lifecycle state machine.
 /// </summary>
-public sealed class MainConsoleHost
+public sealed partial class MainConsoleHost
 {
     public const string VirtualHost = "corespec.localhost";
     public const string VirtualOrigin = "https://corespec.localhost";
-    public const string AppVersion = "2.0.1";
+    public const string AppVersion = "2.3.0";
     private const string StrictCsp =
         "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; frame-ancestors 'none'";
 
@@ -311,6 +49,7 @@ public sealed class MainConsoleHost
     private readonly ServiceManager _serviceMgr;
     private readonly AutoStartManager _autoStartMgr;
     private readonly SettingsStore _settingsStore;
+    private bool _reportedSessionOnly;
     private readonly EmbeddedAssetStore _assets;
     private readonly BoundedLogger _logger;
     private readonly Action<AppSettings> _onSettingsChanged;
@@ -322,27 +61,32 @@ public sealed class MainConsoleHost
     private readonly SemaphoreSlim _lifecycleGate = new(1, 1);
     private volatile L2LifecycleState _state = L2LifecycleState.Unloaded;
     private volatile bool _webViewReady;
+    private volatile BrowserGeneration _generation = new();
 
     private ConsoleWindowForm? _form;
     private WebView2? _webView;
     private CoreWebView2Environment? _env;
     private uint _browserPid;
+    private bool _browserHardwareAccel;
     private TaskCompletionSource<bool>? _browserExitTcs;
     private TaskCompletionSource<bool>? _uiReadyTcs;
     private System.Windows.Forms.Timer? _idleDisposeTimer;
 
     private readonly object _filterLock = new();
+    private long _filterRevision; // guarded by _filterLock, including final STA delivery
     private readonly TelemetryViewFilter _viewFilter = new();
     private HashSet<string> _visibleProcessCols = new(DefaultVisibleProcessColumns, StringComparer.OrdinalIgnoreCase);
     private string _activeView = "overview";
     private volatile int _replayOffsetSec;
+    private long _replayTimestampMs;
     private long _lastPushedTimelineVersion = -1;
-    private int _pushInFlightFlag;
-    private int _fastPushInFlightFlag;
     private volatile bool _windowMinimized;
-    private long _inactiveTrimEpoch;
     private bool _forceClosing;
+    private ConsoleSuspension? _suspension;
+    internal ConsoleSuspension? SuspendedPage =>
+        !_forceClosing && _state == L2LifecycleState.Suspended ? _suspension : null;
     private bool _offscreenNoActivate;
+    private OffscreenTargetProcess? _verificationTarget;
     private Point? _offscreenOrigin;
     private string? _offscreenWebViewUserDataDir;
 
@@ -357,20 +101,21 @@ public sealed class MainConsoleHost
     private long _sessionSelectedCreateTime;
     private string _sessionDrawerTab = "overview";
     private string _serviceSearch = "";
-    private volatile bool _hardwareSensorsPrimed;
+    private bool _hardwareDemandActive;
     private long _hwViewEpoch;
 
     internal Action<string>? OutboundMessageObserverForTest { get; set; }
     internal Func<string, ControlActionResult>? OpenLogDirLauncherForTest { get; set; }
     internal Func<string, ControlActionResult>? OpenReleaseUrlLauncherForTest { get; set; }
     internal Func<ApplyUpdatePlan, ControlActionResult>? LaunchUpdateApplierForTest { get; set; }
+    internal Func<ApplyUpdatePlan>? PrepareUpdateForTest { get; set; }
     internal ReleaseUpdateService? ReleaseUpdateServiceOverrideForTest { get; set; }
     private ReleaseUpdateService? _releaseUpdateService;
     private int _updateOpInFlight;
     internal Func<string?, string?, string?, ControlActionResult>? StartupOpenLocationHookForTest { get; set; }
     internal Func<string?, ControlActionResult>? ProcessOpenLocationHookForTest { get; set; }
     internal bool WindowMinimizedForTest => _windowMinimized;
-    internal void SetWindowMinimizedForTest(bool minimized) => _windowMinimized = minimized;
+    internal void SetWindowMinimizedForTest(bool minimized) => SetWindowMinimized(minimized);
     internal long LastPushedTimelineVersionForTest => Interlocked.Read(ref _lastPushedTimelineVersion);
     internal IReadOnlyCollection<string> VisibleProcessColumnsForTest { get { lock (_filterLock) return _visibleProcessCols.ToArray(); } }
 
@@ -380,6 +125,7 @@ public sealed class MainConsoleHost
 
     private uint? _pendingFocusPid;
     private long _pendingFocusCreateTime;
+    private long _pendingReviewTimestampMs;
 
     public L2LifecycleState State => _state;
     public uint CurrentBrowserPid => _browserPid;
@@ -518,10 +264,17 @@ public sealed class MainConsoleHost
     public void ConfigureOffscreenVerification(Point offscreenOrigin, string? webViewUserDataDir = null)
     {
         _offscreenNoActivate = true;
+        _verificationTarget = null;
         _offscreenOrigin = offscreenOrigin;
         _offscreenWebViewUserDataDir = string.IsNullOrWhiteSpace(webViewUserDataDir)
             ? null
             : Path.GetFullPath(webViewUserDataDir.Trim());
+    }
+
+    internal void ConfigureControlVerification(Point origin, string userDataDir, OffscreenTargetProcess target)
+    {
+        ConfigureOffscreenVerification(origin, userDataDir);
+        _verificationTarget = target;
     }
 
     private double GetTargetDpiScale(Point? probePoint = null)
@@ -602,23 +355,43 @@ public sealed class MainConsoleHost
             catch
             {
             }
-            if (_state == L2LifecycleState.Active && _webView?.CoreWebView2 != null)
+            if (_state == L2LifecycleState.Active && _webViewReady)
             {
                 PostJsonToUi(new { type = "systemThemeChanged", effectiveTheme });
             }
         }, null);
     }
 
-    public async Task ShowOrActivateAsync(uint? focusPid = null, long focusCreateTime = 0)
+    internal ConsoleOpenFeedback? OpenFeedback { get; init; }
+
+    public Task ShowOrActivateAsync(uint? focusPid = null, long focusCreateTime = 0) =>
+        OpenConsoleAsync(focusPid, focusCreateTime, null);
+
+    internal Task ShowLoadReviewAsync(long timestampMs) =>
+        OpenConsoleAsync(null, 0, null, timestampMs);
+
+    private async Task OpenConsoleAsync(uint? focusPid, long focusCreateTime, BrowserGeneration? retry,
+        long reviewTimestampMs = 0)
     {
         await _lifecycleGate.WaitAsync();
         try
         {
+            if (_forceClosing || (retry != null && !retry.CanOfferRetry(_generation, _state, _forceClosing)))
+                return;
+            CancelCloseCheck();
+            var dormantPage = _suspension;
+            _suspension = null;
             CancelIdleTimer();
-            Interlocked.Increment(ref _inactiveTrimEpoch);
 
-            if (focusPid.HasValue)
+            if (reviewTimestampMs > 0)
             {
+                _pendingFocusPid = null;
+                _pendingFocusCreateTime = 0;
+                _pendingReviewTimestampMs = reviewTimestampMs;
+            }
+            else if (focusPid.HasValue)
+            {
+                _pendingReviewTimestampMs = 0;
                 _pendingFocusPid = focusPid;
                 _pendingFocusCreateTime = focusCreateTime;
                 if (focusPid.Value > 0)
@@ -628,6 +401,7 @@ public sealed class MainConsoleHost
                         : $"{focusPid.Value}";
                     lock (_filterLock)
                     {
+                        _filterRevision++;
                         _viewFilter.SelectedKey = fKey;
                     }
                     if (focusCreateTime > 0)
@@ -639,6 +413,12 @@ public sealed class MainConsoleHost
                 }
             }
 
+            // A failed browser can leave both the form and controller allocated. Do not
+            // inspect a disconnected COM object, or use readiness as a liveness check.
+            if (_generation.NeedsReplacement(_state,
+                    _form is { IsDisposed: false } && _webView is { IsDisposed: false }))
+                await DisposeWebViewLockedAsync();
+
             if (_state == L2LifecycleState.Active && _form != null && !_form.IsDisposed)
             {
                 ShowFormRespectingMode();
@@ -647,33 +427,35 @@ public sealed class MainConsoleHost
                 return;
             }
 
-            if (_state == L2LifecycleState.Suspended && _form != null && !_form.IsDisposed && _webView?.CoreWebView2 != null)
+            var resumeSettings = _state == L2LifecycleState.Suspended ? _settingsStore.Load() : null;
+            if (resumeSettings != null && dormantPage != null &&
+                dormantPage.CanReuse(resumeSettings.HardwareGpuAccel == _browserHardwareAccel) &&
+                _webView != null && TryResumeBrowser(_webView, dormantPage.ShouldResume))
             {
                 ShowFormRespectingMode();
-                _webView.Visible = true;
-                try { _webView.CoreWebView2.Resume(); } catch { }
                 _windowMinimized = false;
-                try
-                {
-                    _webView.CoreWebView2.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal;
-                }
-                catch
-                {
-                }
                 _state = L2LifecycleState.Active;
                 if (_webView != null) _webViewReady = true;
                 Interlocked.Exchange(ref _lastPushedTimelineVersion, -1);
                 string activeViewSnap;
                 lock (_filterLock) activeViewSnap = _activeView;
+                ApplyResolvedSettings(resumeSettings);
                 _engine.SetTier1Active(true);
-                SetSamplingView(activeViewSnap);
-                bool isHw = activeViewSnap == "hardware";
-                SetHardwareViewState(isHw);
-                if (activeViewSnap == "network") _engine.RequestImmediateConnectionRefresh();
+                long epoch = ApplyLiveViewDemand(activeViewSnap);
+                RestoreNetworkDemand();
                 PostJsonToUi(new { type = "lifecycle", state = "active", isPaused = _engine.IsPaused });
-                if (isHw)
+                PushUpdateSession(_generation);
+                NotifyExternalSettingsChanged(resumeSettings, _engine.IsPaused);
+                ResumeAutoStartUpdates();
+                if (_generation.GovernanceDirty)
                 {
-                    long epoch = Interlocked.Increment(ref _hwViewEpoch);
+                    _generation.GovernanceDirty = false;
+                    PushGovernanceState();
+                }
+                if (resumeSettings.ThemeFollowMode == "system")
+                    PostJsonToUi(new { type = "systemThemeChanged", effectiveTheme = SystemThemeHelper.ResolveEffectiveTheme(resumeSettings) });
+                if (epoch != 0)
+                {
                     PrimeHardwareSensorsAndPushAsync(epoch);
                 }
                 else
@@ -689,7 +471,9 @@ public sealed class MainConsoleHost
                 await WaitForBrowserExitLockedAsync();
             }
 
-            await InitializeFreshWebViewLockedAsync();
+            // A disconnected controller may reject Resume before ProcessFailed arrives.
+            if (_state == L2LifecycleState.Suspended) await DisposeWebViewLockedAsync();
+            if (!_forceClosing) await InitializeFreshWebViewLockedAsync();
         }
         finally
         {
@@ -697,12 +481,34 @@ public sealed class MainConsoleHost
         }
     }
 
+    private bool TryResumeBrowser(WebView2 view, bool rendererSuspended)
+    {
+        try
+        {
+            var core = view.CoreWebView2;
+            if (core == null) return false;
+            // A successful Resume also restores the memory target. Otherwise
+            // undo any Low hint left by an earlier taskbar minimization.
+            if (rendererSuspended) core.Resume();
+            else SetMemoryTarget(view, CoreWebView2MemoryUsageTargetLevel.Normal);
+            view.Visible = true;
+            return !_generation.Failed;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or COMException)
+        {
+            _logger.Warn("WebView2", $"Resume failed: {ex.Message}");
+            return false;
+        }
+    }
+
     public async Task<bool> WaitUiReadyAsync(int timeoutMs = 15000)
     {
+        var generation = _generation;
         var tcs = _uiReadyTcs;
         if (tcs == null) return false;
         var winner = await Task.WhenAny(tcs.Task, Task.Delay(timeoutMs));
-        return winner == tcs.Task && tcs.Task.Result;
+        return winner == tcs.Task && tcs.Task.Result && generation.CanDeliverTo(_generation)
+            && _state == L2LifecycleState.Active;
     }
 
     public async Task<string> EvaluateScriptAsync(string js)
@@ -724,23 +530,45 @@ public sealed class MainConsoleHost
 
     public void PushFastFrame(FastTelemetrySnapshot fast)
     {
+        var generation = _generation;
+        var slot = generation.Fast;
         bool canPush = (_state == L2LifecycleState.Active && _webViewReady) || OutboundMessageObserverForTest != null;
         if (!canPush || _windowMinimized || _replayOffsetSec > 0 || _engine.IsPaused)
             return;
-        if (Interlocked.CompareExchange(ref _fastPushInFlightFlag, 1, 0) != 0)
+        string activeView;
+        long revision;
+        bool hasInspector;
+        lock (_filterLock)
+        {
+            revision = _filterRevision;
+            activeView = _activeView;
+            hasInspector = !string.IsNullOrEmpty(_viewFilter.SelectedKey);
+        }
+        // Only the overview and hardware pages render fast charts. An open
+        // inspector consumes PID rates independently of the active page.
+        if (!hasInspector && activeView is not ("overview" or "hardware"))
+            return;
+        if (!slot.TryBuild())
             return;
 
         try
         {
-            string json = JsonSerializer.Serialize(new { type = "telemetry.fast", data = fast }, JsonOpts);
-            PostRawJsonToUi(json);
+            if (activeView == "overview")
+            {
+                var (disk, network) = OverviewDevices(fast.Disk, fast.Network);
+                fast = fast with { Disk = disk, Network = network, DetailsOmitted = true };
+            }
+            else if (!hasInspector && activeView == "hardware" && fast.PidNetRates != null)
+                fast = fast with { PidNetRates = null, PidNetCreateTimes = null };
+            string json = JsonSerializer.Serialize(new { type = "telemetry.fast", activeView, data = fast }, JsonOpts);
+            PostRawJsonToUi(json, generation, revision, live: slot);
         }
         catch
         {
         }
         finally
         {
-            Interlocked.Exchange(ref _fastPushInFlightFlag, 0);
+            slot.EndBuild();
         }
     }
 
@@ -762,14 +590,23 @@ public sealed class MainConsoleHost
 
     private Task? PushLiveFrameInternalAsync(FullCapturedFrame frame)
     {
+        var generation = _generation;
+        var slot = generation.Full;
         bool canPush = (_state == L2LifecycleState.Active && _webViewReady) || OutboundMessageObserverForTest != null;
         if (!canPush || _windowMinimized || _replayOffsetSec > 0 || _engine.IsPaused)
             return null;
-        if (Interlocked.CompareExchange(ref _pushInFlightFlag, 1, 0) != 0)
+        if (!slot.TryBuild())
             return null;
 
-        TelemetryViewFilterSnapshot filterSnap = CloneFilterSnapshot(clearResetFlag: true);
-        HashSet<string> visibleCols = CloneVisibleProcessCols();
+        long revision;
+        TelemetryViewFilterSnapshot filterSnap;
+        HashSet<string>? visibleCols;
+        lock (_filterLock)
+        {
+            revision = _filterRevision;
+            filterSnap = CloneFilterSnapshot(clearResetFlag: true);
+            visibleCols = filterSnap.ActiveView == "overview" ? CloneVisibleProcessCols() : null;
+        }
 
         return Task.Run(() =>
         {
@@ -781,49 +618,50 @@ public sealed class MainConsoleHost
                 int suspendedCount = _processCtrl.GetCachedSuspendedCount() > 0
                     ? _processCtrl.GetAliveSuspendedLedger(frame.AllProcesses, frame.ProcessScanStartTicks).Count
                     : 0;
-                var snap = _engine.BuildSnapshot(ProjectionFilter(filterSnap), 0, suspendedCount);
+                var snap = _engine.BuildSnapshot(filterSnap, 0, suspendedCount);
                 long lastTlVer = Interlocked.Read(ref _lastPushedTimelineVersion);
                 bool timelineUnchanged = lastTlVer >= 0 && snap.TimelineVersion == lastTlVer;
                 var slimSnap = SlimLiveSnapshot(snap, filterSnap, visibleCols, timelineUnchanged);
+                string activeView = filterSnap.ActiveView;
                 string json = timelineUnchanged
-                    ? JsonSerializer.Serialize(new { type = "telemetry", data = slimSnap, timelineUnchanged = true }, JsonOpts)
-                    : JsonSerializer.Serialize(new { type = "telemetry", data = slimSnap }, JsonOpts);
-                PostRawJsonToUi(json);
-                if (!timelineUnchanged)
-                {
-                    Interlocked.CompareExchange(ref _lastPushedTimelineVersion, snap.TimelineVersion, lastTlVer);
-                }
+                    ? JsonSerializer.Serialize(new { type = "telemetry", activeView, data = slimSnap, timelineUnchanged = true }, JsonOpts)
+                    : JsonSerializer.Serialize(new { type = "telemetry", activeView, data = slimSnap }, JsonOpts);
+                if (!generation.CanDeliverTo(_generation) || _windowMinimized || _engine.IsPaused || _replayOffsetSec > 0 || ActiveView != activeView)
+                    return;
+                PostRawJsonToUi(json, generation, revision, timelineUnchanged ? null : snap.TimelineVersion, live: slot);
             }
             catch
             {
             }
             finally
             {
-                Interlocked.Exchange(ref _pushInFlightFlag, 0);
+                slot.EndBuild();
             }
         });
     }
 
+    // Both push lanes omit only device rows. Keep aggregates, connection
+    // details and inspector focus intact, without mutating the captured frame.
+    private static (DiskTelemetry, NetworkTelemetry) OverviewDevices(DiskTelemetry disk, NetworkTelemetry network) =>
+        (disk.Drives.Count == 0 ? disk : disk with { Drives = Array.Empty<DiskDriveTelemetry>() },
+         network.Adapters.Count == 0 ? network : network with { Adapters = Array.Empty<NetworkAdapterTelemetry>() });
+
     internal static TelemetrySnapshot SlimLiveSnapshot(
         TelemetrySnapshot snap,
         TelemetryViewFilterSnapshot filterSnap,
-        IReadOnlySet<string> visibleCols,
+        IReadOnlySet<string>? visibleCols,
         bool timelineUnchanged)
     {
         var timelineOut = timelineUnchanged ? Array.Empty<HistoryTickSummary>() : snap.Timeline;
         bool isOverview = string.Equals(filterSnap.ActiveView, "overview", StringComparison.OrdinalIgnoreCase);
 
-        if (!isOverview)
-        {
+        // Non-overview snapshots are already projected directly from the full
+        // capture by the engine; never filter an overview result a second time.
+        if (!isOverview || snap.IsReplay)
             return timelineUnchanged ? snap with { Timeline = timelineOut } : snap;
-        }
 
-        var diskOut = snap.Disk.Drives.Count > 0
-            ? snap.Disk with { Drives = Array.Empty<DiskDriveTelemetry>() }
-            : snap.Disk;
-        var netOut = snap.Network.Adapters.Count > 0
-            ? snap.Network with { Adapters = Array.Empty<NetworkAdapterTelemetry>() }
-            : snap.Network;
+        ArgumentNullException.ThrowIfNull(visibleCols);
+        var (diskOut, netOut) = OverviewDevices(snap.Disk, snap.Network);
 
         bool keepExePath = visibleCols.Contains("exePath");
         bool keepPublisher = visibleCols.Contains("publisher");
@@ -867,6 +705,7 @@ public sealed class MainConsoleHost
         {
             Disk = diskOut,
             Network = netOut,
+            DetailsOmitted = true,
             Processes = procsOut,
             Timeline = timelineOut
         };
@@ -909,11 +748,6 @@ public sealed class MainConsoleHost
         return false;
     }
 
-    // ruleBadge is computed locally. Use stable PID rank instead of the unknown-column
-    // CPU fallback, which would reorder rows every tick and invalidate local sorting.
-    private static TelemetryViewFilterSnapshot ProjectionFilter(TelemetryViewFilterSnapshot filter) =>
-        filter.SortBy == "ruleBadge" ? filter with { SortBy = "pid", SortDesc = false } : filter;
-
     private TelemetryViewFilterSnapshot CloneFilterSnapshot(bool clearResetFlag)
     {
         lock (_filterLock)
@@ -943,60 +777,108 @@ public sealed class MainConsoleHost
         }
     }
 
-    public async Task SuspendToTrayAsync()
+    public Task SuspendToTrayAsync() =>
+        SuspendToTrayAsync(ClosePlan.ForWindow(_settingsStore.Load(), _browserHardwareAccel));
+
+    private async Task SuspendToTrayAsync(ClosePlan plan)
     {
         await _lifecycleGate.WaitAsync();
         try
         {
             if (_state != L2LifecycleState.Active) return;
 
-            _webViewReady = false;
+            StopBrowserDelivery();
             _windowMinimized = false;
             CaptureFormGeometry(debouncePersist: false);
-            PostJsonToUi(new { type = "lifecycle", state = "paused" });
+            // WinForms inherits visibility from the parent. Hiding the form
+            // first can suppress the child's visibility notification while
+            // WebView2 still considers the page visible and refuses to sleep.
+            try
+            {
+                if (_webView is { IsDisposed: false }) _webView.Visible = false;
+            }
+            catch (Exception ex) when (IsVisibilityError(ex))
+            {
+                _logger.Warn("WebView2", $"Unable to hide controller (0x{ex.HResult:X8}).");
+            }
+            if (_form is { IsDisposed: false }) _form.Hide();
+            var page = _suspension = new ConsoleSuspension();
             _engine.SetTier1Active(false);
             _engine.SetNetworkFocus(null, 0);
+            PostJsonToUi(new { type = "lifecycle", state = "paused", suspensionId = page.Id,
+                focusEpoch = _engine.NetworkFocusEpoch });
+            _engine.SetPortSearchActive(false);
             SetHardwareViewState(false);
 
-            // Allow renderer's synchronous lifecycle:paused handler to emit queued workspace.save IPC before freezing
-            await Task.Delay(60);
+            // Wait for the page to flush pending writes AND see the visibility
+            // change. Neither a missing page nor an old engine may stall closing.
+            await Task.WhenAny(page.Acknowledged, Task.Delay(250));
+            // Synchronous shutdown pumps the STA without taking _lifecycleGate.
+            if (_forceClosing || !ReferenceEquals(_suspension, page)) return;
             FlushPendingWorkspaceState();
 
-            if (_form != null && !_form.IsDisposed)
-                _form.Hide();
-
-            if (_webView?.CoreWebView2 != null)
+            // The edit check covered this close plan, not a preference write
+            // that might have arrived while waiting for the hidden receipt.
+            bool retain = plan.Reason is "retain" or "timed";
+            if (retain && !_generation.Failed && _webView is { IsDisposed: false })
             {
-                _webView.Visible = false;
                 try
                 {
-                    await _webView.CoreWebView2.TrySuspendAsync();
+                    if (_webView.CoreWebView2 is { } core)
+                    {
+                        page.SuspendAccepted = await _generation.RequestSuspendAsync(
+                            core.TrySuspendAsync, WakeAfterLateSuspend, LogLateSuspendFailure);
+                        page.AwaitingRuntime = page.SuspendAccepted == null;
+                    }
                 }
-                catch
+                catch (Exception ex) when (IsVisibilityError(ex))
                 {
+                    // Unsupported or temporarily unavailable: keep the draft
+                    // and the chosen release policy even if scripts can't sleep.
+                    _logger.Warn("WebView2", $"Unable to suspend renderer (0x{ex.HResult:X8}).");
                 }
+                if (_forceClosing || !ReferenceEquals(_suspension, page)) return;
             }
 
             _state = L2LifecycleState.Suspended;
-
-            var settings = _settingsStore.Load();
-            if (settings.L2IdleDisposeSec == 0)
+            if (_generation.Failed || !retain)
             {
                 await DisposeWebViewLockedAsync();
             }
-            else
+            else if (plan.Seconds > 0)
             {
-                if (settings.L2IdleDisposeSec > 0)
-                {
-                    StartIdleTimer(settings.L2IdleDisposeSec);
-                }
-                ScheduleInactiveMemoryTrim(Interlocked.Increment(ref _inactiveTrimEpoch));
+                StartIdleTimer(plan.Seconds);
             }
         }
         finally
         {
             _lifecycleGate.Release();
         }
+    }
+
+    private void WakeAfterLateSuspend(BrowserGeneration owner)
+    {
+        if (!owner.ShouldWakeLate(_generation, _state, _suspension, _forceClosing)) return;
+        if (_webView is { IsDisposed: false, CoreWebView2: { } core } && core.IsSuspended)
+        {
+            core.Resume();
+            if (_windowMinimized) SetMemoryTarget(_webView, CoreWebView2MemoryUsageTargetLevel.Low);
+        }
+    }
+
+    private void LogLateSuspendFailure(Exception ex) =>
+        _logger.Warn("WebView2", $"Renderer sleep completed late (0x{ex.HResult:X8}).");
+
+    internal async Task<bool> ReleaseFromTrayAsync(ConsoleSuspension requested, bool discardEdits)
+    {
+        await _lifecycleGate.WaitAsync();
+        try
+        {
+            if (!requested.CanRelease(SuspendedPage, discardEdits)) return false;
+            await DisposeWebViewLockedAsync();
+            return true;
+        }
+        finally { _lifecycleGate.Release(); }
     }
 
     public async Task DisposeWebViewAsync()
@@ -1017,9 +899,9 @@ public sealed class MainConsoleHost
         // Executed on WinForms STA UI thread during app exit.
         // Never call Task.GetAwaiter().GetResult() on a captured UI SynchronizationContext (causes STA deadlock).
         _forceClosing = true;
-        _webViewReady = false;
+        _suspension = null;
+        StopBrowserDelivery();
         _windowMinimized = false;
-        Interlocked.Increment(ref _inactiveTrimEpoch);
         CancelIdleTimer();
         CaptureFormGeometry(debouncePersist: false);
         FlushPendingWorkspaceState();
@@ -1078,7 +960,7 @@ public sealed class MainConsoleHost
         _browserPid = 0;
         _engine.SetOwnedWebViewBrowserPid(0);
         _state = L2LifecycleState.Unloaded;
-        _logger.Info("WebView2", $"Sync shutdown unloaded browserPid={pidToWait}.");
+        _logger.Info("WebView2", $"Sync shutdown released controller for browserPid={pidToWait}.");
     }
 
     private static bool IsPidAlive(uint pid)
@@ -1110,9 +992,15 @@ public sealed class MainConsoleHost
 
     private async Task InitializeFreshWebViewLockedAsync()
     {
+        var generation = _generation = new BrowserGeneration();
         _webViewReady = false;
         _windowMinimized = false;
-        Interlocked.Increment(ref _inactiveTrimEpoch);
+        // A new renderer starts live. Only resume of the same DOM keeps its cursor.
+        lock (_filterLock)
+        {
+            _replayTimestampMs = 0;
+            _replayOffsetSec = 0;
+        }
         Interlocked.Exchange(ref _lastPushedTimelineVersion, -1);
         _state = L2LifecycleState.Initializing;
         _uiReadyTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1123,7 +1011,8 @@ public sealed class MainConsoleHost
             string effectiveTheme = SystemThemeHelper.ResolveEffectiveTheme(settings);
             var pal = DesignTokenPaletteLoader.Load(_assets, settings.Palette, effectiveTheme, settings.A11y);
 
-            string browserArgs = BuildWebViewBrowserArguments(settings.HardwareGpuAccel);
+            _browserHardwareAccel = settings.HardwareGpuAccel;
+            string browserArgs = BuildWebViewBrowserArguments(_browserHardwareAccel);
 
             string userDataDir = _offscreenWebViewUserDataDir ?? AppPaths.GetWebView2UserDataDir(_engine.IsElevated);
             Directory.CreateDirectory(userDataDir);
@@ -1132,13 +1021,16 @@ public sealed class MainConsoleHost
                 EnableTrackingPrevention = false,
                 AreBrowserExtensionsEnabled = false
             };
-            _env = await CoreWebView2Environment.CreateAsync(null, userDataDir, envOpts);
+            var environment = await CoreWebView2Environment.CreateAsync(null, userDataDir, envOpts);
+            if (_forceClosing) return;
+            _env = environment;
 
             _browserExitTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             _env.BrowserProcessExited += OnBrowserProcessExited;
 
-            double dpiScale = GetTargetDpiScale(_offscreenOrigin ?? Cursor.Position);
-            var wa = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1920, 1080);
+            var initialPoint = _offscreenOrigin ?? Cursor.Position;
+            double dpiScale = GetTargetDpiScale(initialPoint);
+            var wa = Screen.FromPoint(initialPoint).WorkingArea;
             int targetClientW = (int)Math.Round(1440 * dpiScale);
             int targetClientH = (int)Math.Round(900 * dpiScale);
             if (!_offscreenNoActivate)
@@ -1152,8 +1044,7 @@ public sealed class MainConsoleHost
                 targetClientH = Math.Clamp(targetClientH, 900, 1840);
             }
 
-            int minW = Math.Min((int)Math.Round(960 * dpiScale), wa.Width);
-            int minH = Math.Min((int)Math.Round(640 * dpiScale), wa.Height);
+            var minimum = ConsoleWindowForm.MinimumForScreen(dpiScale, wa);
 
             _form = new ConsoleWindowForm(_offscreenNoActivate)
             {
@@ -1166,7 +1057,7 @@ public sealed class MainConsoleHost
             {
                 _form.Location = _offscreenOrigin.Value;
                 _form.ClientSize = new Size(targetClientW, targetClientH);
-                _form.MinimumSize = new Size(Math.Min(minW, _form.Width), Math.Min(minH, _form.Height));
+                _form.MinimumSize = minimum;
             }
             else if (TryGetRestoredWindowBounds(settings, out var restoredBounds, out bool restoredMax))
             {
@@ -1175,11 +1066,14 @@ public sealed class MainConsoleHost
                     restoredBounds.Y + restoredBounds.Height / 2);
                 double targetDpiScale = GetTargetDpiScale(targetCenter);
                 var targetWa = Screen.FromPoint(targetCenter).WorkingArea;
-                int targetMinW = Math.Min((int)Math.Round(960 * targetDpiScale), targetWa.Width);
-                int targetMinH = Math.Min((int)Math.Round(640 * targetDpiScale), targetWa.Height);
+                var targetMinimum = ConsoleWindowForm.MinimumForScreen(targetDpiScale, targetWa);
+                restoredBounds.Width = Math.Max(restoredBounds.Width, targetMinimum.Width);
+                restoredBounds.Height = Math.Max(restoredBounds.Height, targetMinimum.Height);
+                restoredBounds.X = Math.Min(restoredBounds.X, targetWa.Right - restoredBounds.Width);
+                restoredBounds.Y = Math.Min(restoredBounds.Y, targetWa.Bottom - restoredBounds.Height);
 
                 _form.StartPosition = FormStartPosition.Manual;
-                _form.MinimumSize = new Size(Math.Min(targetMinW, restoredBounds.Width), Math.Min(targetMinH, restoredBounds.Height));
+                _form.MinimumSize = targetMinimum;
                 _form.Bounds = restoredBounds;
                 _lastValidNormalBounds = restoredBounds;
                 _lastWindowMaximized = restoredMax;
@@ -1189,7 +1083,7 @@ public sealed class MainConsoleHost
             else
             {
                 _form.ClientSize = new Size(targetClientW, targetClientH);
-                _form.MinimumSize = new Size(Math.Min(minW, _form.Width), Math.Min(minH, _form.Height));
+                _form.MinimumSize = minimum;
             }
 
             try
@@ -1219,6 +1113,9 @@ public sealed class MainConsoleHost
             ShowFormRespectingMode();
 
             await _webView.EnsureCoreWebView2Async(_env);
+            if (_forceClosing) return;
+            if (_browserExitTcs.Task.IsCompleted)
+                throw new InvalidOperationException("主控台浏览器在初始化完成前已退出。");
             var core = _webView.CoreWebView2;
 
             _browserPid = core.BrowserProcessId;
@@ -1240,15 +1137,30 @@ public sealed class MainConsoleHost
             core.Settings.AreDefaultScriptDialogsEnabled = false;
             core.Settings.IsBuiltInErrorPageEnabled = false;
 
+            if (_verificationTarget != null)
+            {
+                await core.AddScriptToExecuteOnDocumentCreatedAsync(OffscreenVerification.ReadScript());
+                if (_forceClosing || !ReferenceEquals(generation, _generation)) return;
+                if (_browserExitTcs.Task.IsCompleted)
+                    throw new InvalidOperationException("主控台浏览器在离屏验收初始化期间退出。");
+            }
+
             core.AddWebResourceRequestedFilter(VirtualOrigin + "/*", CoreWebView2WebResourceContext.All);
             core.WebResourceRequested += OnWebResourceRequested;
             core.NavigationStarting += OnNavigationStarting;
             core.NewWindowRequested += (_, e) => { e.Handled = true; };
-            core.WebMessageReceived += OnWebMessageReceived;
+            core.WebMessageReceived += (sender, e) =>
+            {
+                if (generation.CanDeliverTo(_generation) &&
+                    _state is L2LifecycleState.Active or L2LifecycleState.Suspended)
+                    OnWebMessageReceived(sender, e);
+            };
             core.ProcessFailed += (_, e) =>
             {
-                if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited)
-                    _webViewReady = false;
+                if (!ReferenceEquals(generation, _generation)) return;
+                if (e.ProcessFailedKind is CoreWebView2ProcessFailedKind.BrowserProcessExited
+                    or CoreWebView2ProcessFailedKind.RenderProcessExited)
+                    MarkBrowserFailed(generation);
                 _logger.Error("WebView2", $"ProcessFailed kind={e.ProcessFailedKind}");
             };
 
@@ -1257,15 +1169,17 @@ public sealed class MainConsoleHost
             string activeViewSnap;
             lock (_filterLock) activeViewSnap = _activeView;
             _engine.SetTier1Active(true);
+            // ui.ready owns the one initial sensor preview; the page may fail to load.
             SetSamplingView(activeViewSnap);
-            SetHardwareViewState(activeViewSnap == "hardware");
-            if (activeViewSnap == "network") _engine.RequestImmediateConnectionRefresh();
 
             core.Navigate(VirtualOrigin + "/index.html");
         }
         catch (Exception ex)
         {
-            _webViewReady = false;
+            StopBrowserDelivery();
+            _engine.SetTier1Active(false);
+            _engine.SetNetworkFocus(null, 0);
+            SetHardwareViewState(false);
             _logger.Error("WebView2", $"Initialization failed, rolling back to Unloaded: {ex.Message}");
             _uiReadyTcs?.TrySetResult(false);
             if (_webView != null)
@@ -1309,37 +1223,40 @@ public sealed class MainConsoleHost
         }
     }
 
-    private void OnFormClosing(object? sender, FormClosingEventArgs e)
+    private async void OnFormClosing(object? sender, FormClosingEventArgs e)
     {
         if (_forceClosing || e.CloseReason == CloseReason.WindowsShutDown)
         {
+            CancelCloseCheck();
             CaptureFormGeometry(debouncePersist: false);
             FlushPendingWorkspaceState();
             return;
         }
 
-        CaptureFormGeometry(debouncePersist: false);
-        FlushPendingWorkspaceState();
-
-        var settings = _settingsStore.Load();
-        if (settings.MinimizeToTrayOnClose)
+        e.Cancel = true;
+        try
         {
-            e.Cancel = true;
-            _ = SuspendToTrayAsync();
+            await CloseFromWindowAsync();
         }
-        else
+        catch (Exception ex)
         {
-            e.Cancel = true;
-            _uiSync.Post(_ => _onRequestExit(), null);
+            _logger.Warn("WebView2", $"Window close failed: {ex.GetType().Name} (0x{ex.HResult:X8})");
+            CloseNotice?.Invoke("主控台关闭未完成，请稍后重试。");
         }
     }
+
+    internal static bool IsEmbeddedOrigin(Uri uri) =>
+        uri.IsAbsoluteUri && uri.Scheme == Uri.UriSchemeHttps && uri.IsDefaultPort &&
+        uri.UserInfo.Length == 0 && uri.Host.Equals(VirtualHost, StringComparison.OrdinalIgnoreCase);
+
+    internal static bool IsConsolePage(string? address) =>
+        Uri.TryCreate(address, UriKind.Absolute, out var uri) && IsEmbeddedOrigin(uri) &&
+        uri.AbsolutePath is "/" or "/index.html";
 
     private void OnWebResourceRequested(object? sender, CoreWebView2WebResourceRequestedEventArgs e)
     {
         if (_env == null) return;
-        if (!Uri.TryCreate(e.Request.Uri, UriKind.Absolute, out var uri) ||
-            !uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase) ||
-            !uri.Host.Equals(VirtualHost, StringComparison.OrdinalIgnoreCase))
+        if (!Uri.TryCreate(e.Request.Uri, UriKind.Absolute, out var uri) || !IsEmbeddedOrigin(uri))
         {
             return;
         }
@@ -1361,9 +1278,7 @@ public sealed class MainConsoleHost
 
     private static void OnNavigationStarting(object? sender, CoreWebView2NavigationStartingEventArgs e)
     {
-        if (!Uri.TryCreate(e.Uri, UriKind.Absolute, out var uri) ||
-            !uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase) ||
-            !uri.Host.Equals(VirtualHost, StringComparison.OrdinalIgnoreCase))
+        if (!IsConsolePage(e.Uri))
         {
             e.Cancel = true;
         }
@@ -1371,10 +1286,7 @@ public sealed class MainConsoleHost
 
     private void OnWebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
-        // Strict origin check via Uri.TryCreate
-        if (!Uri.TryCreate(e.Source, UriKind.Absolute, out var srcUri) ||
-            !srcUri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase) ||
-            !srcUri.Host.Equals(VirtualHost, StringComparison.OrdinalIgnoreCase))
+        if (!IsConsolePage(e.Source))
         {
             _logger.Warn("Security", $"Rejected WebMessage from untrusted origin: {e.Source}");
             return;
@@ -1445,1175 +1357,14 @@ public sealed class MainConsoleHost
                         return ControlActionResult.Fail("INVALID_CPU_SET", 0, "CPU 编号无效。");
                     var cores = _engine.Topology.Cores.Where(c =>
                         direct ? c.CpuSetId == number : c.LogicalIndex == number).ToArray();
-                    if (cores.Length != 1 || cores[0].CpuSetId == 0)
+                    if (cores.Length != 1 || cores[0].CpuSetId == 0 ||
+                        (!direct && _engine.Topology.Cores.Count(c => c.CpuSetId == cores[0].CpuSetId) != 1))
                         return ControlActionResult.Fail("INVALID_CPU_SET", 0, "CPU 集不存在或映射不唯一。");
                     mapped.Add(cores[0].CpuSetId);
                 }
                 return _processCtrl.SetCpuSets(pid, ct, mapped.ToArray(), name);
         }
         return ControlActionResult.Fail("INVALID_ARGUMENT", 0, "高级控制参数缺失或超出范围。");
-    }
-
-    private object GovernanceState(GovernanceSession g)
-    {
-        IReadOnlyList<PowerPlanInfo> plans;
-        try { plans = g.Power.ListPowerPlans(); }
-        catch (Exception ex)
-        {
-            _logger.Warn("Governance", ex.Message);
-            plans = Array.Empty<PowerPlanInfo>();
-        }
-        return new
-        {
-            config = g.Config, summary = g.Engine.GetSummary() with { ActionLogCount = g.Log.Count },
-            activeRestraints = g.Engine.GetActiveRestraints(), powerPlans = plans, actionLog = g.Log.Query()
-        };
-    }
-
-    internal void PushGovernanceState()
-    {
-        if (((_state == L2LifecycleState.Active && _webViewReady) || OutboundMessageObserverForTest != null) &&
-            Governance is { } g)
-            PostJsonToUi(new { type = "governance.changed", data = GovernanceState(g) });
-    }
-
-    private static List<T> EditRules<T>(List<T> current, JsonElement payload, string key, bool delete)
-        where T : GovernanceRule
-    {
-        var list = new List<T>(current);
-        if (delete)
-        {
-            string id = GetString(payload, "id").Trim();
-            if (list.RemoveAll(r => string.Equals(r.Id, id, StringComparison.OrdinalIgnoreCase)) != 1)
-                throw new ArgumentException("未找到唯一匹配的规则。");
-        }
-        else
-        {
-            if (payload.ValueKind != JsonValueKind.Object)
-                throw new ArgumentException("规则载荷必须是 JSON 对象。");
-            var body = payload.TryGetProperty(key, out var nested) || payload.TryGetProperty("rule", out nested)
-                ? nested : payload;
-            var rule = body.Deserialize<T>(JsonOpts) ?? throw new ArgumentException("缺少规则。");
-            int index = list.FindIndex(r => string.Equals(r.Id, rule.Id, StringComparison.OrdinalIgnoreCase));
-            if (index < 0) list.Add(rule); else list[index] = rule;
-        }
-        return list;
-    }
-
-    private static GovernanceConfig MergeGovernanceConfig(GovernanceConfig current, JsonElement payload)
-    {
-        if (payload.ValueKind != JsonValueKind.Object) throw new ArgumentException("配置载荷必须是 JSON 对象。");
-        var body = payload.TryGetProperty("config", out var nested) ? nested : payload;
-        if (body.ValueKind != JsonValueKind.Object || !body.EnumerateObject().Any())
-            throw new ArgumentException("配置载荷不能为空。");
-        if (payload.TryGetProperty("config", out _) && GetOptionalBool(body, "masterEnabled") != null &&
-            (body.TryGetProperty("version", out _) || body.TryGetProperty("rules", out _) || body.TryGetProperty("proBalance", out _)))
-            return body.Deserialize<GovernanceConfig>(JsonOpts) ?? throw new ArgumentException("缺少配置。");
-
-        var next = current with { };
-        bool touched = false;
-        if (GetOptionalBool(body, "masterEnabled") is bool m) { next = next with { MasterEnabled = m }; touched = true; }
-        if (body.TryGetProperty("proBalance", out var pb) && pb.ValueKind == JsonValueKind.Object) { next = next with { ProBalance = pb.Deserialize<ProBalanceConfig>(JsonOpts) ?? next.ProBalance }; touched = true; }
-        if (body.TryGetProperty("smartTrim", out var st) && st.ValueKind == JsonValueKind.Object) { next = next with { SmartTrim = st.Deserialize<SmartTrimConfig>(JsonOpts) ?? next.SmartTrim }; touched = true; }
-        if (body.TryGetProperty("performanceMode", out var pm) && pm.ValueKind == JsonValueKind.Object) { next = next with { PerformanceMode = pm.Deserialize<PerformanceModeConfig>(JsonOpts) ?? next.PerformanceMode }; touched = true; }
-        if (body.TryGetProperty("rules", out var rl) && rl.ValueKind == JsonValueKind.Array) { next = next with { Rules = rl.Deserialize<List<ProcessRule>>(JsonOpts) ?? next.Rules }; touched = true; }
-        if (body.TryGetProperty("cpuLimiterRules", out var cl) && cl.ValueKind == JsonValueKind.Array) { next = next with { CpuLimiterRules = cl.Deserialize<List<CpuLimiterRule>>(JsonOpts) ?? next.CpuLimiterRules }; touched = true; }
-        if (body.TryGetProperty("watchdogRules", out var wl) && wl.ValueKind == JsonValueKind.Array) { next = next with { WatchdogRules = wl.Deserialize<List<WatchdogRule>>(JsonOpts) ?? next.WatchdogRules }; touched = true; }
-        return touched ? next : throw new ArgumentException("未包含有效的治理配置项。");
-    }
-
-    private void ApplyOptionalNetworkFocus(JsonElement payload)
-    {
-        if (payload.ValueKind != JsonValueKind.Object || !payload.TryGetProperty("networkFocus", out var nf)) return;
-        if (nf.ValueKind == JsonValueKind.Null) _engine.SetNetworkFocus(null, 0);
-        else if (nf.ValueKind == JsonValueKind.Object)
-        { uint fp = GetUInt(nf, "pid"); _engine.SetNetworkFocus(fp > 0 ? fp : null, GetLong(nf, "createTime")); }
-    }
-
-    private void HandleGovernance(string reqId, string cmd, JsonElement p)
-    {
-        if (Governance is not { } g)
-        {
-            PostReply(reqId, false, "NOT_INITIALIZED", 0, "治理引擎尚未初始化。");
-            return;
-        }
-        void Reply(object data) => PostReply(reqId, true, "OK", 0, "ok", data);
-        bool delete = cmd.StartsWith("governance.delete", StringComparison.Ordinal);
-        Func<GovernanceConfig, GovernanceConfig> mutate;
-        switch (cmd)
-        {
-            case "governance.getState": Reply(GovernanceState(g)); return;
-            case "governance.saveConfig":
-                mutate = cur => MergeGovernanceConfig(cur, p);
-                break;
-            case "governance.upsertRule":
-            case "governance.deleteRule":
-                mutate = cur => cur with { Rules = EditRules(cur.Rules, p, "rule", delete) }; break;
-            case "governance.upsertLimiter":
-            case "governance.deleteLimiter":
-                mutate = cur => cur with { CpuLimiterRules = EditRules(cur.CpuLimiterRules, p, "limiter", delete) }; break;
-            case "governance.upsertWatchdog":
-            case "governance.deleteWatchdog":
-                mutate = cur => cur with { WatchdogRules = EditRules(cur.WatchdogRules, p, "watchdog", delete) }; break;
-            case "governance.getActionLog":
-                Reply(g.Log.Query(GetOptionalString(p, "category"), GetOptionalString(p, "search"),
-                    GetOptionalInt(p, "limit") ?? 500)); return;
-            case "governance.clearActionLog":
-                g.Log.Clear(); Reply(GovernanceState(g)); PushGovernanceState(); return;
-            case "governance.exportActionLog": Reply(g.Log.ExportText()); return;
-            case "governance.listPowerPlans": Reply(g.Power.ListPowerPlans()); return;
-            case "governance.setPowerPlan":
-                if (_offscreenNoActivate || g.Power is GovernanceSession.ReadOnlyPlans || !Guid.TryParse(GetString(p, "guid"), out var id) || id == Guid.Empty)
-                {
-                    PostReply(reqId, false, "INVALID_POWER_PLAN", 0, "无效或不允许切换的电源方案。"); return;
-                }
-                bool ok = g.Power.SetActivePowerPlan(id, out uint error);
-                g.Log.Record("Manual", "", 0, "", cmd, ok ? "OK" : "FAILED", id.ToString());
-                PostReply(reqId, ok, ok ? "OK" : "POWER_PLAN_FAILED", (int)error,
-                    ok ? "电源方案已切换。" : "电源方案切换失败。", GovernanceState(g));
-                PushGovernanceState(); return;
-            case "governance.triggerSmartTrimNow":
-                if (_offscreenNoActivate) throw new InvalidOperationException("离屏验证禁止批量修剪。");
-                var procs = _engine.GetLatestRawFrame()?.AllProcesses;
-                Reply(new { count = procs == null ? 0 : g.Engine.TriggerSmartTrimNow(procs) });
-                PushGovernanceState(); return;
-            case "governance.restoreProBalanceNow":
-                if (string.Equals(GetOptionalString(p, "owner"), "Watchdog", StringComparison.OrdinalIgnoreCase))
-                {
-                    uint wPid = GetUInt(p, "pid");
-                    long wCt = GetLong(p, "createTime");
-                    if (wPid == 0 || wCt <= 0) { PostReply(reqId, false, "INVALID_IDENTITY", 0, "恢复 Watchdog 临时抑制必须提供完整的进程号与创建时间。", GovernanceState(g)); return; }
-                    bool restored = g.Engine.RestoreWatchdog(wPid, wCt);
-                    PostReply(reqId, restored, restored ? "OK" : "NOT_FOUND", 0,
-                        restored ? "已恢复该进程的 I/O 优先级。" : "未找到对应的活跃 Watchdog 抑制或恢复未确认。", GovernanceState(g));
-                    PushGovernanceState(); return;
-                }
-                g.Engine.RestoreProBalanceNow(); Reply(GovernanceState(g)); PushGovernanceState(); return;
-            default: PostReply(reqId, false, "UNKNOWN_COMMAND", 0, "未知治理指令。"); return;
-        }
-        g.UpdateConfig(cur =>
-        {
-            var next = mutate(cur);
-            if (_offscreenNoActivate && next.MasterEnabled)
-                throw new InvalidOperationException("离屏验证禁止启用自动治理。");
-            return next;
-        });
-        Reply(GovernanceState(g));
-    }
-
-    private async Task HandleCommandAsync(string reqId, string cmd, JsonElement payload)
-    {
-        try
-        {
-            if (cmd.StartsWith("governance.", StringComparison.Ordinal))
-            {
-                HandleGovernance(reqId, cmd, payload);
-                return;
-            }
-            switch (cmd)
-            {
-                case "ui.ready":
-                {
-                    _uiReadyTcs?.TrySetResult(true);
-                    var settings = _settingsStore.Load();
-                    var initCols = BuildVisibleProcessCols(settings.TablePrefs.TryGetValue("process", out var readyProcPref) ? readyProcPref : null);
-                    lock (_filterLock)
-                    {
-                        _visibleProcessCols = initCols;
-                    }
-                    Interlocked.Exchange(ref _lastPushedTimelineVersion, -1);
-                    string effectiveTheme = SystemThemeHelper.ResolveEffectiveTheme(settings);
-                    var autoStartDto = _autoStartMgr.GetStatus().ToClientDto();
-                    string elevationCap = TokenPrivilegeHelper.GetElevationCapabilityString();
-                    var handoffSnap = _pendingHandoffSnapshot;
-                    _pendingHandoffSnapshot = null;
-                    bool autoElevateDeclined = _autoElevateDeclined;
-                    _autoElevateDeclined = false;
-
-                    var filterSnap = CloneFilterSnapshot(clearResetFlag: false);
-                    SetSamplingView(filterSnap.ActiveView);
-                    bool initHardware = string.Equals(filterSnap.ActiveView, "hardware", StringComparison.OrdinalIgnoreCase);
-                    SetHardwareViewState(initHardware);
-                    if (filterSnap.ActiveView == "network") _engine.RequestImmediateConnectionRefresh();
-                    long hwEpoch = initHardware ? Interlocked.Increment(ref _hwViewEpoch) : 0;
-                    var (ledger, snap, rawAllProcs) = await Task.Run(() =>
-                    {
-                        if (initHardware)
-                        {
-                            TryPrimeHardwareSensors(hwEpoch);
-                        }
-                        var (rawProcs, scanTicks) = GetFreshLedgerSnapshot();
-                        var l = _processCtrl.GetAliveSuspendedLedger(rawProcs, scanTicks);
-                        var s = _engine.BuildSnapshot(ProjectionFilter(filterSnap), 0, l.Count);
-                        return (l, s, rawProcs);
-                    });
-
-                    object? sessionRestore = null;
-                    if (_sessionSelectedPid > 0 && _sessionSelectedCreateTime > 0)
-                    {
-                        var checkList = rawAllProcs is { Count: > 0 } ? rawAllProcs : snap.Processes;
-                        bool stillAlive = checkList.Any(p =>
-                            p.Pid == _sessionSelectedPid && p.CreateTime == _sessionSelectedCreateTime);
-                        if (stillAlive)
-                        {
-                            sessionRestore = new
-                            {
-                                selectedPid = _sessionSelectedPid,
-                                selectedCreateTime = _sessionSelectedCreateTime.ToString(CultureInfo.InvariantCulture),
-                                drawerTab = _sessionDrawerTab
-                            };
-                        }
-                        else
-                        {
-                            _sessionSelectedPid = 0;
-                            _sessionSelectedCreateTime = 0;
-                        }
-                    }
-
-                    PostReply(reqId, true, "OK", 0, "ready", new
-                    {
-                        appVersion = AppVersion,
-                        updateCertificateFingerprint = ReleaseUpdateService.EmbeddedCertificateSha256,
-                        governance = Governance == null ? null : GovernanceState(Governance),
-                        settings,
-                        workspace = settings.Workspace,
-                        isPaused = _engine.IsPaused,
-                        sessionRestore,
-                        autoStart = autoStartDto,
-                        autoStartStatus = autoStartDto,
-                        elevationCapability = elevationCap,
-                        autoElevateDeclined,
-                        handoffContext = handoffSnap?.ToUiHandoffContextDto(),
-                        suspendedLedger = ledger,
-                        suspendedLedgerCount = ledger.Count,
-                        isElevated = _engine.IsElevated,
-                        perProcessNetStatus = _engine.PerProcessNetStatus,
-                        perProcessNetError = _engine.PerProcessNetError,
-                        effectiveTheme,
-                        initialView = filterSnap.ActiveView,
-                        initialSortBy = filterSnap.SortBy,
-                        initialSortDesc = filterSnap.SortDesc,
-                        topology = _engine.Topology,
-                        snapshot = snap
-                    });
-                    PushPendingFocusIfReady();
-                    break;
-                }
-
-                case "view.state":
-                case "process.setQuery":
-                case "query.update":
-                {
-                    string prevActiveView;
-                    string nextActiveView;
-                    int prevReplayOffset;
-                    int nextReplayOffset;
-                    bool revealedSlimCol = false;
-                    uint? syncSelPid = null;
-                    long? syncSelCt = null;
-                    bool shouldSyncSelectedProcess = false;
-
-                    lock (_filterLock)
-                    {
-                        prevActiveView = _activeView;
-                        prevReplayOffset = _replayOffsetSec;
-                        if (payload.ValueKind == JsonValueKind.Object)
-                        {
-                            string? rawView = null;
-                            if (payload.TryGetProperty("activeView", out var av) && av.ValueKind == JsonValueKind.String)
-                                rawView = av.GetString();
-                            else if (payload.TryGetProperty("view", out var vw) && vw.ValueKind == JsonValueKind.String)
-                                rawView = vw.GetString();
-                            if (rawView != null)
-                            {
-                                _activeView = ElevatedHandoffArgs.NormalizeView(rawView, _activeView);
-                                _viewFilter.ActiveView = _activeView;
-                            }
-                            if (payload.TryGetProperty("sortBy", out var sb) && sb.ValueKind == JsonValueKind.String)
-                                _viewFilter.SortBy = ElevatedHandoffArgs.NormalizeSortBy(sb.GetString());
-                            if (payload.TryGetProperty("sortDesc", out var sd) && (sd.ValueKind == JsonValueKind.True || sd.ValueKind == JsonValueKind.False))
-                                _viewFilter.SortDesc = sd.GetBoolean();
-                            if (payload.TryGetProperty("search", out var sr) && sr.ValueKind == JsonValueKind.String)
-                                _viewFilter.Search = sr.GetString() ?? "";
-                            if (payload.TryGetProperty("category", out var cat) && cat.ValueKind == JsonValueKind.String)
-                                _viewFilter.Category = cat.GetString() ?? "all";
-                            if (payload.TryGetProperty("selectedKey", out var sk))
-                            {
-                                string? keyStr = sk.ValueKind == JsonValueKind.String ? sk.GetString() : null;
-                                _viewFilter.SelectedKey = keyStr;
-                                UpdateSessionRestoreKey(keyStr);
-                                shouldSyncSelectedProcess = true;
-                                if (TryParseProcessKey(keyStr, out uint parsedPid, out long parsedCt))
-                                {
-                                    syncSelPid = parsedPid;
-                                    syncSelCt = parsedCt > 0 ? parsedCt : null;
-                                }
-                            }
-                            if (payload.TryGetProperty("drawerTab", out var dt) && dt.ValueKind == JsonValueKind.String)
-                            {
-                                string? tab = dt.GetString()?.Trim();
-                                if (!string.IsNullOrEmpty(tab)) _sessionDrawerTab = tab;
-                            }
-                            if (payload.TryGetProperty("clusterFilter", out var cf))
-                                _viewFilter.ClusterFilter = cf.ValueKind == JsonValueKind.String ? (cf.GetString() ?? "all") : "all";
-                            if (payload.TryGetProperty("coreFilterIndex", out var cfi))
-                                _viewFilter.CoreFilterIndex = cfi.ValueKind == JsonValueKind.Number && cfi.TryGetInt32(out int cfIdx) ? cfIdx : null;
-                            if (payload.TryGetProperty("replayOffsetSec", out var ro) && ro.ValueKind == JsonValueKind.Number)
-                                _replayOffsetSec = Math.Clamp(ro.GetInt32(), 0, 59);
-                            if (payload.TryGetProperty("netDomain", out var nd))
-                                _viewFilter.NetDomain = nd.ValueKind == JsonValueKind.String ? (nd.GetString() ?? "ALL") : "ALL";
-                            if (payload.TryGetProperty("netSearch", out var ns))
-                                _viewFilter.NetSearch = ns.ValueKind == JsonValueKind.String ? (ns.GetString() ?? "") : "";
-                            if (payload.TryGetProperty("serviceSearch", out var ss) && ss.ValueKind == JsonValueKind.String)
-                                _serviceSearch = ss.GetString() ?? "";
-                            if (payload.TryGetProperty("netSortBy", out var nsb) && nsb.ValueKind == JsonValueKind.String)
-                                _viewFilter.NetSortBy = NormalizeNetSortBy(nsb.GetString());
-                            if (payload.TryGetProperty("netSortDesc", out var nsd) && (nsd.ValueKind == JsonValueKind.True || nsd.ValueKind == JsonValueKind.False))
-                                _viewFilter.NetSortDesc = nsd.GetBoolean();
-                            if (payload.TryGetProperty("includeCpuHist", out var ich) && (ich.ValueKind == JsonValueKind.True || ich.ValueKind == JsonValueKind.False))
-                                _viewFilter.IncludeCpuHist = ich.GetBoolean();
-                            if (payload.TryGetProperty("visibleColumns", out var vc) && vc.ValueKind == JsonValueKind.Array)
-                            {
-                                var nextCols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                                foreach (var item in vc.EnumerateArray())
-                                {
-                                    if (item.ValueKind == JsonValueKind.String)
-                                    {
-                                        string? colId = item.GetString()?.Trim();
-                                        if (!string.IsNullOrEmpty(colId))
-                                            nextCols.Add(colId);
-                                    }
-                                }
-                                revealedSlimCol = IsAnySlimmedColumnRevealed(_visibleProcessCols, nextCols);
-                                _visibleProcessCols = nextCols;
-                            }
-                            if (payload.TryGetProperty("pinnedKeys", out var pk) && pk.ValueKind == JsonValueKind.Array)
-                            {
-                                _viewFilter.PinnedKeys.Clear();
-                                int count = 0;
-                                foreach (var item in pk.EnumerateArray())
-                                {
-                                    if (count >= 100) break;
-                                    if (item.ValueKind == JsonValueKind.String)
-                                    {
-                                        string? key = item.GetString();
-                                        if (!string.IsNullOrWhiteSpace(key))
-                                        {
-                                            _viewFilter.PinnedKeys.Add(key);
-                                            count++;
-                                        }
-                                    }
-                                }
-                            }
-                            if (payload.TryGetProperty("resetStabilizer", out var rs) && (rs.ValueKind == JsonValueKind.True || rs.ValueKind == JsonValueKind.False))
-                                _viewFilter.ResetStabilizer = rs.GetBoolean();
-                        }
-                        nextActiveView = _activeView;
-                        nextReplayOffset = _replayOffsetSec;
-                    }
-
-                    if (shouldSyncSelectedProcess)
-                    {
-                        _engine.SetSelectedProcess(syncSelPid, syncSelCt);
-                    }
-
-                    bool wasHardware = string.Equals(prevActiveView, "hardware", StringComparison.OrdinalIgnoreCase);
-                    bool isHardware = string.Equals(nextActiveView, "hardware", StringComparison.OrdinalIgnoreCase);
-
-                    if (!string.Equals(prevActiveView, nextActiveView, StringComparison.OrdinalIgnoreCase) ||
-                        prevReplayOffset != nextReplayOffset ||
-                        revealedSlimCol)
-                    {
-                        Interlocked.Exchange(ref _lastPushedTimelineVersion, -1);
-                    }
-
-                    SetSamplingView(nextActiveView);
-                    ApplyOptionalNetworkFocus(payload);
-                    SetHardwareViewState(isHardware);
-                    if (nextActiveView == "network") _engine.RequestImmediateConnectionRefresh();
-
-                    bool shouldPrimeHardware = isHardware && (!wasHardware || !_hardwareSensorsPrimed || _engine.IsPaused);
-                    long hwEpoch = shouldPrimeHardware ? Interlocked.Increment(ref _hwViewEpoch) : 0;
-
-                    var filterSnap = CloneFilterSnapshot(clearResetFlag: true);
-                    _engine.SetPortSearchActive(
-                        nextReplayOffset == 0 &&
-                        !string.IsNullOrEmpty(filterSnap.Search) &&
-                        filterSnap.Search.TrimStart().StartsWith(':'));
-                    var snap = await Task.Run(() =>
-                    {
-                        if (shouldPrimeHardware)
-                        {
-                            TryPrimeHardwareSensors(hwEpoch);
-                        }
-                        var (rawProcs, scanTicks) = GetFreshLedgerSnapshot();
-                        int suspendedCount = _processCtrl.GetAliveSuspendedLedger(rawProcs, scanTicks).Count;
-                        return _engine.BuildSnapshot(ProjectionFilter(filterSnap), nextReplayOffset, suspendedCount);
-                    });
-                    PostReply(reqId, true, "OK", 0, "updated", snap);
-                    if (revealedSlimCol && nextReplayOffset == 0)
-                    {
-                        PushSnapshotObjectIfActive(snap);
-                    }
-                    break;
-                }
-
-                case "view.setActive":
-                {
-                    string? rawView = GetOptionalString(payload, "view") ?? GetOptionalString(payload, "activeView");
-                    string nextActiveView;
-                    int nextReplayOffset;
-                    lock (_filterLock)
-                    {
-                        _activeView = ElevatedHandoffArgs.NormalizeView(rawView, _activeView);
-                        _viewFilter.ActiveView = _activeView;
-                        nextActiveView = _activeView;
-                        nextReplayOffset = _replayOffsetSec;
-                    }
-
-                    Interlocked.Exchange(ref _lastPushedTimelineVersion, -1);
-                    bool isHardware = string.Equals(nextActiveView, "hardware", StringComparison.OrdinalIgnoreCase);
-                    SetSamplingView(nextActiveView);
-                    ApplyOptionalNetworkFocus(payload);
-                    SetHardwareViewState(isHardware);
-                    if (nextActiveView == "network") _engine.RequestImmediateConnectionRefresh();
-
-                    long hwEpoch = isHardware ? Interlocked.Increment(ref _hwViewEpoch) : 0;
-                    var filterSnap = CloneFilterSnapshot(clearResetFlag: true);
-                    var snap = await Task.Run(() =>
-                    {
-                        if (isHardware)
-                        {
-                            TryPrimeHardwareSensors(hwEpoch);
-                        }
-                        var (rawProcs, scanTicks) = GetFreshLedgerSnapshot();
-                        int suspendedCount = _processCtrl.GetAliveSuspendedLedger(rawProcs, scanTicks).Count;
-                        return _engine.BuildSnapshot(ProjectionFilter(filterSnap), nextReplayOffset, suspendedCount);
-                    });
-                    PostReply(reqId, true, "OK", 0, "updated", snap);
-                    if (isHardware && nextReplayOffset == 0 && Interlocked.Read(ref _hwViewEpoch) == hwEpoch)
-                    {
-                        PushSnapshotObjectIfActive(snap);
-                    }
-                    break;
-                }
-
-                case "process.select":
-                {
-                    uint pid = GetUInt(payload, "pid");
-                    long ct = GetLong(payload, "createTime");
-                    string? rawKey = GetOptionalString(payload, "key") ?? GetOptionalString(payload, "selectedKey");
-                    string? drawerTab = GetOptionalString(payload, "drawerTab");
-
-                    if (pid == 0 && !string.IsNullOrWhiteSpace(rawKey) &&
-                        TryParseProcessKey(rawKey, out uint keyPid, out long keyCt))
-                    {
-                        pid = keyPid;
-                        if (ct <= 0 && keyCt > 0) ct = keyCt;
-                    }
-
-                    JsonElement ichEl = default;
-                    bool hasIncludeHist = payload.ValueKind == JsonValueKind.Object &&
-                                          payload.TryGetProperty("includeCpuHist", out ichEl) &&
-                                          (ichEl.ValueKind == JsonValueKind.True || ichEl.ValueKind == JsonValueKind.False);
-
-                    if (pid > 0)
-                    {
-                        string effKey = !string.IsNullOrWhiteSpace(rawKey)
-                            ? rawKey.Trim()
-                            : (ct > 0 ? $"{pid}:{ct}" : $"{pid}");
-                        lock (_filterLock)
-                        {
-                            _viewFilter.SelectedKey = effKey;
-                            if (hasIncludeHist)
-                                _viewFilter.IncludeCpuHist = ichEl.GetBoolean();
-                            if (!string.IsNullOrWhiteSpace(drawerTab))
-                                _sessionDrawerTab = drawerTab.Trim();
-                        }
-                        UpdateSessionRestoreKey(effKey);
-                        _engine.SetSelectedProcess(pid, ct > 0 ? ct : null);
-                        ApplyOptionalNetworkFocus(payload);
-
-                        var filterSnap = CloneFilterSnapshot(clearResetFlag: false);
-                        int offset = _replayOffsetSec;
-                        var snap = await Task.Run(() =>
-                        {
-                            var (rawProcs, scanTicks) = GetFreshLedgerSnapshot();
-                            int suspendedCount = _processCtrl.GetAliveSuspendedLedger(rawProcs, scanTicks).Count;
-                            return _engine.BuildSnapshot(ProjectionFilter(filterSnap), offset, suspendedCount);
-                        });
-                        PostReply(reqId, true, "OK", 0, "selected", snap);
-                    }
-                    else
-                    {
-                        lock (_filterLock)
-                        {
-                            _viewFilter.SelectedKey = null;
-                            if (hasIncludeHist)
-                                _viewFilter.IncludeCpuHist = ichEl.GetBoolean();
-                        }
-                        _sessionSelectedPid = 0;
-                        _sessionSelectedCreateTime = 0;
-                        _engine.SetSelectedProcess(null, null);
-                        if (payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("networkFocus", out _))
-                            ApplyOptionalNetworkFocus(payload);
-                        else
-                            _engine.SetNetworkFocus(null, 0);
-                        PostReply(reqId, true, "OK", 0, "cleared", new { selectedKey = (string?)null });
-                    }
-                    break;
-                }
-
-                case "process.suspendedLedger":
-                {
-                    var items = await Task.Run(() =>
-                    {
-                        var (rawProcs, scanTicks) = GetFreshLedgerSnapshot();
-                        var ledger = _processCtrl.GetAliveSuspendedLedger(rawProcs, scanTicks);
-                        return ledger.Select(e => new
-                        {
-                            pid = e.Pid,
-                            createTime = e.CreateTime.ToString(CultureInfo.InvariantCulture),
-                            name = e.Name,
-                            suspendedAtIso = e.SuspendedAtIso,
-                            suspendedAtUtc = e.SuspendedAtIso,
-                            alive = true
-                        }).ToArray();
-                    });
-                    PostJsonToUi(new
-                    {
-                        type = "reply",
-                        reqId,
-                        ok = true,
-                        errorCode = "OK",
-                        code = "OK",
-                        win32Error = 0,
-                        message = "ok",
-                        data = items,
-                        items
-                    });
-                    break;
-                }
-
-                case "telemetry.pause":
-                {
-                    bool paused = payload.TryGetProperty("paused", out var pv) && pv.GetBoolean();
-                    _engine.SetPaused(paused);
-                    _onPauseChanged?.Invoke(paused);
-                    PostReply(reqId, true, "OK", 0, paused ? "已暂停采样" : "已恢复实时采样", new { paused });
-                    break;
-                }
-
-                case "process.inspect":
-                {
-                    uint pid = GetUInt(payload, "pid");
-                    long ct = GetLong(payload, "createTime");
-                    var detail = await Task.Run(() =>
-                    {
-                        var d = _engine.InspectProcess(pid, ct);
-                        if (d == null) return null;
-                        var gpuCap = _processCtrl.InspectGpuPriorityCapability(pid, d.CreateTime);
-                        var wdIo = Governance?.Engine.TryGetActiveWatchdogIo(pid, d.CreateTime);
-                        return d with
-                        {
-                            DefaultCpuSetLogicalIndices = ProcessMetadataCache.MapCpuSetIdsToLogicalIndices(d.DefaultCpuSetIds, _engine.Topology),
-                            GpuPriority = gpuCap.GpuPriority,
-                            GpuPrioritySupported = gpuCap.Supported,
-                            GpuPriorityReason = gpuCap.Reason,
-                            ActiveWatchdogIo = wdIo
-                        };
-                    });
-                    PostReply(reqId, detail != null, detail != null ? "OK" : "NOT_FOUND", 0, detail != null ? "ok" : "未找到进程", detail);
-                    break;
-                }
-
-                case "process.setGpuPriority":
-                {
-                    uint pid = GetUInt(payload, "pid");
-                    long ct = GetLong(payload, "createTime");
-                    int? prio = GetOptionalInt(payload, "priority") ?? GetOptionalInt(payload, "level");
-                    if (!prio.HasValue) { PostControlResult(reqId, ControlActionResult.Fail("INVALID_GPU_PRIORITY", 0, "缺少 GPU 优先级档位。")); break; }
-                    bool confirmedRealtime = GetOptionalBool(payload, "confirmedRealtime") ?? false;
-                    string displayName = GetString(payload, "name");
-                    var log = Governance?.Log ?? _manualLog;
-                    var res = await ExecuteProcessControlAndRefreshAsync(pid, ct, () =>
-                    {
-                        var r = _processCtrl.SetGpuPriority(pid, ct, prio.Value, confirmedRealtime, displayName);
-                        log.Record("Manual", displayName, pid, "", cmd, r.Ok ? "OK" : r.ErrorCode, r.Message);
-                        return r;
-                    });
-                    PostControlResult(reqId, res);
-                    PushSnapshotAfterControlIfActive();
-                    break;
-                }
-
-                case "dialog.pickExecutable":
-                {
-                    void ReplyPicked(string? p)
-                    {
-                        bool okExe = !string.IsNullOrWhiteSpace(p) && p.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && File.Exists(p);
-                        PostReply(reqId, true, "OK", 0, okExe ? "ok" : "canceled", new { canceled = !okExe, path = okExe ? Path.GetFullPath(p!) : null });
-                    }
-                    if (_offscreenNoActivate) { ReplyPicked(null); break; }
-                    if (Interlocked.CompareExchange(ref _pickDialogInFlight, 1, 0) != 0)
-                    { PostReply(reqId, false, "DIALOG_BUSY", 0, "文件选择框已打开。", new { canceled = true, path = (string?)null }); break; }
-                    var ownerForm = _form;
-                    if (PickExecutableHookForTest != null && (ownerForm == null || !ownerForm.IsHandleCreated))
-                    {
-                        try { ReplyPicked(PickExecutableHookForTest()); } finally { Interlocked.Exchange(ref _pickDialogInFlight, 0); }
-                        break;
-                    }
-                    if (ownerForm == null || ownerForm.IsDisposed || !ownerForm.IsHandleCreated)
-                    { Interlocked.Exchange(ref _pickDialogInFlight, 0); ReplyPicked(null); break; }
-                    try
-                    {
-                        ownerForm.BeginInvoke(new Action(() =>
-                        {
-                            try
-                            {
-                                if (ownerForm.IsDisposed || !ownerForm.Visible || _state != L2LifecycleState.Active || !_webViewReady)
-                                { ReplyPicked(null); return; }
-                                string? picked = PickExecutableHookForTest != null ? PickExecutableHookForTest() : null;
-                                if (PickExecutableHookForTest == null)
-                                {
-                                    using var dlg = new OpenFileDialog
-                                    {
-                                        Title = "选择可执行文件 (.exe)", Filter = "应用程序 (*.exe)|*.exe",
-                                        CheckFileExists = true, CheckPathExists = true, DereferenceLinks = true, Multiselect = false, RestoreDirectory = true
-                                    };
-                                    if (dlg.ShowDialog(ownerForm) == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.FileName)) picked = dlg.FileName;
-                                }
-                                if (!ownerForm.IsDisposed && _state == L2LifecycleState.Active) ReplyPicked(picked);
-                            }
-                            catch (Exception ex) { PostReply(reqId, false, "DIALOG_FAILED", 0, ex.Message, new { canceled = true, path = (string?)null }); }
-                            finally { Interlocked.Exchange(ref _pickDialogInFlight, 0); }
-                        }));
-                    }
-                    catch { Interlocked.Exchange(ref _pickDialogInFlight, 0); ReplyPicked(null); }
-                    break;
-                }
-
-                case "process.suspend":
-                {
-                    uint pid = GetUInt(payload, "pid");
-                    long ct = GetLong(payload, "createTime");
-                    string name = GetString(payload, "name");
-                    var res = await ExecuteProcessControlAndRefreshAsync(pid, ct, () => _processCtrl.SuspendProcess(pid, ct, name));
-                    PostControlResult(reqId, res);
-                    PushSnapshotAfterControlIfActive();
-                    break;
-                }
-
-                case "process.resume":
-                {
-                    uint pid = GetUInt(payload, "pid");
-                    long ct = GetLong(payload, "createTime");
-                    string name = GetString(payload, "name");
-                    var res = await ExecuteProcessControlAndRefreshAsync(pid, ct, () => _processCtrl.ResumeProcess(pid, ct, name));
-                    PostControlResult(reqId, res);
-                    PushSnapshotAfterControlIfActive();
-                    break;
-                }
-
-                case "process.resumeAllLedger":
-                {
-                    var res = await Task.Run(() =>
-                    {
-                        var (rawProcs, scanTicks) = GetFreshLedgerSnapshot();
-                        var before = _processCtrl.GetAliveSuspendedLedger(rawProcs, scanTicks);
-                        var r = _processCtrl.ResumeAllFromLedger();
-                        foreach (var entry in before)
-                        {
-                            try { _engine.RefreshProcessControlState(entry.Pid, entry.CreateTime); } catch { }
-                        }
-                        return r;
-                    });
-                    PostControlResult(reqId, res);
-                    PushSnapshotAfterControlIfActive();
-                    break;
-                }
-
-                case "process.terminate":
-                case "proc.terminate":
-                {
-                    uint pid = GetUInt(payload, "pid");
-                    long ct = GetLong(payload, "createTime");
-                    string name = GetString(payload, "name");
-                    var res = await ExecuteProcessControlAndRefreshAsync(
-                        pid, ct, () => _processCtrl.TerminateProcess(pid, ct, name), notifyTerminated: true);
-                    PostControlResult(reqId, res);
-                    PushSnapshotAfterControlIfActive();
-                    break;
-                }
-
-                case "process.terminateTree":
-                case "proc.terminateTree":
-                {
-                    uint pid = GetUInt(payload, "pid");
-                    long ct = GetLong(payload, "createTime");
-                    string name = GetString(payload, "name");
-                    var res = await ExecuteProcessControlAndRefreshAsync(
-                        pid, ct, () => _processCtrl.TerminateProcessTree(pid, ct, name), notifyTerminated: true);
-                    PostControlResult(reqId, res);
-                    PushSnapshotAfterControlIfActive();
-                    break;
-                }
-
-                case "process.restartExplorer":
-                {
-                    uint pid = GetUInt(payload, "pid");
-                    long ct = GetLong(payload, "createTime");
-                    var res = await ExecuteProcessControlAndRefreshAsync(pid, ct, () => _processCtrl.RestartExplorer(pid, ct));
-                    PostControlResult(reqId, res);
-                    PushSnapshotAfterControlIfActive();
-                    break;
-                }
-
-                case "process.setAffinity":
-                {
-                    uint pid = GetUInt(payload, "pid");
-                    long ct = GetLong(payload, "createTime");
-                    ulong mask = GetULong(payload, "mask");
-                    ushort? group = GetOptionalInt(payload, "affinityGroup") is int ag and >= 0 and <= ushort.MaxValue ? (ushort)ag : null;
-                    string name = GetString(payload, "name");
-                    var res = await ExecuteProcessControlAndRefreshAsync(pid, ct, () => _processCtrl.SetAffinity(pid, ct, mask, name, expectedGroup: group));
-                    PostControlResult(reqId, res);
-                    PushSnapshotAfterControlIfActive();
-                    break;
-                }
-
-                case "process.setEcoMode":
-                {
-                    uint pid = GetUInt(payload, "pid");
-                    long ct = GetLong(payload, "createTime");
-                    bool enable = payload.TryGetProperty("enable", out var ev) && ev.GetBoolean();
-                    string name = GetString(payload, "name");
-                    var res = await ExecuteProcessControlAndRefreshAsync(pid, ct, () => _processCtrl.SetEcoMode(pid, ct, enable, name));
-                    PostControlResult(reqId, res);
-                    PushSnapshotAfterControlIfActive();
-                    break;
-                }
-
-                case "process.setPriority":
-                {
-                    uint pid = GetUInt(payload, "pid");
-                    long ct = GetLong(payload, "createTime");
-                    string level = GetString(payload, "level");
-                    string name = GetString(payload, "name");
-                    var res = await ExecuteProcessControlAndRefreshAsync(pid, ct, () => _processCtrl.SetPriority(pid, ct, level, name));
-                    PostControlResult(reqId, res);
-                    PushSnapshotAfterControlIfActive();
-                    break;
-                }
-
-                case "process.setCpuSets":
-                case "process.setIoPriority":
-                case "process.setMemoryPriority":
-                case "process.setPriorityBoost":
-                case "process.trimWorkingSet":
-                {
-                    uint pid = GetUInt(payload, "pid");
-                    long ct = GetLong(payload, "createTime");
-                    string name = GetString(payload, "name");
-                    var log = Governance?.Log ?? _manualLog;
-                    var res = await ExecuteProcessControlAndRefreshAsync(pid, ct, () =>
-                    {
-                        var result = AdvancedControl(cmd, payload, pid, ct, name);
-                        log.Record("Manual", name, pid, "", cmd, result.Ok ? "OK" : result.ErrorCode, result.Message);
-                        return result;
-                    });
-                    PostControlResult(reqId, res);
-                    PushSnapshotAfterControlIfActive();
-                    break;
-                }
-                case "process.openLocation":
-                {
-                    string exePath = GetString(payload, "exePath");
-                    uint pid = GetUInt(payload, "pid");
-                    long ct = GetLong(payload, "createTime");
-                    var res = await Task.Run(() =>
-                    {
-                        if (string.IsNullOrWhiteSpace(exePath) && pid > 4)
-                        {
-                            var allProcs = _engine.GetLatestRawFrame()?.AllProcesses;
-                            if (allProcs != null)
-                            {
-                                for (int i = 0; i < allProcs.Count; i++)
-                                {
-                                    var p = allProcs[i];
-                                    if (p.Pid == pid && (ct <= 0 || p.CreateTime == ct))
-                                    {
-                                        if (!string.IsNullOrWhiteSpace(p.ExePath))
-                                            exePath = p.ExePath;
-                                        break;
-                                    }
-                                }
-                            }
-                            if (string.IsNullOrWhiteSpace(exePath))
-                            {
-                                exePath = _engine.TryResolveExePath(pid, ct) ?? _processCtrl.TryResolveExePath(pid, ct) ?? "";
-                            }
-                        }
-
-                        return ProcessOpenLocationHookForTest != null
-                            ? ProcessOpenLocationHookForTest(exePath)
-                            : _processCtrl.OpenFileLocation(exePath);
-                    });
-                    PostControlResult(reqId, res);
-                    break;
-                }
-
-                case "startup.list":
-                {
-                    var items = await Task.Run(() => _startupMgr.ListAll());
-                    PostReply(reqId, true, "OK", 0, "ok", items);
-                    break;
-                }
-
-                case "startup.toggle":
-                {
-                    string scope = GetString(payload, "scope");
-                    string name = GetString(payload, "name");
-                    bool enable = payload.TryGetProperty("enable", out var ev) && ev.GetBoolean();
-                    var res = await Task.Run(() => _startupMgr.SetItemEnabled(scope, name, enable));
-                    PostControlResult(reqId, res);
-                    break;
-                }
-
-                case "startup.openLocation":
-                {
-                    string command = GetString(payload, "command");
-                    string location = GetString(payload, "location");
-                    string scope = GetString(payload, "scope");
-                    string name = GetString(payload, "name");
-                    string effectiveCmd = !string.IsNullOrWhiteSpace(command) ? command : location;
-                    var res = await Task.Run(() =>
-                        StartupOpenLocationHookForTest != null
-                            ? StartupOpenLocationHookForTest(effectiveCmd, scope, name)
-                            : _startupMgr.OpenLocation(effectiveCmd, scope, name));
-                    PostControlResult(reqId, res);
-                    break;
-                }
-
-                case "service.list":
-                {
-                    var items = await Task.Run(() => _serviceMgr.ListAll());
-                    PostReply(reqId, true, "OK", 0, "ok", items);
-                    break;
-                }
-
-                case "service.start":
-                {
-                    string name = GetString(payload, "name");
-                    var res = await Task.Run(() => _serviceMgr.StartService(name));
-                    PostControlResult(reqId, res);
-                    break;
-                }
-
-                case "service.stop":
-                {
-                    string name = GetString(payload, "name");
-                    var res = await Task.Run(() => _serviceMgr.StopService(name));
-                    PostControlResult(reqId, res);
-                    break;
-                }
-
-                case "service.restart":
-                {
-                    string name = GetString(payload, "name");
-                    var res = await Task.Run(() => _serviceMgr.RestartService(name));
-                    PostControlResult(reqId, res);
-                    break;
-                }
-
-                case "app.openLogDir":
-                {
-                    var res = await Task.Run(OpenLogDirectorySafe);
-                    PostControlResult(reqId, res);
-                    break;
-                }
-
-                case "workspace.save":
-                {
-                    bool immediate = payload.ValueKind == JsonValueKind.Object &&
-                                     payload.TryGetProperty("immediate", out var im) &&
-                                     im.ValueKind == JsonValueKind.True;
-
-                    if (payload.ValueKind == JsonValueKind.Object)
-                    {
-                        var patch = ParseWorkspacePatch(payload);
-                        if (patch.HasDrawerTab && !string.IsNullOrWhiteSpace(patch.DrawerTab))
-                            _sessionDrawerTab = patch.DrawerTab!;
-                        if (patch.HasServiceSearch)
-                        {
-                            lock (_filterLock) _serviceSearch = patch.ServiceSearch ?? "";
-                        }
-                        QueueWorkspacePatch(patch);
-                    }
-
-                    if (immediate)
-                    {
-                        var savedWs = FlushPendingWorkspaceStateAndReturn();
-                        PostReply(reqId, true, "OK", 0, "工作区状态已保存", savedWs);
-                    }
-                    else
-                    {
-                        ScheduleWorkspaceDebounceSave();
-                        PostReply(reqId, true, "OK", 0, "工作区状态已缓存", new { queued = true });
-                    }
-                    break;
-                }
-
-                case "settings.get":
-                {
-                    var current = _settingsStore.Load();
-                    PostReply(reqId, true, "OK", 0, "ok", current);
-                    break;
-                }
-
-                case "settings.save":
-                case "settings.set":
-                {
-                    var saved = _settingsStore.Update(current =>
-                    {
-                        if (payload.ValueKind == JsonValueKind.Object)
-                        {
-                            if (payload.TryGetProperty("palette", out var p) && p.ValueKind == JsonValueKind.String)
-                                current.Palette = p.GetString() ?? current.Palette;
-                            if (payload.TryGetProperty("theme", out var t) && t.ValueKind == JsonValueKind.String)
-                                current.Theme = t.GetString() ?? current.Theme;
-                            if (payload.TryGetProperty("a11y", out var a) && a.ValueKind == JsonValueKind.String)
-                                current.A11y = a.GetString() ?? current.A11y;
-                            if (payload.TryGetProperty("reducedMotion", out var rm) && (rm.ValueKind == JsonValueKind.True || rm.ValueKind == JsonValueKind.False))
-                                current.ReducedMotion = rm.GetBoolean();
-                            if (payload.TryGetProperty("trayStyle", out var ts) && ts.ValueKind == JsonValueKind.String)
-                                current.TrayStyle = ts.GetString() ?? current.TrayStyle;
-                            if (payload.TryGetProperty("l2IdleDisposeSec", out var id) && id.ValueKind == JsonValueKind.Number)
-                                current.L2IdleDisposeSec = id.GetInt32();
-                            if (payload.TryGetProperty("hardwareGpuAccel", out var ga) && (ga.ValueKind == JsonValueKind.True || ga.ValueKind == JsonValueKind.False))
-                                current.HardwareGpuAccel = ga.GetBoolean();
-                            if (payload.TryGetProperty("minimizeToTrayOnClose", out var mt) && (mt.ValueKind == JsonValueKind.True || mt.ValueKind == JsonValueKind.False))
-                                current.MinimizeToTrayOnClose = mt.GetBoolean();
-                            if (payload.TryGetProperty("netTraceMode", out var ntm) && ntm.ValueKind == JsonValueKind.String)
-                                current.NetTraceMode = ntm.GetString() ?? current.NetTraceMode;
-                            if (payload.TryGetProperty("netRateUnit", out var nru) && nru.ValueKind == JsonValueKind.String)
-                                current.NetRateUnit = nru.GetString() ?? current.NetRateUnit;
-                            if (payload.TryGetProperty("sampleIntervalMs", out var si) && si.ValueKind == JsonValueKind.Number)
-                                current.SampleIntervalMs = si.GetInt32();
-                            if (payload.TryGetProperty("overviewHeaderMode", out var ohm) && ohm.ValueKind == JsonValueKind.String)
-                                current.OverviewHeaderMode = ohm.GetString() ?? current.OverviewHeaderMode;
-                            if (payload.TryGetProperty("overviewHeaderHeightPx", out var ohh) && ohh.ValueKind == JsonValueKind.Number)
-                                current.OverviewHeaderHeightPx = ohh.GetInt32();
-                            if (payload.TryGetProperty("themeFollowMode", out var tfm) && tfm.ValueKind == JsonValueKind.String)
-                                current.ThemeFollowMode = tfm.GetString() ?? current.ThemeFollowMode;
-                            if (payload.TryGetProperty("autoElevateOnManualLaunch", out var aeml) && (aeml.ValueKind == JsonValueKind.True || aeml.ValueKind == JsonValueKind.False))
-                                current.AutoElevateOnManualLaunch = aeml.GetBoolean();
-                            if (payload.TryGetProperty("tablePrefsVersion", out var tpv) && tpv.ValueKind == JsonValueKind.Number)
-                                current.TablePrefsVersion = tpv.GetInt32();
-                            if (payload.TryGetProperty("tablePrefs", out var tp) && tp.ValueKind == JsonValueKind.Object)
-                            {
-                                var incoming = JsonSerializer.Deserialize<Dictionary<string, TablePref>>(tp.GetRawText(), JsonOpts);
-                                SettingsStore.MergeTablePrefs(current, incoming);
-                            }
-                            if (payload.TryGetProperty("workspace", out var wsEl) && wsEl.ValueKind == JsonValueKind.Object)
-                            {
-                                ApplyWorkspacePatch(current.Workspace, ParseWorkspacePatch(wsEl));
-                            }
-                        }
-                    });
-
-                    _engine.SetSampleIntervalMs(saved.SampleIntervalMs);
-                    _engine.SetNetTraceMode(saved.NetTraceMode);
-                    bool revealedSlimCol = false;
-                    if (saved.TablePrefs.TryGetValue("process", out var savedProcPref) &&
-                        savedProcPref.Columns.Count > 0)
-                    {
-                        bool sparkVisible = savedProcPref.Columns.Any(c =>
-                            string.Equals(c.Id, "spark", StringComparison.OrdinalIgnoreCase) && c.Visible);
-                        var nextCols = BuildVisibleProcessCols(savedProcPref);
-                        lock (_filterLock)
-                        {
-                            _viewFilter.IncludeCpuHist = sparkVisible;
-                            revealedSlimCol = IsAnySlimmedColumnRevealed(_visibleProcessCols, nextCols);
-                            _visibleProcessCols = nextCols;
-                        }
-                    }
-                    _uiSync.Post(_ => _onSettingsChanged(saved), null);
-                    PostReply(reqId, true, "OK", 0, "设置已保存", saved);
-                    if (revealedSlimCol)
-                    {
-                        Interlocked.Exchange(ref _lastPushedTimelineVersion, -1);
-                        PushCurrentSnapshotImmediate();
-                    }
-                    break;
-                }
-
-                case "app.relaunchElevated":
-                {
-                    CaptureFormGeometry(debouncePersist: false);
-                    FlushPendingWorkspaceState();
-                    var snapshot = BuildConsoleHandoffSnapshot(payload);
-                    var res = await _elevationCoord.RelaunchElevatedAsync(snapshot, _logger);
-                    PostControlResult(reqId, res);
-                    break;
-                }
-
-                case "autostart.status":
-                {
-                    var dto = await Task.Run(() => _autoStartMgr.GetStatus().ToClientDto());
-                    PostReply(reqId, true, "OK", 0, "ok", dto);
-                    break;
-                }
-
-                case "autostart.set":
-                {
-                    string mode = GetString(payload, "mode");
-                    if (string.IsNullOrWhiteSpace(mode))
-                    {
-                        bool enable = payload.ValueKind == JsonValueKind.Object &&
-                                      payload.TryGetProperty("enable", out var ev) &&
-                                      ev.ValueKind == JsonValueKind.True;
-                        mode = enable ? "standard" : "off";
-                    }
-                    bool repairPath = payload.ValueKind == JsonValueKind.Object &&
-                                      payload.TryGetProperty("repairPath", out var rp) &&
-                                      rp.ValueKind == JsonValueKind.True;
-
-                    var res = await Task.Run(() => _autoStartMgr.SetMode(mode, repairPath));
-                    var dto = (res.Data as AutoStartStatus)?.ToClientDto() ?? _autoStartMgr.GetStatus().ToClientDto();
-                    PostReply(reqId, res.Ok, res.ErrorCode, res.Win32Error, res.Message, dto);
-                    break;
-                }
-
-                case "cache.clear":
-                {
-                    // Must close WebView2 and wait for BrowserProcessExited before deleting UserDataFolder(s)
-                    PostReply(reqId, true, "OK", 0, "将暂时关闭主窗口以释放缓存，您的设置与列配置不受影响。");
-                    _uiSync.Post(async _ =>
-                    {
-                        await DisposeWebViewAsync();
-                        foreach (string dir in AppPaths.GetAllWebView2UserDataDirs())
-                        {
-                            TryDeleteDirectoryWithRetries(dir);
-                        }
-                        _logger.Info("Cache", "Cleared both standard and elevated WebView2 UserDataDirs after BrowserProcessExited.");
-                    }, null);
-                    break;
-                }
-
-                case "update.check":
-                {
-                    if (Interlocked.CompareExchange(ref _updateOpInFlight, 1, 0) != 0)
-                    {
-                        PostReply(reqId, false, "UPDATE_BUSY", 0, "正在执行检查或下载更新，请稍候。");
-                        break;
-                    }
-                    try
-                    {
-                        var svc = GetOrCreateUpdateService();
-                        var res = await svc.CheckForUpdatesAsync();
-                        _logger.Info("Update", $"Check complete latest={res.LatestVersion ?? "-"} available={res.Available} verified={res.Verified} err={res.TrustError ?? "none"}");
-                        PostReply(reqId, true, "OK", 0, res.Verified ? (res.Available ? $"发现已验证的新版本 v{res.LatestVersion}" : "当前已是最新版本") : (res.TrustError ?? "更新校验未通过"), res);
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.Warn("Update", $"Check failed: {ex.Message}");
-                        PostReply(reqId, false, "UPDATE_CHECK_FAILED", 0, $"检查更新失败：{ex.Message}");
-                    }
-                    finally
-                    {
-                        Interlocked.Exchange(ref _updateOpInFlight, 0);
-                    }
-                    break;
-                }
-
-                case "update.download":
-                {
-                    if (Interlocked.CompareExchange(ref _updateOpInFlight, 1, 0) != 0)
-                    {
-                        PostReply(reqId, false, "UPDATE_BUSY", 0, "正在执行更新操作，请稍候。");
-                        break;
-                    }
-                    try
-                    {
-                        var svc = GetOrCreateUpdateService();
-                        var dl = await svc.DownloadUpdateAsync((received, total) =>
-                        {
-                            PostJsonToUi(new { type = "update.progress", received, total });
-                        });
-                        _logger.Info("Update", $"Downloaded & verified v{dl.Version} size={dl.Size}");
-                        PostReply(reqId, true, "OK", 0, $"v{dl.Version} 更新包下载并校验通过。", dl);
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.Warn("Update", $"Download failed: {ex.Message}");
-                        PostReply(reqId, false, "UPDATE_DOWNLOAD_FAILED", 0, $"下载更新失败：{ex.Message}");
-                    }
-                    finally
-                    {
-                        Interlocked.Exchange(ref _updateOpInFlight, 0);
-                    }
-                    break;
-                }
-
-                case "update.apply":
-                {
-                    if (Interlocked.CompareExchange(ref _updateOpInFlight, 1, 0) != 0)
-                    {
-                        PostReply(reqId, false, "UPDATE_BUSY", 0, "正在执行更新操作，请稍候。");
-                        break;
-                    }
-                    try
-                    {
-                        var svc = GetOrCreateUpdateService();
-                        ApplyUpdatePlan plan = await Task.Run(() => svc.PrepareApplyUpdate(Environment.ProcessPath));
-                        CaptureFormGeometry(debouncePersist: false);
-                        FlushPendingWorkspaceState();
-                        var launchRes = await Task.Run(() => LaunchUpdateApplierSafe(plan));
-                        if (!launchRes.Ok)
-                        {
-                            PostControlResult(reqId, launchRes);
-                            break;
-                        }
-                        _logger.Info("Update", $"Updater launched for v{plan.TargetVersion}; requesting clean exit.");
-                        PostReply(reqId, true, "OK", 0, $"正在应用 v{plan.TargetVersion} 更新并重启...", new { applying = true, version = plan.TargetVersion });
-                        _uiSync.Post(_ => _onRequestExit(), null);
-                    }
-                    catch (UnauthorizedAccessException uex)
-                    {
-                        _logger.Warn("Update", $"Apply blocked (permission): {uex.Message}");
-                        PostReply(reqId, false, "UPDATE_WRITE_DENIED", 5, uex.Message);
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.Warn("Update", $"Apply failed: {ex.Message}");
-                        PostReply(reqId, false, "UPDATE_APPLY_FAILED", 0, $"应用更新失败：{ex.Message}");
-                    }
-                    finally
-                    {
-                        Interlocked.Exchange(ref _updateOpInFlight, 0);
-                    }
-                    break;
-                }
-
-                case "update.openReleaseUrl":
-                {
-                    string rawUrl = GetString(payload, "url");
-                    var res = await Task.Run(() => OpenReleaseUrlSafe(rawUrl));
-                    PostControlResult(reqId, res);
-                    break;
-                }
-
-                default:
-                    PostReply(reqId, false, "UNKNOWN_COMMAND", 0, $"未知指令：{cmd}");
-                    break;
-            }
-        }
-        catch (Exception ex)
-        {
-            _logger.Error("Bridge", $"Command {cmd} threw: {ex.Message}");
-            PostReply(reqId, false, "INTERNAL_ERROR", 0, $"执行 {cmd} 时发生异常：{ex.Message}");
-        }
     }
 
     public string BuildElevatedHandoffArguments(JsonElement payload)
@@ -2660,22 +1411,31 @@ public sealed class MainConsoleHost
 
     public void NotifyExternalSettingsChanged(AppSettings settings, bool isPaused)
     {
+        if (_uiReadyTcs is { Task.IsCompleted: false }) _generation.InitialSettingsUpdate = settings;
         if ((_state != L2LifecycleState.Active || !_webViewReady) && OutboundMessageObserverForTest == null)
             return;
 
+        _reportedSessionOnly = _settingsStore.IsSessionOnly;
         PostJsonToUi(new
         {
             type = "settings.externalChanged",
             settings,
+            settingsSessionOnly = _reportedSessionOnly,
             isPaused,
             paused = isPaused
         });
     }
 
+    private bool AcceptsSettingsEvents => OutboundMessageObserverForTest != null ||
+        (_state == L2LifecycleState.Active && _webViewReady && _uiReadyTcs?.Task is { IsCompletedSuccessfully: true, Result: true });
+
     public void NotifyAutoStartChanged(AutoStartStatusDto autoStart)
     {
-        if ((_state != L2LifecycleState.Active || !_webViewReady) && OutboundMessageObserverForTest == null)
+        if (!AcceptsSettingsEvents)
+        {
+            _generation.PendingAutoStart = autoStart;
             return;
+        }
 
         PostJsonToUi(new
         {
@@ -2876,341 +1636,6 @@ public sealed class MainConsoleHost
         return true;
     }
 
-    private static string NormalizeNetSortBy(string? sortBy)
-    {
-        string s = (sortBy ?? "").Trim();
-        return s.ToLowerInvariant() switch
-        {
-            "processname" => "processName",
-            "pid" => "pid",
-            "protocol" => "protocol",
-            "state" => "state",
-            "domain" => "domain",
-            "downbytessec" => "downBytesSec",
-            "upbytessec" => "upBytesSec",
-            "localendpoint" => "localEndpoint",
-            "remoteendpoint" => "remoteEndpoint",
-            _ => "downBytesSec"
-        };
-    }
-
-    private void UpdateSessionRestoreKey(string? selectedKey)
-    {
-        if (string.IsNullOrWhiteSpace(selectedKey))
-        {
-            _sessionSelectedPid = 0;
-            _sessionSelectedCreateTime = 0;
-            return;
-        }
-
-        int colon = selectedKey.IndexOf(':');
-        if (colon > 0 &&
-            uint.TryParse(selectedKey[..colon].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out uint pid) &&
-            long.TryParse(selectedKey[(colon + 1)..].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long ct) &&
-            pid > 0 && ct > 0)
-        {
-            _sessionSelectedPid = pid;
-            _sessionSelectedCreateTime = ct;
-        }
-        else
-        {
-            _sessionSelectedPid = 0;
-            _sessionSelectedCreateTime = 0;
-        }
-    }
-
-    private sealed class PendingWorkspacePatch
-    {
-        public bool HasWindowRect; public int? WindowX; public int? WindowY; public int? WindowWidth; public int? WindowHeight;
-        public bool HasWindowState; public string? WindowState;
-        public bool HasActiveView; public string? ActiveView;
-        public string? GovernanceSubTab;
-        public bool HasHardwareSubTab; public string? HardwareSubTab;
-        public bool HasRailCollapsed; public bool? RailCollapsed;
-        public bool HasClusterFilter; public string? ClusterFilter;
-        public bool HasCoreFilterIndex; public int? CoreFilterIndex;
-        public bool HasCameraYaw; public double? CameraYaw;
-        public bool HasCameraPitch; public double? CameraPitch;
-        public bool HasCameraZoom; public double? CameraZoom;
-        public bool HasTimelineMetric; public string? TimelineMetric;
-        public bool HasProcessCategory; public string? ProcessCategory;
-        public bool HasProcessSearch; public string? ProcessSearch;
-        public bool HasNetDomain; public string? NetDomain;
-        public bool HasNetSearch; public string? NetSearch;
-        public bool HasServiceSearch; public string? ServiceSearch;
-        public bool HasAboutTechExpanded; public bool AboutTechExpanded;
-        public bool HasDrawerTab; public string? DrawerTab;
-        public bool HasFlyoutSortBy; public string? FlyoutSortBy;
-        public bool HasFlyoutPinned; public bool FlyoutPinned;
-
-        public void MergeFrom(PendingWorkspacePatch src)
-        {
-            if (src.HasWindowRect) { HasWindowRect = true; WindowX = src.WindowX; WindowY = src.WindowY; WindowWidth = src.WindowWidth; WindowHeight = src.WindowHeight; }
-            if (src.HasWindowState) { HasWindowState = true; WindowState = src.WindowState; }
-            if (src.HasActiveView) { HasActiveView = true; ActiveView = src.ActiveView; }
-            GovernanceSubTab = src.GovernanceSubTab ?? GovernanceSubTab;
-            if (src.HasHardwareSubTab) { HasHardwareSubTab = true; HardwareSubTab = src.HardwareSubTab; }
-            if (src.HasRailCollapsed) { HasRailCollapsed = true; RailCollapsed = src.RailCollapsed; }
-            if (src.HasClusterFilter) { HasClusterFilter = true; ClusterFilter = src.ClusterFilter; }
-            if (src.HasCoreFilterIndex) { HasCoreFilterIndex = true; CoreFilterIndex = src.CoreFilterIndex; }
-            if (src.HasCameraYaw) { HasCameraYaw = true; CameraYaw = src.CameraYaw; }
-            if (src.HasCameraPitch) { HasCameraPitch = true; CameraPitch = src.CameraPitch; }
-            if (src.HasCameraZoom) { HasCameraZoom = true; CameraZoom = src.CameraZoom; }
-            if (src.HasTimelineMetric) { HasTimelineMetric = true; TimelineMetric = src.TimelineMetric; }
-            if (src.HasProcessCategory) { HasProcessCategory = true; ProcessCategory = src.ProcessCategory; }
-            if (src.HasProcessSearch) { HasProcessSearch = true; ProcessSearch = src.ProcessSearch; }
-            if (src.HasNetDomain) { HasNetDomain = true; NetDomain = src.NetDomain; }
-            if (src.HasNetSearch) { HasNetSearch = true; NetSearch = src.NetSearch; }
-            if (src.HasServiceSearch) { HasServiceSearch = true; ServiceSearch = src.ServiceSearch; }
-            if (src.HasAboutTechExpanded) { HasAboutTechExpanded = true; AboutTechExpanded = src.AboutTechExpanded; }
-            if (src.HasDrawerTab) { HasDrawerTab = true; DrawerTab = src.DrawerTab; }
-            if (src.HasFlyoutSortBy) { HasFlyoutSortBy = true; FlyoutSortBy = src.FlyoutSortBy; }
-            if (src.HasFlyoutPinned) { HasFlyoutPinned = true; FlyoutPinned = src.FlyoutPinned; }
-        }
-    }
-
-    private static PendingWorkspacePatch ParseWorkspacePatch(JsonElement obj)
-    {
-        var p = new PendingWorkspacePatch();
-        if (obj.ValueKind != JsonValueKind.Object) return p;
-
-        if (obj.TryGetProperty("windowX", out var wx) &&
-            obj.TryGetProperty("windowY", out var wy) &&
-            obj.TryGetProperty("windowWidth", out var ww) &&
-            obj.TryGetProperty("windowHeight", out var wh))
-        {
-            p.HasWindowRect = true;
-            p.WindowX = wx.ValueKind == JsonValueKind.Number && wx.TryGetInt32(out int vx) ? vx : null;
-            p.WindowY = wy.ValueKind == JsonValueKind.Number && wy.TryGetInt32(out int vy) ? vy : null;
-            p.WindowWidth = ww.ValueKind == JsonValueKind.Number && ww.TryGetInt32(out int vw) ? vw : null;
-            p.WindowHeight = wh.ValueKind == JsonValueKind.Number && wh.TryGetInt32(out int vh) ? vh : null;
-        }
-        if (obj.TryGetProperty("windowState", out var wsEl) && wsEl.ValueKind == JsonValueKind.String)
-        {
-            string val = wsEl.GetString() ?? "normal";
-            if (!string.Equals(val, "minimized", StringComparison.OrdinalIgnoreCase))
-            {
-                p.HasWindowState = true;
-                p.WindowState = val;
-            }
-        }
-        if (obj.TryGetProperty("activeView", out var av) && av.ValueKind == JsonValueKind.String)
-        {
-            p.HasActiveView = true;
-            p.ActiveView = av.GetString();
-        }
-        if (obj.TryGetProperty("governanceSubTab", out var govTab))
-            p.GovernanceSubTab = SettingsStore.NormalizeGovernanceSubTab(govTab.ValueKind == JsonValueKind.String ? govTab.GetString() : null);
-        if (obj.TryGetProperty("hardwareSubTab", out var hst) && hst.ValueKind == JsonValueKind.String)
-        {
-            string val = (hst.GetString() ?? "").Trim().ToLowerInvariant();
-            p.HasHardwareSubTab = true;
-            p.HardwareSubTab = val is "all" or "cpu" or "memory" or "gpu" or "disk" ? val : "all";
-        }
-        if (obj.TryGetProperty("railCollapsed", out var rc))
-        {
-            p.HasRailCollapsed = true;
-            p.RailCollapsed = rc.ValueKind == JsonValueKind.True ? true : (rc.ValueKind == JsonValueKind.False ? false : null);
-        }
-        if (obj.TryGetProperty("clusterFilter", out var cf))
-        {
-            p.HasClusterFilter = true;
-            p.ClusterFilter = cf.ValueKind == JsonValueKind.String ? (cf.GetString() ?? "all") : "all";
-        }
-        if (obj.TryGetProperty("coreFilterIndex", out var cfi))
-        {
-            p.HasCoreFilterIndex = true;
-            p.CoreFilterIndex = cfi.ValueKind == JsonValueKind.Number && cfi.TryGetInt32(out int idx) ? idx : null;
-        }
-        if (obj.TryGetProperty("cameraYaw", out var cy))
-        {
-            p.HasCameraYaw = true;
-            p.CameraYaw = cy.ValueKind == JsonValueKind.Number && cy.TryGetDouble(out double d) ? d : null;
-        }
-        if (obj.TryGetProperty("cameraPitch", out var cp))
-        {
-            p.HasCameraPitch = true;
-            p.CameraPitch = cp.ValueKind == JsonValueKind.Number && cp.TryGetDouble(out double d) ? d : null;
-        }
-        if (obj.TryGetProperty("cameraZoom", out var cz))
-        {
-            p.HasCameraZoom = true;
-            p.CameraZoom = cz.ValueKind == JsonValueKind.Number && cz.TryGetDouble(out double d) ? d : null;
-        }
-        if (obj.TryGetProperty("timelineMetric", out var tm) && tm.ValueKind == JsonValueKind.String)
-        {
-            p.HasTimelineMetric = true;
-            p.TimelineMetric = tm.GetString();
-        }
-        if (obj.TryGetProperty("processCategory", out var pc) && pc.ValueKind == JsonValueKind.String)
-        {
-            p.HasProcessCategory = true;
-            p.ProcessCategory = pc.GetString();
-        }
-        if (obj.TryGetProperty("processSearch", out var ps))
-        {
-            p.HasProcessSearch = true;
-            p.ProcessSearch = ps.ValueKind == JsonValueKind.String ? (ps.GetString() ?? "") : "";
-        }
-        if (obj.TryGetProperty("netDomain", out var nd))
-        {
-            p.HasNetDomain = true;
-            p.NetDomain = nd.ValueKind == JsonValueKind.String ? (nd.GetString() ?? "ALL") : "ALL";
-        }
-        if (obj.TryGetProperty("netSearch", out var ns))
-        {
-            p.HasNetSearch = true;
-            p.NetSearch = ns.ValueKind == JsonValueKind.String ? (ns.GetString() ?? "") : "";
-        }
-        if (obj.TryGetProperty("serviceSearch", out var ss))
-        {
-            p.HasServiceSearch = true;
-            p.ServiceSearch = ss.ValueKind == JsonValueKind.String ? (ss.GetString() ?? "") : "";
-        }
-        if (obj.TryGetProperty("aboutTechExpanded", out var ate) && (ate.ValueKind == JsonValueKind.True || ate.ValueKind == JsonValueKind.False))
-        {
-            p.HasAboutTechExpanded = true;
-            p.AboutTechExpanded = ate.GetBoolean();
-        }
-        if (obj.TryGetProperty("drawerTab", out var dt) && dt.ValueKind == JsonValueKind.String)
-        {
-            p.HasDrawerTab = true;
-            p.DrawerTab = dt.GetString();
-        }
-        if (obj.TryGetProperty("flyoutSortBy", out var fs) && fs.ValueKind == JsonValueKind.String)
-        {
-            p.HasFlyoutSortBy = true;
-            p.FlyoutSortBy = fs.GetString();
-        }
-        if (obj.TryGetProperty("flyoutPinned", out var fp) && (fp.ValueKind == JsonValueKind.True || fp.ValueKind == JsonValueKind.False))
-        {
-            p.HasFlyoutPinned = true;
-            p.FlyoutPinned = fp.GetBoolean();
-        }
-        return p;
-    }
-
-    private static void ApplyWorkspacePatch(WorkspaceState target, PendingWorkspacePatch src)
-    {
-        if (src.HasWindowRect)
-        {
-            target.WindowX = src.WindowX;
-            target.WindowY = src.WindowY;
-            target.WindowWidth = src.WindowWidth;
-            target.WindowHeight = src.WindowHeight;
-        }
-        if (src.HasWindowState && src.WindowState != null) target.WindowState = src.WindowState;
-        if (src.HasActiveView && src.ActiveView != null) target.ActiveView = src.ActiveView;
-        if (src.GovernanceSubTab != null) target.GovernanceSubTab = src.GovernanceSubTab;
-        if (src.HasHardwareSubTab && src.HardwareSubTab != null) target.HardwareSubTab = src.HardwareSubTab;
-        if (src.HasRailCollapsed) target.RailCollapsed = src.RailCollapsed;
-        if (src.HasClusterFilter) target.ClusterFilter = src.ClusterFilter ?? "all";
-        if (src.HasCoreFilterIndex) target.CoreFilterIndex = src.CoreFilterIndex;
-        if (src.HasCameraYaw) target.CameraYaw = src.CameraYaw;
-        if (src.HasCameraPitch) target.CameraPitch = src.CameraPitch;
-        if (src.HasCameraZoom) target.CameraZoom = src.CameraZoom;
-        if (src.HasTimelineMetric && src.TimelineMetric != null) target.TimelineMetric = src.TimelineMetric;
-        if (src.HasProcessCategory && src.ProcessCategory != null) target.ProcessCategory = src.ProcessCategory;
-        if (src.HasProcessSearch) target.ProcessSearch = src.ProcessSearch ?? "";
-        if (src.HasNetDomain && src.NetDomain != null) target.NetDomain = src.NetDomain;
-        if (src.HasNetSearch) target.NetSearch = src.NetSearch ?? "";
-        if (src.HasServiceSearch) target.ServiceSearch = src.ServiceSearch ?? "";
-        if (src.HasAboutTechExpanded) target.AboutTechExpanded = src.AboutTechExpanded;
-        if (src.HasDrawerTab && src.DrawerTab != null) target.DrawerTab = src.DrawerTab;
-        if (src.HasFlyoutSortBy && src.FlyoutSortBy != null) target.FlyoutSortBy = src.FlyoutSortBy;
-        if (src.HasFlyoutPinned) target.FlyoutPinned = src.FlyoutPinned;
-    }
-
-    private void QueueWorkspacePatch(PendingWorkspacePatch patch)
-    {
-        lock (_workspaceLock)
-        {
-            _pendingWorkspacePatch ??= new PendingWorkspacePatch();
-            _pendingWorkspacePatch.MergeFrom(patch);
-        }
-    }
-
-    private void CaptureFormGeometry(bool debouncePersist)
-    {
-        if (_offscreenNoActivate || _form == null || _form.IsDisposed || !_form.IsHandleCreated)
-            return;
-        if (_form.WindowState == FormWindowState.Minimized)
-            return;
-
-        bool isMax = _form.WindowState == FormWindowState.Maximized;
-        var rect = isMax ? _form.RestoreBounds : _form.Bounds;
-        if (rect.Width <= 0 || rect.Height <= 0 || rect.X <= -30_000 || rect.Y <= -30_000)
-            return;
-
-        _lastValidNormalBounds = rect;
-        _lastWindowMaximized = isMax;
-
-        QueueWorkspacePatch(new PendingWorkspacePatch
-        {
-            HasWindowRect = true,
-            WindowX = rect.X,
-            WindowY = rect.Y,
-            WindowWidth = rect.Width,
-            WindowHeight = rect.Height,
-            HasWindowState = true,
-            WindowState = isMax ? "maximized" : "normal"
-        });
-
-        if (debouncePersist)
-            ScheduleWorkspaceDebounceSave();
-    }
-
-    private void ScheduleWorkspaceDebounceSave()
-    {
-        _uiSync.Post(_ =>
-        {
-            if (_forceClosing) return;
-            if (_workspaceDebounceTimer == null)
-            {
-                _workspaceDebounceTimer = new System.Windows.Forms.Timer { Interval = 500 };
-                _workspaceDebounceTimer.Tick += (_, _) =>
-                {
-                    _workspaceDebounceTimer?.Stop();
-                    FlushPendingWorkspaceState();
-                };
-            }
-            _workspaceDebounceTimer.Stop();
-            _workspaceDebounceTimer.Start();
-        }, null);
-    }
-
-    private void CancelWorkspaceDebounceTimer()
-    {
-        if (_workspaceDebounceTimer != null)
-        {
-            _workspaceDebounceTimer.Stop();
-            _workspaceDebounceTimer.Dispose();
-            _workspaceDebounceTimer = null;
-        }
-    }
-
-    public void FlushPendingWorkspaceState() => _ = FlushPendingWorkspaceStateAndReturn();
-
-    private WorkspaceState FlushPendingWorkspaceStateAndReturn()
-    {
-        PendingWorkspacePatch? patch;
-        lock (_workspaceLock)
-        {
-            patch = _pendingWorkspacePatch;
-            _pendingWorkspacePatch = null;
-        }
-
-        if (patch == null)
-            return _settingsStore.Load().Workspace;
-
-        var saved = _settingsStore.Update(s => ApplyWorkspacePatch(s.Workspace, patch));
-        if (!_forceClosing)
-        {
-            _uiSync.Post(_ => _onSettingsChanged(saved), null);
-        }
-        return saved.Workspace;
-    }
-
     private static string? GetOptionalString(JsonElement obj, string prop)
     {
         if (obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(prop, out var el) && el.ValueKind == JsonValueKind.String)
@@ -3234,18 +1659,29 @@ public sealed class MainConsoleHost
         return null;
     }
 
-    private void SetHardwareViewState(bool active)
+    private bool LiveViewVisible => _replayOffsetSec == 0 && !_windowMinimized &&
+        ((_state == L2LifecycleState.Active && _webViewReady && !_generation.Failed) || OutboundMessageObserverForTest != null);
+
+    // Called on the UI thread. An unchanged view (including a paused filter
+    // edit) must not obtain another preview lease or invalidate the first one.
+    private long ApplyLiveViewDemand(string view)
     {
-        if (!active)
-        {
-            Interlocked.Increment(ref _hwViewEpoch);
-            _hardwareSensorsPrimed = false;
-            _engine.SetHardwareViewActive(false);
-        }
-        else
-        {
-            _engine.SetHardwareViewActive(true);
-        }
+        bool live = LiveViewVisible;
+        SetSamplingView(live ? view : "settings");
+        string? search;
+        lock (_filterLock) search = _viewFilter.Search;
+        _engine.SetPortSearchActive(live && WantsPortSearch(view, search));
+        if (!live) _engine.SetNetworkFocus(null, 0);
+        return SetHardwareViewState(live && view == "hardware");
+    }
+
+    private long SetHardwareViewState(bool active)
+    {
+        if (_hardwareDemandActive == active) return 0;
+        _hardwareDemandActive = active;
+        long epoch = Interlocked.Increment(ref _hwViewEpoch);
+        _engine.SetHardwareViewActive(active);
+        return active ? epoch : 0;
     }
 
     private (IReadOnlyList<ProcessEntry>? Procs, long? SnapshotTicks) GetFreshLedgerSnapshot()
@@ -3263,11 +1699,6 @@ public sealed class MainConsoleHost
         try
         {
             _engine.EnsureHardwareSensorsSampledNow();
-            if (Interlocked.Read(ref _hwViewEpoch) == expectedEpoch &&
-                string.Equals(ActiveView, "hardware", StringComparison.OrdinalIgnoreCase))
-            {
-                _hardwareSensorsPrimed = true;
-            }
         }
         catch (Exception ex)
         {
@@ -3341,133 +1772,41 @@ public sealed class MainConsoleHost
         }
     }
 
-    private ReleaseUpdateService GetOrCreateUpdateService()
-    {
-        if (ReleaseUpdateServiceOverrideForTest != null)
-            return ReleaseUpdateServiceOverrideForTest;
-        return _releaseUpdateService ??= new ReleaseUpdateService(AppVersion);
-    }
-
-    internal ControlActionResult OpenReleaseUrlSafe(string? rawUrl)
-    {
-        string candidate = string.IsNullOrWhiteSpace(rawUrl)
-            ? $"https://github.com/{ReleaseUpdateService.DefaultRepo}/releases"
-            : rawUrl;
-        if (!ReleaseUpdateService.TryValidateReleaseUrl(candidate, out string validUrl))
-        {
-            return ControlActionResult.Fail("INVALID_RELEASE_URL", 0, "仅允许打开 CoreSpec 官方 GitHub Release 页面。");
-        }
-        try
-        {
-            if (OpenReleaseUrlLauncherForTest != null)
-            {
-                return OpenReleaseUrlLauncherForTest(validUrl);
-            }
-            Process.Start(new ProcessStartInfo(validUrl) { UseShellExecute = true });
-            return ControlActionResult.Success("已在浏览器中打开官方发布页面。", new { url = validUrl });
-        }
-        catch (Exception ex)
-        {
-            return ControlActionResult.Fail("OPEN_RELEASE_URL_FAILED", 0, $"打开浏览器失败：{ex.Message}");
-        }
-    }
-
-    private ControlActionResult LaunchUpdateApplierSafe(ApplyUpdatePlan plan)
-    {
-        try
-        {
-            if (LaunchUpdateApplierForTest != null)
-            {
-                return LaunchUpdateApplierForTest(plan);
-            }
-            if (!Kernel32Api.GetProcessTimes(Kernel32Api.GetCurrentProcess(), out var ct, out _, out _, out _) ||
-                ct.ToInt64() <= 0)
-            {
-                return ControlActionResult.Fail("UPDATE_LAUNCH_FAILED", 0, "无法读取当前进程创建时间，已中止自更新。");
-            }
-            long selfCt = ct.ToInt64();
-
-            var psi = new ProcessStartInfo(plan.StagedExePath)
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                WorkingDirectory = Path.GetDirectoryName(plan.StagedExePath)!
-            };
-            psi.ArgumentList.Add("--apply-update");
-            psi.ArgumentList.Add($"--target={plan.TargetExePath}");
-            psi.ArgumentList.Add($"--parent-pid={Environment.ProcessId}");
-            psi.ArgumentList.Add($"--parent-ct={selfCt}");
-            psi.ArgumentList.Add($"--expected-sha256={plan.ExpectedSha256}");
-            psi.ArgumentList.Add("--relaunch");
-
-            using var proc = Process.Start(psi);
-            if (proc == null)
-            {
-                return ControlActionResult.Fail("UPDATE_LAUNCH_FAILED", 0, "无法启动签名更新程序。");
-            }
-            return ControlActionResult.Success("已启动更新程序。", new { updaterPid = proc.Id });
-        }
-        catch (Exception ex)
-        {
-            return ControlActionResult.Fail("UPDATE_LAUNCH_FAILED", 0, $"启动更新程序失败：{ex.Message}");
-        }
-    }
-
-    private static bool TryParseProcessKey(string? key, out uint pid, out long ct)
-    {
-        pid = 0;
-        ct = 0;
-        if (string.IsNullOrWhiteSpace(key)) return false;
-
-        string trimmed = key.Trim();
-        int colon = trimmed.IndexOf(':');
-        if (colon > 0)
-        {
-            if (uint.TryParse(trimmed[..colon].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out uint p) && p > 0)
-            {
-                pid = p;
-                long.TryParse(trimmed[(colon + 1)..].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out ct);
-                return true;
-            }
-            return false;
-        }
-
-        if (uint.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out uint pidOnly) && pidOnly > 0)
-        {
-            pid = pidOnly;
-            return true;
-        }
-
-        return false;
-    }
-
     private void PushSnapshotAfterControlIfActive()
     {
         if (_replayOffsetSec > 0) return;
         PushCurrentSnapshotImmediate();
     }
 
-    private void PushSnapshotObjectIfActive(TelemetrySnapshot snap)
+    private void PushSnapshotObjectIfActive(TelemetrySnapshot snap, string activeView, BrowserGeneration generation, long revision)
     {
+        if (activeView != ActiveView || _replayOffsetSec != 0) return;
         if ((_state != L2LifecycleState.Active || !_webViewReady || _windowMinimized) && OutboundMessageObserverForTest == null)
             return;
         Interlocked.Exchange(ref _lastPushedTimelineVersion, -1);
-        string json = JsonSerializer.Serialize(new { type = "telemetry", data = snap, forceRefresh = true }, JsonOpts);
-        PostRawJsonToUi(json);
-        if (!snap.IsReplay)
-        {
-            Interlocked.CompareExchange(ref _lastPushedTimelineVersion, snap.TimelineVersion, -1);
-        }
+        string json = JsonSerializer.Serialize(new { type = "telemetry", activeView, data = snap, forceRefresh = true }, JsonOpts);
+        PostRawJsonToUi(json, generation, revision, snap.IsReplay ? null : snap.TimelineVersion);
     }
 
-    private void PushCurrentSnapshotImmediate()
+    private readonly record struct FocusDelivery(long SubscriptionId, long Epoch, bool MayReproject);
+
+    private void PushCurrentSnapshotImmediate(long? focusSubscriptionId = null, bool mayReproject = true)
     {
+        var generation = _generation;
         if ((_state != L2LifecycleState.Active || !_webViewReady || _windowMinimized) && OutboundMessageObserverForTest == null)
             return;
 
-        Interlocked.Exchange(ref _lastPushedTimelineVersion, -1);
-        var filterSnap = CloneFilterSnapshot(clearResetFlag: true);
-        int offset = _replayOffsetSec;
+        if (!focusSubscriptionId.HasValue) Interlocked.Exchange(ref _lastPushedTimelineVersion, -1);
+        TelemetryViewFilterSnapshot filterSnap;
+        int offset;
+        long replayTimestampMs, revision;
+        lock (_filterLock)
+        {
+            revision = _filterRevision;
+            filterSnap = CloneFilterSnapshot(clearResetFlag: !focusSubscriptionId.HasValue);
+            offset = _replayOffsetSec;
+            replayTimestampMs = _replayTimestampMs;
+        }
         _ = Task.Run(() =>
         {
             try
@@ -3475,9 +1814,13 @@ public sealed class MainConsoleHost
                 if ((_state != L2LifecycleState.Active || !_webViewReady || _windowMinimized) && OutboundMessageObserverForTest == null)
                     return;
                 var latestFrame = _engine.GetLatestRawFrame();
+                // First connection delivery is projection-only. It must never
+                // force a scan or turn into a paused/replay refresh.
+                if (focusSubscriptionId.HasValue && (_engine.IsPaused || offset != 0 ||
+                    latestFrame?.AllProcesses is not { Count: > 0 })) return;
                 var rawProcs = latestFrame?.AllProcesses;
                 long scanTicks = latestFrame?.ProcessScanStartTicks ?? 0;
-                if (offset == 0 && (rawProcs == null || rawProcs.Count == 0))
+                if (!_engine.IsPaused && offset == 0 && (rawProcs == null || rawProcs.Count == 0))
                 {
                     var sampled = _engine.SampleOnce(forceProcessScan: true);
                     rawProcs = sampled.AllProcesses;
@@ -3486,13 +1829,18 @@ public sealed class MainConsoleHost
                 int suspendedCount = _processCtrl.GetAliveSuspendedLedger(
                     _engine.IsPaused ? null : (rawProcs is { Count: > 0 } ? rawProcs : null),
                     _engine.IsPaused ? null : (scanTicks > 0 ? scanTicks : null)).Count;
-                var snap = _engine.BuildSnapshot(ProjectionFilter(filterSnap), offset, suspendedCount);
-                string json = JsonSerializer.Serialize(new { type = "telemetry", data = snap, forceRefresh = true }, JsonOpts);
-                PostRawJsonToUi(json);
-                if (offset == 0 && !snap.IsReplay)
+                var snap = _engine.BuildSnapshot(filterSnap, offset, suspendedCount, replayTimestampMs);
+                FocusDelivery? focus = null;
+                if (focusSubscriptionId is long id)
                 {
-                    Interlocked.CompareExchange(ref _lastPushedTimelineVersion, snap.TimelineVersion, -1);
+                    if (snap.Network.Focus is not { ConnectionsPending: false } ready || ready.SubscriptionId != id) return;
+                    focus = new FocusDelivery(id, snap.Network.FocusEpoch, mayReproject);
                 }
+                string activeView = filterSnap.ActiveView;
+                if (!generation.CanDeliverTo(_generation) || activeView != ActiveView || offset != _replayOffsetSec) return;
+                string json = JsonSerializer.Serialize(new { type = "telemetry", activeView, data = snap, forceRefresh = true }, JsonOpts);
+                PostRawJsonToUi(json, generation, revision, offset == 0 && !snap.IsReplay ? snap.TimelineVersion : null,
+                    focus: focus);
             }
             catch
             {
@@ -3500,9 +1848,48 @@ public sealed class MainConsoleHost
         });
     }
 
+    private void StopBrowserDelivery()
+    {
+        Interlocked.Increment(ref _consoleLifetime);
+        CancelCloseCheck();
+        _webViewReady = false;
+        _generation.ResetLiveFrames();
+    }
+
+    private void SetWindowMinimized(bool minimized)
+    {
+        _windowMinimized = minimized;
+        if (minimized)
+        {
+            _generation.ResetLiveFrames();
+            _engine.SetNetworkFocus(null, 0);
+            _engine.SetPortSearchActive(false);
+            // Minimizing an open window doesn't send the tray lifecycle message.
+            if (_generation.RequestedNetworkFocus.HasValue)
+                PostJsonToUi(new { type = "network.retired", focusEpoch = _engine.NetworkFocusEpoch });
+        }
+        else RestoreNetworkDemand();
+    }
+
+    private static bool IsVisibilityError(Exception ex) => ex is
+        InvalidOperationException or NotImplementedException or NotSupportedException or COMException or Win32Exception;
+
+    private static void SetMemoryTarget(WebView2? view, CoreWebView2MemoryUsageTargetLevel level)
+    {
+        try
+        {
+            if (view is { IsDisposed: false } && view.CoreWebView2 is { } core)
+                core.MemoryUsageTargetLevel = level;
+        }
+        catch (Exception ex) when (IsVisibilityError(ex))
+        {
+            // This hint isn't available on all WebView2 runtimes.
+        }
+    }
+
     private void HandleFormResizeState()
     {
-        if (_offscreenNoActivate || _form == null || _form.IsDisposed)
+        if (_offscreenNoActivate || _form == null || _form.IsDisposed || _generation.Failed)
             return;
 
         bool isMin = _form.WindowState == FormWindowState.Minimized;
@@ -3510,50 +1897,26 @@ public sealed class MainConsoleHost
         {
             if (!_windowMinimized)
             {
-                _windowMinimized = true;
+                SetWindowMinimized(true);
                 SetHardwareViewState(false);
                 _engine.SetTier1Active(false);
-                if (_state == L2LifecycleState.Active && _webView?.CoreWebView2 != null)
-                {
-                    try
-                    {
-                        _webView.CoreWebView2.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low;
-                    }
-                    catch
-                    {
-                    }
-                }
+                if (_state == L2LifecycleState.Active)
+                    SetMemoryTarget(_webView, CoreWebView2MemoryUsageTargetLevel.Low);
             }
         }
         else if (_windowMinimized)
         {
-            _windowMinimized = false;
+            SetWindowMinimized(false);
             if (_state == L2LifecycleState.Active)
             {
-                if (_webView?.CoreWebView2 != null)
-                {
-                    try
-                    {
-                        _webView.CoreWebView2.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal;
-                    }
-                    catch
-                    {
-                    }
-                }
+                SetMemoryTarget(_webView, CoreWebView2MemoryUsageTargetLevel.Normal);
                 string activeViewSnap;
                 lock (_filterLock) activeViewSnap = _activeView;
                 _engine.SetTier1Active(true);
-                SetSamplingView(activeViewSnap);
-                bool isHw = string.Equals(activeViewSnap, "hardware", StringComparison.OrdinalIgnoreCase);
-                SetHardwareViewState(isHw);
-                if (string.Equals(activeViewSnap, "network", StringComparison.OrdinalIgnoreCase))
-                {
-                    _engine.RequestImmediateConnectionRefresh();
-                }
+                long epoch = ApplyLiveViewDemand(activeViewSnap);
                 Interlocked.Exchange(ref _lastPushedTimelineVersion, -1);
-                if (isHw)
+                if (epoch != 0)
                 {
-                    long epoch = Interlocked.Increment(ref _hwViewEpoch);
                     PrimeHardwareSensorsAndPushAsync(epoch);
                 }
                 else
@@ -3564,39 +1927,17 @@ public sealed class MainConsoleHost
         }
     }
 
-    private void ScheduleInactiveMemoryTrim(long epoch)
-    {
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                await Task.Delay(2000).ConfigureAwait(false);
-                if (Interlocked.Read(ref _inactiveTrimEpoch) != epoch) return;
-                if (_forceClosing || _state == L2LifecycleState.Active || _engine.IsTier1OrFlyoutActive) return;
-
-                GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
-                GC.Collect(2, GCCollectionMode.Optimized, blocking: false, compacting: true);
-
-                if (Interlocked.Read(ref _inactiveTrimEpoch) != epoch) return;
-                if (_forceClosing || _state == L2LifecycleState.Active || _engine.IsTier1OrFlyoutActive) return;
-
-                if (_state is L2LifecycleState.Unloaded or L2LifecycleState.Suspended)
-                {
-                    Kernel32Api.SetProcessWorkingSetSizeEx(
-                        Kernel32Api.GetCurrentProcess(),
-                        unchecked((nuint)(nint)(-1)),
-                        unchecked((nuint)(nint)(-1)),
-                        0);
-                }
-            }
-            catch
-            {
-            }
-        });
-    }
-
     private void PushPendingFocusIfReady()
     {
+        if (!_webViewReady || _state != L2LifecycleState.Active ||
+            _uiReadyTcs?.Task is not { IsCompletedSuccessfully: true, Result: true }) return;
+        if (_pendingReviewTimestampMs > 0)
+        {
+            long timestampMs = _pendingReviewTimestampMs;
+            _pendingReviewTimestampMs = 0;
+            PostJsonToUi(new { type = "focusLoad", timestampMs });
+            return;
+        }
         if (!_pendingFocusPid.HasValue) return;
         uint pid = _pendingFocusPid.Value;
         long ct = _pendingFocusCreateTime;
@@ -3610,33 +1951,59 @@ public sealed class MainConsoleHost
         });
     }
 
-    private void PostControlResult(string reqId, ControlActionResult res)
+    private void PostJsonToUi(object payload, BrowserGeneration? source = null)
     {
-        PostReply(reqId, res.Ok, res.ErrorCode, res.Win32Error, res.Message, res.Data);
-    }
-
-    private void PostReply(string reqId, bool ok, string errorCode, int win32Error, string message, object? data = null)
-    {
-        PostJsonToUi(new { type = "reply", reqId, ok, errorCode, code = errorCode, win32Error, message, data });
-    }
-
-    private void PostJsonToUi(object payload)
-    {
+        if (source != null && !source.CanDeliverTo(_generation)) return;
         string json = JsonSerializer.Serialize(payload, JsonOpts);
-        PostRawJsonToUi(json);
+        PostRawJsonToUi(json, source);
     }
 
-    private void PostRawJsonToUi(string json)
+    private void PostRawJsonToUi(string json, BrowserGeneration? source = null,
+        long? revision = null, long? timelineVersion = null, LiveFrameSlot? live = null, FocusDelivery? focus = null)
     {
-        OutboundMessageObserverForTest?.Invoke(json);
+        var generation = source ?? _generation;
+        if (!generation.CanDeliverTo(_generation)) return;
+        if (revision == null) OutboundMessageObserverForTest?.Invoke(json);
+
         void Deliver()
         {
+            if (!generation.CanDeliverTo(_generation)) return;
             try
             {
-                if (_webView != null && !_webView.IsDisposed && _webView.CoreWebView2 != null)
+                if (revision == null)
                 {
-                    _webView.CoreWebView2.PostWebMessageAsJson(json);
+                    if (_webView is { IsDisposed: false }) _webView.CoreWebView2?.PostWebMessageAsJson(json);
+                    return;
                 }
+                // The worker may have finished before a filter change, but its
+                // BeginInvoke can still be queued behind that change on the STA.
+                long reproject;
+                lock (_filterLock)
+                {
+                    if (revision != _filterRevision || _windowMinimized ||
+                        ((live != null || focus.HasValue) && (_engine.IsPaused || _replayOffsetSec > 0))) return;
+                    if (focus is { } queued && queued.Epoch != _engine.NetworkFocusEpoch)
+                    {
+                        if (!queued.MayReproject || !LiveViewVisible) return;
+                        reproject = queued.SubscriptionId;
+                    }
+                    else
+                    {
+                        if (OutboundMessageObserverForTest is { } observe) observe(json);
+                        else
+                        {
+                            if (_state != L2LifecycleState.Active || !_webViewReady ||
+                                _webView is not { IsDisposed: false, CoreWebView2: { } browser }) return;
+                            browser.PostWebMessageAsJson(json);
+                        }
+                        if (timelineVersion.HasValue && revision == _filterRevision && generation.CanDeliverTo(_generation))
+                            Interlocked.Exchange(ref _lastPushedTimelineVersion, timelineVersion.Value);
+                        return;
+                    }
+                }
+                // Never relabel queued rates with a new epoch. Rebuild once,
+                // off the STA; the same subscription must still own the table.
+                PushCurrentSnapshotImmediate(reproject, mayReproject: false);
             }
             catch (Exception ex)
             {
@@ -3644,6 +2011,12 @@ public sealed class MainConsoleHost
             }
         }
 
+        if (live != null) live.Publish(revision!.Value, Deliver, DispatchToUi);
+        else DispatchToUi(Deliver);
+    }
+
+    private void DispatchToUi(Action deliver)
+    {
         // Prefer dispatching via the WebView2-owning Form's STA handle when available so messages
         // can never be stranded on a stale/non-UI SynchronizationContext.
         var form = _form;
@@ -3653,10 +2026,10 @@ public sealed class MainConsoleHost
             {
                 if (!form.InvokeRequired)
                 {
-                    Deliver();
+                    deliver();
                     return;
                 }
-                form.BeginInvoke((Action)Deliver);
+                form.BeginInvoke(deliver);
                 return;
             }
             catch
@@ -3664,20 +2037,35 @@ public sealed class MainConsoleHost
             }
         }
 
-        _uiSync.Post(_ => Deliver(), null);
+        _uiSync.Post(static state => ((Action)state!).Invoke(), deliver);
     }
 
     private void StartIdleTimer(int seconds)
     {
         CancelIdleTimer();
-        _idleDisposeTimer = new System.Windows.Forms.Timer { Interval = Math.Max(1000, seconds * 1000) };
-        _idleDisposeTimer.Tick += async (_, _) =>
+        var timer = new System.Windows.Forms.Timer { Interval = Math.Max(1000, seconds * 1000) };
+        _idleDisposeTimer = timer;
+        timer.Tick += async (_, _) =>
         {
-            CancelIdleTimer();
-            await DisposeWebViewAsync();
+            timer.Stop();
+            await _lifecycleGate.WaitAsync();
+            try
+            {
+                // A show request may have already resumed the browser while this tick waited.
+                if (CanReleaseIdleBrowser(timer, _idleDisposeTimer, _state))
+                    await DisposeWebViewLockedAsync();
+            }
+            finally
+            {
+                _lifecycleGate.Release();
+            }
         };
-        _idleDisposeTimer.Start();
+        timer.Start();
     }
+
+    internal static bool CanReleaseIdleBrowser(System.Windows.Forms.Timer fired,
+        System.Windows.Forms.Timer? current, L2LifecycleState state) =>
+        ReferenceEquals(fired, current) && state == L2LifecycleState.Suspended;
 
     private void CancelIdleTimer()
     {
@@ -3691,14 +2079,91 @@ public sealed class MainConsoleHost
 
     private void OnBrowserProcessExited(object? sender, CoreWebView2BrowserProcessExitedEventArgs e)
     {
-        if (ReferenceEquals(sender, _env))
-            _webViewReady = false;
+        if (_env == null || !ReferenceEquals(sender, _env) ||
+            (_browserPid != 0 && e.BrowserProcessId != _browserPid)) return;
         _browserExitTcs?.TrySetResult(true);
+        MarkBrowserFailed(_generation);
+    }
+
+    private void MarkBrowserFailed(BrowserGeneration generation)
+    {
+        if (!generation.TryFail(_generation, _state)) return;
+        StopBrowserDelivery();
+        _uiReadyTcs?.TrySetResult(false);
+        // WebView2 event handlers must return before disposing the controller.
+        _uiSync.Post(async _ =>
+        {
+            await _lifecycleGate.WaitAsync();
+            try
+            {
+                if (_forceClosing || !ReferenceEquals(generation, _generation)) return;
+                if (_state == L2LifecycleState.Suspended)
+                {
+                    await DisposeWebViewLockedAsync();
+                    return;
+                }
+                if (!generation.CanOfferRetry(_generation, _state, _forceClosing)) return;
+                _engine.SetTier1Active(false);
+                _engine.SetNetworkFocus(null, 0);
+                SetHardwareViewState(false);
+                if (_form is not { IsDisposed: false, Visible: true } form) return;
+                if (_webView != null)
+                {
+                    try { _webView.Dispose(); } catch { }
+                    _webView = null;
+                }
+                Task Reopen() => OpenConsoleAsync(null, 0, generation);
+                AttachRetryButton(form, () => OpenFeedback?.ObserveAsync(Reopen) ?? Reopen(),
+                    ex => _logger.Warn("WebView2", $"Reopen failed: {ex.Message}"));
+            }
+            catch (Exception ex)
+            {
+                _logger.Warn("WebView2", $"Could not prepare recovery: {ex.Message}");
+            }
+            finally
+            {
+                _lifecycleGate.Release();
+            }
+        }, null);
+    }
+
+    internal static Button AttachRetryButton(Form form, Func<Task> reopen, Action<Exception> logFailure)
+    {
+        // An in-place WinForms control works even without a functioning browser.
+        // Never call Show, Activate, Focus or restore a minimized form here.
+        var panel = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 1,
+            BackColor = form.BackColor
+        };
+        panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        panel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        var retry = new Button
+        {
+            Anchor = AnchorStyles.None, AutoSize = true, Padding = new Padding(14, 8, 14, 8),
+            Text = "主控台连接已中断，重新打开主控台 (&R)",
+            AccessibleName = "重新打开主控台",
+            AccessibleDescription = "主控台连接已中断。按 Enter 重新打开。",
+            UseVisualStyleBackColor = true
+        };
+        retry.Click += async (_, _) =>
+        {
+            if (!retry.Enabled || retry.IsDisposed) return;
+            retry.Enabled = false;
+            try { await reopen(); }
+            catch (Exception ex) { logFailure(ex); }
+        };
+        panel.Controls.Add(retry, 0, 0);
+        form.Controls.Add(panel);
+        form.Controls.SetChildIndex(panel, 0);
+        form.AcceptButton = retry;
+        return retry;
     }
 
     private async Task DisposeWebViewLockedAsync()
     {
-        _webViewReady = false;
+        _suspension = null;
+        StopBrowserDelivery();
         _windowMinimized = false;
         CancelIdleTimer();
         CaptureFormGeometry(debouncePersist: false);
@@ -3746,11 +2211,7 @@ public sealed class MainConsoleHost
         _browserPid = 0;
         _engine.SetOwnedWebViewBrowserPid(0);
         _state = L2LifecycleState.Unloaded;
-        _logger.Info("WebView2", $"Fully unloaded browserPid={pidToWait} and returned to Unloaded state.");
-        if (!_forceClosing)
-        {
-            ScheduleInactiveMemoryTrim(Interlocked.Increment(ref _inactiveTrimEpoch));
-        }
+        _logger.Info("WebView2", $"Released controller for browserPid={pidToWait}; host state=Unloaded.");
     }
 
     private async Task WaitForBrowserExitLockedAsync(uint pidOverride = 0)
@@ -3762,25 +2223,15 @@ public sealed class MainConsoleHost
             await Task.WhenAny(tcs.Task, Task.Delay(3500));
         }
 
-        // PID exit polling fallback guarantees file locks in UserDataFolder are fully released
+        // Bounded grace for UDF locks. A host state transition alone does
+        // not certify exit of all descendants. Diagnostics verify separately.
         if (pid != 0)
         {
             var sw = Stopwatch.StartNew();
-            while (sw.ElapsedMilliseconds < 2500)
-            {
-                bool alive = false;
-                try
-                {
-                    using var p = Process.GetProcessById((int)pid);
-                    alive = !p.HasExited;
-                }
-                catch
-                {
-                    alive = false;
-                }
-                if (!alive) break;
+            while (IsPidAlive(pid) && sw.ElapsedMilliseconds < 2500)
                 await Task.Delay(80);
-            }
+            if (sw.ElapsedMilliseconds >= 2500)
+                _logger.Warn("WebView2", $"Browser exit not confirmed in time: pid={pid}.");
         }
     }
 
@@ -3849,6 +2300,21 @@ public sealed class MainConsoleHost
         public ConsoleWindowForm(bool noActivate)
         {
             _noActivate = noActivate;
+        }
+
+        // The desktop snap region includes the non-client frame; use outer logical size.
+        internal static Size MinimumForScreen(double scale, Rectangle workArea) =>
+            new(Math.Min((int)Math.Round(760 * scale), workArea.Width),
+                Math.Min((int)Math.Round(560 * scale), workArea.Height));
+
+        protected override void WndProc(ref Message m)
+        {
+            const int WM_DPICHANGED = 0x02E0;
+            base.WndProc(ref m);
+            // Run after WinForms rescales the old minimum, including when moving
+            // back from a display where the available area capped the minimum.
+            if (m.Msg == WM_DPICHANGED && !_noActivate && !IsDisposed)
+                MinimumSize = MinimumForScreen(DeviceDpi / 96.0, Screen.FromControl(this).WorkingArea);
         }
 
         protected override bool ShowWithoutActivation => _noActivate;

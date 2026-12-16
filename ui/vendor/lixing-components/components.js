@@ -1,7 +1,7 @@
 /* Generated from definitions.json sha256=54a4d1840caada7b1238fa916a533a549854f7540e83cabdb1ce53269c110147 and src/web/runtime.js */
 (() => {
 "use strict";
-const componentVersion = "0.3.2";
+const componentVersion = "0.3.3";
 const componentDigest = "54a4d1840caada7b1238fa916a533a549854f7540e83cabdb1ce53269c110147";
 const componentDefinitions = {"schema":1,"designVersion":"3.0.0","focus":{"width":3,"offset":3,"role":"focus","selectedRole":"focusOnSelection"},"components":{"C01":{"parts":["bar","title","minimize","maximize","restore","close"],"geometry":{"height":"target.default","buttonWidth":"space.12","titleInset":"space.4","icon":"icon.min"},"states":{"default":{"fill":"surface","edge":"border","text":"text"},"inactive":{"text":"textMuted"},"closeHover":{"fill":"danger","text":"onDanger"}},"interaction":{"effect":"requestWindowCommand","keys":{"activate":["Enter","Space"]},"hostOwnsWindowState":true,"dragRegionExcludesCommands":true},"motion":{"bar":"instant"}},"C02":{"parts":["icon","label"],"geometry":{"height":"target.default","radius":"radius.md","border":1,"paddingInline":"space.4","paddingBlock":"space.2","gap":"space.2","icon":"icon.default","persistentEdge":3,"underlineOffsetEm":0.16,"pressedInset":1},"states":{"default":{"fill":"surface","text":"text","edge":"borderControl","hover":"controlHover","pressed":"controlPressed","focus":"focus"},"disabled":{"fill":"disabledFill","text":"disabledText","edge":"disabledEdge"}},"interaction":{"keys":{"activate":["Enter","Space"]},"effect":"invokeOnce","toggleEffect":"requestOppositeOnce","statePriority":["disabled","pressed","hover","default"],"focusIndependent":true},"variants":{"primary":{"fill":"accentFill","text":"onAccentFill","edge":"accentEdge","hover":"primaryHover","pressed":"primaryPressed","focus":"onAccentFill"},"quiet":{"fill":"transparent","text":"text","edge":"transparent","hover":"controlHover","pressed":"controlPressed","focus":"focus"},"danger":{"fill":"surface","text":"danger","edge":"danger","hover":"controlHover","pressed":"controlPressed","pointerFill":"danger","pointerText":"onDanger","focus":"focus"},"selected":{"fill":"selection","text":"onSelection","edge":"accentEdge","hover":"selectionHover","pressed":"selectionPressed","focus":"focusOnSelection"}},"motion":{"icon":"instant"}},"C03":{"parts":["indicator","label","content"],"geometry":{"height":"target.default","radius":"radius.md","border":1,"paddingInline":"space.3","paddingBlock":"space.2","gap":"space.2","indicator":"icon.min"},"states":{"default":{"fill":"surface","text":"text","edge":"borderControl","hover":"controlHover","pressed":"controlPressed","focus":"focus"},"disabled":{"fill":"disabledFill","text":"disabledText","edge":"disabledEdge"}},"interaction":{"keys":{"activate":["Enter","Space"]},"effect":"toggleExpanded","focusOnClose":"trigger"},"motion":{"indicator":"control","content":"panel"}},"C04":{"parts":["trigger","indicator","sidebar"],"geometry":{"width":"target.default","height":88,"padding":"space.2","radius":"radius.md","border":1,"indicator":"icon.min"},"states":{"default":{"fill":"surface","edge":"borderControl","text":"text"}},"interaction":{"effect":"toggleSidebar","keys":{"activate":["Enter","Space"]},"focusOnClose":"trigger","sides":["left","right"]},"motion":{"indicator":"control","sidebar":"panel"}},"C05":{"parts":["label","input","hint","error"],"geometry":{"height":"target.default","radius":"radius.md","border":1,"paddingInline":"space.3","paddingBlock":"space.2","gap":"space.2"},"states":{"default":{"fill":"surface","text":"text","edge":"borderControl","hover":"controlHover","pressed":"controlPressed","focus":"focus"},"invalid":{"edge":"danger"},"disabled":{"fill":"disabledFill","text":"disabledText","edge":"disabledEdge"}},"interaction":{"effect":"editText","preserveDraft":true},"motion":{"label":"instant"}},"C06":{"parts":["label","select","indicator","optionGroup"],"geometry":{"height":"target.default","paddingInline":"space.3","paddingBlock":"space.2","gap":"space.2","indicator":"icon.min","endInset":36,"radius":"radius.md","border":1},"states":{"default":{"fill":"surface","edge":"borderControl","text":"text"}},"interaction":{"effect":"selectNativeOption","nativeKeyboard":true,"preserveCancel":true},"motion":{"label":"instant"}},"C07":{"parts":["label","track","thumb","value"],"geometry":{"height":"target.default","track":"space.1","thumb":"icon.default","thumbBorder":2,"compactHeight":32,"touchHeight":"target.comfortable"},"states":{"default":{"track":"borderControl","thumb":"surfaceRaised","thumbEdge":"accentEdge"},"hover":{"thumb":"controlHover"},"pressed":{"thumb":"controlPressed"},"disabled":{"track":"disabledEdge","thumb":"disabledFill"}},"interaction":{"keys":{"step":["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"],"boundary":["Home","End"]},"effect":"updateValueDirectly"},"motion":{"label":"instant"}},"C08":{"parts":["edge","icon","message","action"],"geometry":{"radius":"radius.md","border":1,"toneEdge":3,"paddingInline":"space.3","paddingBlock":"space.2","gap":"space.2"},"states":{"info":{"edge":"info"},"success":{"edge":"success"},"warning":{"edge":"warning"},"danger":{"edge":"danger"},"default":{"fill":"surface","text":"text","border":"border"}},"motion":{"edge":"instant"}},"C09":{"parts":["currentMark","icon","label"],"geometry":{"height":"target.default","radius":"radius.md","border":1,"paddingInline":"space.3","paddingBlock":"space.2","gap":"space.1","contentGap":"space.2","marker":3,"icon":"icon.default"},"states":{"default":{"fill":"transparent","text":"text","edge":"transparent","hover":"controlHover","pressed":"controlPressed","focus":"focus"},"current":{"fill":"selection","text":"onSelection","edge":"transparent","hover":"selectionHover","pressed":"selectionPressed","focus":"focusOnSelection","marker":"onSelection"},"disabled":{"fill":"disabledFill","text":"disabledText","edge":"disabledEdge","marker":"disabledText"}},"interaction":{"keys":{"activate":["Enter","Space"]},"effect":"navigate","currentSeparateFromFocus":true},"motion":{"currentMark":"instant"}},"C10":{"parts":["title","content","actions","popover"],"geometry":{"radius":"radius.lg","border":1,"padding":"space.4"},"states":{"default":{"fill":"surface","text":"text","edge":"border"},"raised":{"fill":"surfaceRaised","text":"text","edge":"border"}},"motion":{"popover":"panel"}},"C11":{"parts":["icon","label","focusRing"],"geometry":{"icon":"icon.default","indicator":"icon.min","height":"target.default","focusWidth":3,"focusOffset":3},"states":{"focus":{"edge":"focus"}},"interaction":{"effect":"exposeOneNamedAction","keys":{"activate":["Enter","Space"]},"decorativeIconHidden":true},"motion":{"icon":"instant"}},"C12":{"parts":["trigger","value","indicator","popup","option","optionLabel","selectedMark"],"geometry":{"height":"target.default","radius":"radius.md","border":1,"paddingInline":"space.3","paddingBlock":"space.2","gap":"space.2","indicator":"icon.min","popupPadding":"space.2","popupRadius":"radius.lg","visibleRows":6,"anchorGap":"space.1","workMargin":"space.4","innerFocus":2},"states":{"default":{"fill":"surface","text":"text","edge":"borderControl","hover":"controlHover","pressed":"controlPressed","focus":"focus"},"popup":{"fill":"surfaceRaised","edge":"border"},"option":{"fill":"transparent","text":"text","edge":"transparent","hover":"controlHover","pressed":"controlPressed"},"selected":{"fill":"selection","text":"onSelection","edge":"accentEdge","hover":"selectionHover","pressed":"selectionPressed","focus":"focusOnSelection"},"active":{"edge":"focus","fill":"surface"},"selectedActive":{"edge":"focusOnSelection"},"disabled":{"fill":"disabledFill","text":"disabledText","edge":"disabledEdge"}},"interaction":{"keys":{"activate":["Enter","Space"],"open":["ArrowDown","ArrowUp","F4"],"move":["ArrowDown","ArrowUp"],"boundary":["Home","End"],"page":["PageUp","PageDown"],"cancel":["Escape"],"leave":["Tab"]},"prefixMilliseconds":500,"cancelKeepsValue":true,"selectionSeparateFromActivity":true,"skipDisabled":true,"commit":"activeOptionOnce","focusOnCancel":"trigger","focusOnTab":"continueTraversal","triggerPointerEffect":"toggleOnRelease","outsidePressEffect":"dismissAndPassThrough"},"motion":{"indicator":"control","popup":"panel"}},"C13":{"parts":["list","term","value","unit"],"geometry":{"labelEm":0.875,"valueEm":1,"gap":"space.2","rowGap":"space.3"},"states":{"default":{"term":"textMuted","value":"text"}},"interaction":{"effect":"presentKeyValue","preserveZero":true,"wrapLongValues":true},"motion":{"list":"instant"}},"C14":{"parts":["entry","icon","title","description"],"geometry":{"height":"target.default","paddingBlock":"space.3","paddingInline":"space.4","icon":"icon.default","indicator":"icon.min","radius":"radius.md","border":1},"states":{"default":{"fill":"surface","edge":"borderControl","text":"text"}},"interaction":{"effect":"navigateOrInvoke","keys":{"activate":["Enter","Space"]},"secondaryActionOutside":true},"motion":{"entry":"instant"}},"C15":{"parts":["heading","title","description","actions"],"geometry":{"title":24,"description":14,"gap":"space.2","actionGap":"space.4","bodyGap":"space.6"},"states":{"default":{"title":"text","description":"textMuted"}},"interaction":{"effect":"identifyPage","wrapActions":true},"motion":{"heading":"instant"}},"C16":{"parts":["form","status","submit","revert"],"geometry":{"gap":"space.2","editorGap":"space.4","height":"target.default"},"states":{"default":{"text":"text"},"error":{"text":"danger"},"pending":{"text":"textMuted"}},"interaction":{"effect":"submitOrRevertDraft","keys":{"activate":["Enter","Space"]},"preventDuplicateSubmit":true,"preserveFailedDraft":true},"motion":{"form":"instant"}},"C17":{"parts":["trigger","menu","item","separator"],"geometry":{"height":"target.default","paddingInline":"space.3","panelPadding":"space.2","panelRadius":"radius.lg"},"states":{"default":{"fill":"surface","text":"text","edge":"border"},"disabled":{"fill":"disabledFill","text":"disabledText","edge":"disabledEdge"}},"interaction":{"keys":{"move":["ArrowUp","ArrowDown"],"activate":["Enter","Space"],"cancel":["Escape"],"submenus":["ArrowLeft","ArrowRight"]},"focusOnCancel":"trigger","nativeMenu":true},"motion":{"menu":"panel"}},"C18":{"parts":["mark","label"],"geometry":{"height":"target.default","marker":18,"markerRadius":"radius.sm","gap":"space.2"},"states":{"default":{"fill":"surface","edge":"borderControl","text":"text"},"selected":{"fill":"choiceFill","edge":"accentEdge","mark":"onChoiceFill"},"mixed":{"fill":"choiceFill","edge":"accentEdge","mark":"onChoiceFill"},"disabled":{"fill":"disabledFill","text":"disabledText","edge":"disabledEdge"}},"interaction":{"keys":{"toggle":["Space"]},"effect":"toggleChecked"},"motion":{"mark":"control"}},"C19":{"parts":["label","track","knob"],"geometry":{"height":"target.default","trackWidthEm":2.25,"trackHeightEm":1.25,"knobEm":0.75,"border":1,"radius":"radius.pill"},"states":{"default":{"edge":"borderControl","knob":"text"},"on":{"edge":"accentEdge","fill":"choiceFill","knob":"onChoiceFill"},"disabled":{"fill":"disabledFill","text":"disabledText","edge":"disabledEdge"}},"interaction":{"keys":{"toggle":["Enter","Space"]},"effect":"toggleChecked","appliesImmediately":true},"motion":{"knob":"control"}},"C20":{"parts":["mark","label"],"geometry":{"height":"target.default","radius":"radius.md","border":1,"paddingInline":"space.3","paddingBlock":"space.2","gap":"space.2","mark":18,"dot":10,"focusOffset":2},"states":{"default":{"fill":"transparent","text":"text","edge":"borderControl","hover":"controlHover","pressed":"controlPressed","focus":"focus","markFill":"surface","markEdge":"borderControl"},"selected":{"fill":"selection","text":"onSelection","edge":"accentEdge","hover":"selectionHover","pressed":"selectionPressed","focus":"focusOnSelection","markFill":"surface","markEdge":"accentEdge","dotFill":"choiceFill","dotEdge":"onChoiceFill"},"disabled":{"fill":"disabledFill","text":"disabledText","edge":"disabledEdge","markFill":"disabledFill","markEdge":"disabledEdge","dotFill":"disabledText","dotEdge":"disabledText"}},"interaction":{"keys":{"move":["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"],"activate":["Enter","Space"]},"effect":"selectValue","nullable":true,"manualActivation":true},"motion":{"mark":"control"}},"C21":{"parts":["label","editor","suggestionTrigger","hint","error","popup"],"geometry":{"height":"target.default","radius":"radius.md","border":1,"paddingInline":"space.3","paddingBlock":"space.2","gap":"space.2","triggerWidth":"target.default"},"states":{"default":{"fill":"surface","text":"text","edge":"borderControl","hover":"controlHover","pressed":"controlPressed","focus":"focus"},"invalid":{"edge":"danger"},"disabled":{"fill":"disabledFill","text":"disabledText","edge":"disabledEdge"}},"interaction":{"keys":{"open":["F4","ArrowDown","ArrowUp"],"commit":["Enter"],"restore":["Escape"]},"popup":"C12","preserveDraftUntilCommit":true,"openOnFocus":true,"multiTermAnd":true},"motion":{"popup":"panel"}},"C22":{"parts":["label","field","swatch","popup","day"],"geometry":{"height":"target.default","paddingInline":"space.3","radius":"radius.md","border":1,"swatchWidth":80},"states":{"default":{"fill":"surface","edge":"borderControl","text":"text"},"selected":{"fill":"selection","text":"onSelection","edge":"accentEdge"}},"interaction":{"effect":"chooseDateTimeOrColor","keys":{"grid":["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"],"cancel":["Escape"]},"preserveValueOnCancel":true,"distinguishTodayAndSelection":true},"motion":{"label":"instant"}},"C23":{"parts":["label","editor","decrement","increment","unit","error"],"geometry":{"height":"target.default","gap":"space.2","paddingInline":"space.3","radius":"radius.md","border":1},"states":{"default":{"fill":"surface","edge":"borderControl","text":"text"},"invalid":{"edge":"danger"},"disabled":{"fill":"disabledFill","edge":"disabledEdge","text":"disabledText"}},"interaction":{"effect":"stepBoundedNumber","keys":{"step":["ArrowUp","ArrowDown"],"activate":["Enter","Space"]},"preserveInvalidDraft":true,"repeatOnHold":true},"motion":{"label":"instant"}},"C24":{"parts":["zone","picker","files","remove","status"],"geometry":{"height":"target.default","padding":"space.4","radius":"radius.lg","border":1},"states":{"default":{"fill":"surface","edge":"border","text":"text"},"dragOver":{"fill":"selection","edge":"accentEdge","text":"onSelection"}},"interaction":{"effect":"receiveFiles","keys":{"activate":["Enter","Space"]},"nativePicker":true,"acceptIsHint":true},"motion":{"zone":"instant"}},"C25":{"parts":["tab","label","selectedMark","panel"],"geometry":{"height":"target.default","radius":"radius.md","border":1,"paddingInline":"space.3","paddingBlock":"space.2","gap":"space.1","selectedEdge":3,"panelGap":"space.3"},"states":{"default":{"fill":"transparent","text":"text"},"selected":{"edge":"accentEdge","text":"text"},"disabled":{"fill":"disabledFill","text":"disabledText","edge":"disabledEdge"}},"interaction":{"keys":{"move":["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"],"boundary":["Home","End"],"activate":["Enter","Space"]},"effect":"selectPanel","focusIndependent":true},"motion":{"selectedMark":"control"}},"C26":{"parts":["navigation","list","link","current","separator"],"geometry":{"height":"target.default","gap":"space.2","radius":"radius.md"},"states":{"default":{"text":"link"},"current":{"text":"text"}},"interaction":{"effect":"navigatePathOrPage","keys":{"navigate":["Enter"]},"current":"page"},"motion":{"navigation":"instant"}},"C27":{"parts":["tree","item","branch","indicator","summary","content"],"geometry":{"height":"target.default","indent":"space.4","paddingInline":"space.3","paddingBlock":"space.2","indicator":"icon.min","radius":"radius.md","border":1},"states":{"default":{"text":"text","edge":"transparent"},"selected":{"fill":"selection","text":"onSelection","edge":"accentEdge"}},"interaction":{"effect":"browseHierarchy","keys":{"move":["ArrowUp","ArrowDown"],"boundary":["Home","End"],"branch":["ArrowLeft","ArrowRight"],"activate":["Enter","Space"]},"focusIndependent":true,"accordion":{"single":true,"scrollOnExpand":"nearest"}},"motion":{"indicator":"control","branch":"panel","content":"panel"}},"C28":{"parts":["collection","item","title","details","actions"],"geometry":{"gap":"space.3","cardMinWidth":240,"padding":"space.4","radius":"radius.lg","border":1},"states":{"default":{"fill":"surface","edge":"border","text":"text"}},"interaction":{"effect":"browseCollection","linkAndActionsSeparate":true,"reflowToSingleColumn":true},"motion":{"collection":"instant"}},"C29":{"parts":["scrim","panel","title","content","actions"],"geometry":{"maxWidth":480,"workMargin":"space.4","padding":"space.6","radius":"radius.lg","border":1},"states":{"default":{"fill":"surfaceRaised","edge":"border","text":"text"},"modal":{"fill":"scrim"}},"interaction":{"effect":"resolveOrDismiss","keys":{"traverse":["Tab"],"cancel":["Escape"]},"trapModalFocus":true,"restoreFocus":true,"drawerSides":["right","bottom"]},"motion":{"panel":"panel","scrim":"panel"}},"C30":{"parts":["trigger","tooltip"],"geometry":{"maxWidth":256,"gap":8,"paddingBlock":"space.1","paddingInline":"space.2","radius":"radius.sm","border":1},"states":{"default":{"fill":"surfaceRaised","edge":"border","text":"text"}},"interaction":{"effect":"describeTrigger","keys":{"dismiss":["Escape"]},"singleton":true,"hoverDelayMilliseconds":450,"hoverable":true,"focusStaysOnTrigger":true},"motion":{"tooltip":"control"}},"C31":{"parts":["status","message","dismiss"],"geometry":{"radius":"radius.md","border":1,"toneEdge":3,"paddingInline":"space.3","paddingBlock":"space.2","gap":"space.2"},"states":{"info":{"edge":"info"},"success":{"edge":"success"},"warning":{"edge":"warning"},"danger":{"edge":"danger"},"default":{"fill":"surface","text":"text","border":"border"}},"interaction":{"effect":"announceResult","persistentWhenActionRequired":true,"nativeTransientMessage":true},"motion":{"status":"panel"}},"C32":{"parts":["label","track","fill"],"geometry":{"height":"space.2","border":1,"radius":"radius.pill"},"states":{"default":{"track":"dataTrack","fill":"progressFill","edge":"borderControl"}},"interaction":{"effect":"displayTaskProgress","indeterminateWhenTotalUnknown":true},"motion":{"fill":"control"}},"C33":{"parts":["steps","step","number","label"],"geometry":{"numberEm":1.5,"gap":"space.2","stepGap":"space.4","border":1,"radius":"radius.pill"},"states":{"default":{"fill":"surface","edge":"borderControl","text":"text"},"current":{"fill":"selection","text":"onSelection","edge":"accentEdge"}},"interaction":{"effect":"indicateOrNavigateStep","current":"step","focusNewStep":true},"motion":{"steps":"instant"}},"C34":{"parts":["heading","row","cell"],"geometry":{"paddingInline":"space.3","paddingBlock":"space.2","divider":1,"hoverEdge":1,"pressedEdge":2,"focusInset":3,"markerInset":7,"marker":3,"markerGap":"space.2"},"states":{"default":{"fill":"surface","text":"text","divider":"border","hover":"controlHover","pressed":"controlPressed","interactionEdge":"borderControl","focus":"focus","pressedFocus":"accentEdge"},"heading":{"fill":"surfaceRaised","text":"text"},"selected":{"fill":"selection","text":"onSelection","edge":"accentEdge","hover":"selectionHover","pressed":"selectionPressed","focus":"focusOnSelection","interactionEdge":"onSelection","marker":"onSelection","pressedFocus":"focusOnSelection"}},"interaction":{"effect":"compareRows","numericAlignment":"end","stickyHeader":true},"motion":{"heading":"instant"}},"C35":{"parts":["chip","avatar","label","remove"],"geometry":{"paddingBlock":"space.1","paddingInline":"space.2","textEm":0.875,"avatarEm":2,"height":"target.default","border":1,"radius":"radius.pill"},"states":{"default":{"fill":"surfaceRaised","edge":"border","text":"text"}},"interaction":{"effect":"identifyOrRemove","keys":{"activate":["Enter","Space"]},"restoreFocusAfterRemove":true},"motion":{"chip":"instant"}},"C36":{"parts":["divider","scroll","primary","separator","secondary"],"geometry":{"divider":1,"dividerGap":"space.3","gap":"space.2","handle":"target.default","line":2},"states":{"default":{"edge":"borderControl"},"focus":{"edge":"focus"}},"interaction":{"effect":"resizePrimaryPane","keys":{"step":["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"],"boundary":["Home","End"]},"directManipulation":true,"clickAlternative":true},"motion":{"divider":"instant"}},"C37":{"parts":["readout","value","unit","freshness"],"geometry":{"paddingBlock":"space.2","paddingInline":"space.3","gap":"space.1","valueEm":2,"unitEm":0.875,"border":1,"radius":"radius.md"},"states":{"default":{"fill":"surface","edge":"borderControl","text":"text"},"stale":{"text":"textMuted"}},"interaction":{"effect":"displayLiveMeasurement","noFramewiseAnnouncements":true},"motion":{"readout":"instant"}},"C38":{"parts":["label","track","fill","value"],"geometry":{"heightEm":1,"border":1,"radius":"radius.pill"},"states":{"default":{"track":"dataTrack","fill":"meterFill","edge":"borderControl"},"warning":{"fill":"warning"},"danger":{"fill":"danger"}},"interaction":{"effect":"displayMeasuredValue","missingDistinctFromZero":true,"sparklineBreakOnGap":true},"motion":{"label":"instant"}},"C39":{"parts":["list","item","handle","up","down","live"],"geometry":{"gap":"space.2","padding":"space.2","height":"target.default","icon":"icon.default","border":1,"radius":"radius.md","dropEdge":2},"states":{"default":{"fill":"surface","edge":"border","text":"text"},"dropTarget":{"edge":"accentEdge"}},"interaction":{"effect":"moveItemByIdentity","keys":{"move":["ArrowUp","ArrowDown"],"cancel":["Escape"]},"clickAlternative":true,"preserveFocus":true},"motion":{"handle":"instant","item":"panel"}},"C40":{"parts":["dialog","editor","results","command","empty"],"geometry":{"maxWidth":480,"padding":"space.6","gap":"space.2","height":"target.default","radius":"radius.lg","border":1},"states":{"default":{"fill":"surfaceRaised","edge":"border","text":"text"},"active":{"fill":"selection","text":"onSelection","edge":"accentEdge"}},"interaction":{"effect":"filterAndInvokeCommand","keys":{"move":["ArrowUp","ArrowDown"],"boundary":["Home","End"],"execute":["Enter"],"cancel":["Escape"]},"modal":"C29","visibleEntry":true},"motion":{"dialog":"panel"}}}};
 const motionTokens = {"model":"damped-spring","spring":{"control":{"mass":1,"stiffness":900,"dampingRatio":1},"panel":{"mass":1,"stiffness":400,"dampingRatio":1},"expressive":{"mass":1,"stiffness":225,"dampingRatio":0.85}},"rest":{"displacement":0.001,"speed":0.001},"reduced":"Set target immediately and clear velocity; react to preference changes during motion"};
@@ -176,7 +176,10 @@ function createMotion(view, matchMedia) {
     const media = view.matchMedia("(prefers-reduced-motion: reduce)");
     const preference = new view.EventTarget();
     Object.defineProperty(preference, "matches", {get: () => media.matches || reducedDocuments.has(doc)});
-    const notify = () => preference.dispatchEvent(new view.Event("change"));
+    const notify = () => {
+      preference.dispatchEvent(new view.Event("change"));
+      if (preference.matches && state.disclosure?.scrolling) state.disclosure.reveal();
+    };
     const items = new Set();
     const dialogs = [];
     const lifetime = new view.AbortController();
@@ -213,6 +216,18 @@ function createMotion(view, matchMedia) {
     listen(view, "resize", position);
     listen(view, "scroll", position, true);
     listen(media, "change", notify);
+    // A delayed fold or an async content update must not take the reader back
+    // after they have moved on. A native scroll event alone is not user input.
+    const releaseReveal = () => state.disclosure?.cancelScroll();
+    for (const type of ["wheel", "touchmove", "pointerdown"]) listen(doc, type, releaseReveal, true);
+    listen(doc, "focusin", event => {
+      const active = state.disclosure;
+      if (active && !active.button.contains(event.target) && !active.content.contains(event.target)) releaseReveal();
+    }, true);
+    listen(doc, "keydown", event => {
+      if (["ArrowUp","ArrowDown","PageUp","PageDown","Home","End","Tab","Escape"," "].includes(event.key))
+        releaseReveal();
+    }, true);
     state = {
       items, dialogs, modalExit: null, activeTooltip: null, pendingTooltip: null,
       motion: createMotion(view, () => preference), users: 0,
@@ -286,7 +301,7 @@ function createMotion(view, matchMedia) {
 
   const exitSheets = new WeakMap();
   const liveStyle = /^(?:animation|transition|view-transition|scroll-timeline|view-timeline)(?:-|$)/;
-  const surfacePlacement = /^(?:inset|margin)(?:-|$)|^(?:position|top|right|bottom|left|width|height|inline-size|block-size|opacity|translate|scale)$/;
+  const surfacePlacement = /^(?:inset|margin)(?:-|$)|^(?:position|top|right|bottom|left|width|height|inline-size|block-size|opacity|translate|scale|zoom)$/;
   const snapshotChanges = (original, copy, placementOwned = false) => {
     const changes = [];
     for (const property of original) {
@@ -301,7 +316,7 @@ function createMotion(view, matchMedia) {
     for (const [property, value] of entries) style.setProperty(property, value, priority);
   };
 
-  function mirrorSurface(source, copy, {visualRoot = copy, generatedRows = false} = {}) {
+  function mirrorSurface(source, copy, {visualRoot = copy, generatedRows = false, selfStyled = false} = {}) {
     // Choice rows are generated by the library and keep their classes and state in the
     // same portal. Only the surface box and scroll need capture on this hot path.
     const originals = generatedRows ? [source] : [source, ...elements(source, "*")];
@@ -313,6 +328,15 @@ function createMotion(view, matchMedia) {
     const pseudoRules = [];
     for (const [index, node] of originals.entries()) {
       const visual = visuals[index];
+      // An opt-in surface uses the same class selectors in and outside the
+      // top layer. cloneNode already has its styles, but not its scroll state,
+      // live selections or canvas bitmap. Read these together before writing.
+      if (selfStyled) {
+        const top = node.scrollTop, left = node.scrollLeft;
+        if (top || left || node.tagName === "SELECT" || node.tagName === "CANVAS")
+          updates.push({node, visual, styles: [], top, left});
+        continue;
+      }
       const {top, left, right, bottom, width, height} = node.getBoundingClientRect();
       // IDs and form attributes are intentionally absent on the inert copy. Capture only
       // differences that can affect the visible surface, before writing any of them.
@@ -366,18 +390,29 @@ function createMotion(view, matchMedia) {
       this.node = node;
       this.paint = paint;
       this.value = this.target = initial;
-      this.animation = owner.spring(id, part, initial, value => {
+      this.start = from => owner.spring(id, part, from, value => {
         this.value = value;
         const shown = this.target ? this.node : this.copy;
         if (shown) paint(shown, clamp(value, 0, 1), value === this.target);
         if (!this.target && value === 0) this.clear();
       });
+      this.animation = this.start(initial);
     }
-    show(value, copy) {
+    show(value, copy, animate = true) {
       const target = Number(value);
-      if (target === this.target) return;
+      if (this.owner.listeners.signal.aborted) return this.clear();
+      if (target === this.target && animate) return;
+      const reversing = this.value !== this.target;
       this.clear();
       this.target = target;
+      // A reversal starts at the last *painted* position. Advancing a stale
+      // spring through the time spent laying out a copy would first move it
+      // further in the old direction, especially when closing during entry.
+      if (!animate || reversing) {
+        this.owner.stop(this.animation);
+        this.animation = this.start(animate ? clamp(this.value, 0, 1) : target);
+        if (!animate) return;
+      }
       if (copy) this.copy = copy();
       const shown = value ? this.node : this.copy;
       if (shown) this.paint(shown, clamp(this.value, 0, 1), false);
@@ -798,7 +833,7 @@ function createMotion(view, matchMedia) {
       content.style[size] = saved.size;
       const rect = content.getBoundingClientRect();
       content.style[size] = current;
-      motion.extent = horizontal ? rect.width : rect.height;
+      motion.extent = (horizontal ? rect.width : rect.height) / (content.currentCSSZoom || 1);
     };
     motion.reset = () => {
       motion.clear();
@@ -806,6 +841,20 @@ function createMotion(view, matchMedia) {
       content.style.overflow = saved.overflow;
     };
     return motion;
+  }
+
+  function readingViewport(button) {
+    const doc = button.ownerDocument;
+    for (let area = button.parentElement; area; area = area.parentElement) {
+      if (/^(auto|scroll|overlay)$/.test(doc.defaultView.getComputedStyle(area).overflowY)) return area;
+    }
+    return doc.scrollingElement ?? doc.documentElement;
+  }
+
+  function readingBounds(area) {
+    const zoom = area.currentCSSZoom || 1;
+    const top = area === area.ownerDocument.scrollingElement ? 0 : area.getBoundingClientRect().top + area.clientTop * zoom;
+    return {top, bottom: top + area.clientHeight * zoom, zoom};
   }
 
   class Disclosure extends Control {
@@ -824,14 +873,13 @@ function createMotion(view, matchMedia) {
       content.dataset.lxFold = "";
       aria(button, "controls", identify(content, "disclosure"));
       const icon = indicator(button);
-      this.arrow = this.spring(component, "indicator", Number(this.expanded), progress => {
+      this.makeArrow = () => this.spring(component, "indicator", Number(this.expanded), progress => {
         const [from, to] = this.rotation;
         icon.style.transform = `rotate(${from + progress * (to - from)}deg)`;
       });
+      this.arrow = this.makeArrow();
       this.fold = foldMotion(this, content, component, component === "C04" ? "sidebar" : "content", horizontal, this.expanded, () => {
-        if (!this.scrollPending) return;
-        this.scrollPending = false;
-        content.scrollIntoView({block: accordionRules.scrollOnExpand, behavior: this.state.reduced ? "auto" : "smooth"});
+        if (this.state.disclosure === this) this.reveal();
       });
       this.sync();
       this.on(button, "click", () => { if (!disabled(button)) this.setExpanded(this.content.hidden); });
@@ -840,27 +888,96 @@ function createMotion(view, matchMedia) {
       aria(this.button, "expanded", this.expanded);
       if (this.label) name(this.button, `${this.expanded ? "收起" : "展开"}${this.label}`);
     }
-    setExpanded(expanded) {
+    cancelScroll() {
+      if (this.frame != null) this.view.cancelAnimationFrame(this.frame);
+      this.frame = null;
+      this.stopSmoothScroll();
+      if (this.state.disclosure === this) this.state.disclosure = null;
+    }
+    stopSmoothScroll() {
+      if (!this.scrolling) return;
+      this.scrolling.abort();
+      this.scrolling = null;
+      // A previously dispatched native smooth scroll outlives its caller.
+      this.area.scrollTo({top: this.area.scrollTop, behavior: "instant"});
+    }
+    reveal() {
+      if (this.state.disclosure !== this || !this.button.getClientRects().length) return false;
+      this.stopSmoothScroll();
+      const {button, content, area} = this;
+      const head = button.getBoundingClientRect();
+      const {top, bottom} = readingBounds(area);
+      const end = this.expanded ? content.getBoundingClientRect().bottom : head.bottom;
+      const behavior = this.state.reduced ? "instant" : "smooth";
+      // Keep the heading and the beginning of a long pane together. Asking
+      // the browser for the nearest edge of the pane alone can hide its title.
+      const tall = end - head.top > bottom - top;
+      let target;
+      if (head.top < top - 1 || (!this.expanded && head.bottom > bottom + 1) || (tall && head.top > top + 1)) {
+        target = button;
+      } else if (this.expanded && !tall && end > bottom + 1) {
+        target = content;
+      }
+      if (!target) return true;
+      if (behavior === "smooth") {
+        this.scrolling = new this.view.AbortController();
+        const scroller = area === this.doc.scrollingElement ? this.doc : area;
+        scroller.addEventListener("scrollend", () => { this.scrolling = null; },
+          {once:true, signal:this.scrolling.signal});
+      }
+      target.scrollIntoView({block: tall ? "start" : accordionRules.scrollOnExpand, inline: "nearest", behavior});
+      return true;
+    }
+    followExpansion() {
+      const step = () => {
+        this.frame = null;
+        if (this.state.disclosure !== this || !this.expanded || this.fold.value === 1 ||
+          !this.button.getClientRects().length) return;
+        const {top, bottom, zoom} = readingBounds(this.area);
+        const spill = this.content.getBoundingClientRect().bottom - bottom;
+        const room = this.button.getBoundingClientRect().top - top;
+        // Reuse the panel's own eased growth; do not queue smooth scrolls.
+        // A preceding accordion pane can be collapsing at the same time.
+        const move = room < 0 ? room : Math.min(Math.max(0, spill), room);
+        if (Math.abs(move) > .5) this.area.scrollBy({top: move / zoom, behavior: "instant"});
+        this.frame = this.view.requestAnimationFrame(step);
+      };
+      this.frame = this.view.requestAnimationFrame(step);
+    }
+    setExpanded(expanded, {animate = true, scroll = true} = {}) {
       expanded = Boolean(expanded);
       if (this.expanded === expanded && this.content.hidden === !expanded || this.listeners.signal.aborted) return;
+      this.cancelScroll();
       if (expanded) this.beforeExpand?.();
       this.expanded = expanded;
       this.sync();
-      this.arrow.to(Number(expanded));
+      if (animate) this.arrow.to(Number(expanded));
+      else {
+        this.stop(this.arrow);
+        this.arrow = this.makeArrow();
+      }
       if (expanded) {
         this.fold.clear();
         this.content.hidden = false;
       } else if (this.content.contains(this.doc.activeElement)) focus(this.button);
-      this.fold.measure();
-      this.scrollPending = expanded && this.button.dataset.lxComponent !== "C04";
-      this.fold.show(expanded, !expanded && !this.state.reduced ? () => {
+      animate = animate && !this.state.reduced;
+      if (animate) this.fold.measure();
+      if (scroll && this.button.dataset.lxComponent !== "C04") {
+        this.state.disclosure?.cancelScroll();
+        this.state.disclosure = this;
+        this.area = readingViewport(this.button);
+      }
+      this.fold.show(expanded, !expanded && animate ? () => {
         const copy = visualCopy(this.content);
         this.content.after(copy);
         return copy;
-      } : null);
+      } : null, animate);
       this.content.hidden = !expanded;
+      if (this.state.disclosure !== this) return;
+      if (!expanded) this.reveal();
+      else if (animate) this.followExpansion();
     }
-    destroy() { this.fold.reset(); super.destroy(); }
+    destroy() { this.cancelScroll(); this.fold.reset(); super.destroy(); }
   }
 
   class Accordion {
@@ -875,7 +992,7 @@ function createMotion(view, matchMedia) {
         const disclosure = new Disclosure(button, content, {
           component: "C27",
           beforeExpand: single ? () => {
-            for (const other of this.items) if (other !== disclosure) other.setExpanded(false);
+            for (const other of this.items) if (other !== disclosure) other.setExpanded(false, {scroll: false});
           } : undefined,
         });
         this.items.push(disclosure);
@@ -1972,33 +2089,39 @@ function createMotion(view, matchMedia) {
         if (this.panel.contains(item.el)) item.close(false);
       }
       aria(this.panel, "modal", false);
-      const rect = this.panel.getBoundingClientRect();
-      const untransformedWidth = this.panel.offsetWidth;
-      const untransformedHeight = this.panel.offsetHeight;
       const isTop = index === this.state.dialogs.length;
       if (isTop) this.clearModalExit();
       this.motion.show(false, animate && !this.state.reduced && isTop ? () => {
+        // offsetWidth / offsetHeight round the used size to whole pixels.
+        // Even a fraction of a pixel lost here can turn auto overflow into
+        // two scrollbars and wrap every column. Undo only our own transform.
         const copy = visualCopy(this.panel);
+        // The computed scale is itself rounded to a CSS string. Reading the
+        // box at identity in this same task avoids a second rounding loss
+        // during a reversal. No layout property of the live surface changes.
+        const property = this.side ? "translate" : "scale";
+        const current = this.panel.style[property];
+        if (current) this.panel.style[property] = this.side ? "0px" : "1";
+        const {left, top, width, height} = this.panel.getBoundingClientRect();
+        if (current) this.panel.style[property] = current;
         const ghost = element(this.doc, "div", "lx-dialog-exit");
         ghost.inert = true;
         aria(ghost, "hidden", true);
         const scrim = element(this.doc, "div", "lx-dialog-scrim");
         scrim.style.background = this.view.getComputedStyle(this.panel, "::backdrop").background;
-        const slide = 1 - clamp(this.motion.value, 0, 1);
-        const left = this.side === "right" ? rect.left - slide * untransformedWidth
-          : this.side ? rect.left : rect.left + (rect.width - untransformedWidth) / 2;
-        const top = this.side === "bottom" ? rect.top - slide * untransformedHeight
-          : this.side ? rect.top : rect.top + (rect.height - untransformedHeight) / 2;
-        Object.assign(copy.style, {inset: "auto", left: `${left}px`, top: `${top}px`,
-          width: `${untransformedWidth}px`, height: `${untransformedHeight}px`});
+        const zoom = this.panel.currentCSSZoom || 1;
+        // The captured viewport coordinates already include author margins.
+        Object.assign(copy.style, {margin: "0", inset: "auto", left: `${left / zoom}px`, top: `${top / zoom}px`,
+          width: `${width / zoom}px`, height: `${height / zoom}px`});
         scopeFrom(ghost, this.panel);
         ghost.append(scrim, copy);
         const host = this.state.dialogs.at(-1)?.panel ?? this.doc.body;
+        if (this.panel.currentCSSZoom) copy.style.zoom = String(zoom / (host.currentCSSZoom || 1));
         if (ghost.showPopover) ghost.setAttribute("popover", "manual");
         host.append(ghost);
         // Stay above ordinary stacking contexts even once the live dialog leaves the top layer.
         ghost.showPopover?.();
-        mirrorSurface(this.panel, copy, {visualRoot: ghost});
+        mirrorSurface(this.panel, copy, {visualRoot: ghost, selfStyled: this.panel.hasAttribute("data-lx-self-styled")});
         this.state.modalExit = this.motion;
         return ghost;
       } : null);

@@ -15,6 +15,11 @@ public static class NtApi
         uint systemInformationLength,
         out uint returnLength);
 
+    [DllImport("ntdll.dll", EntryPoint = "NtQuerySystemInformationEx", ExactSpelling = true)]
+    internal static extern int QueryProcessorGroup(
+        int systemInformationClass, ref ushort group, uint groupLength,
+        IntPtr information, uint informationLength, out uint returnLength);
+
     [DllImport("ntdll.dll", ExactSpelling = true)]
     public static extern int NtQueryInformationProcess(
         IntPtr processHandle,
@@ -40,6 +45,12 @@ public static class NtApi
 
 public static class Kernel32Api
 {
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    internal static extern ushort GetActiveProcessorGroupCount();
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    internal static extern uint GetActiveProcessorCount(ushort group);
+
     [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool GetProcessDefaultCpuSets(IntPtr process, [Out] uint[]? cpuSetIds, uint cpuSetIdCount, out uint requiredIdCount);
@@ -51,6 +62,11 @@ public static class Kernel32Api
     [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool GetProcessInformation(IntPtr hProcess, int processInformationClass, ref MEMORY_PRIORITY_INFORMATION processInformation, uint processInformationSize);
+
+    // PROCESS_PROTECTION_LEVEL_INFORMATION contains a single DWORD.
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool GetProcessInformation(IntPtr hProcess, int processInformationClass, out uint protectionLevel, uint processInformationSize);
 
     [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

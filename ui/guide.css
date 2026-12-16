@@ -1,0 +1,77 @@
+/* Guidance belongs in About and the on-demand key sheet, never over live work. */
+.getting-started .card-head { margin-bottom: 12px; }
+.getting-started .card-title span { margin-left: 6px; }
+.guide-paths {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px;
+}
+.guide-paths button {
+  display: grid; align-items: center; text-align: left; cursor: pointer;
+  grid-template-columns: 22px minmax(0, 1fr); grid-template-rows: auto 1fr auto;
+  gap: 9px; padding: 15px; font: inherit; color: var(--text);
+  background: var(--canvas); border: 1px solid var(--border); border-radius: var(--radius-md);
+}
+.guide-paths svg {
+  width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.6;
+  stroke-linecap: round; stroke-linejoin: round; color: var(--accent);
+}
+.guide-paths button:first-child svg { color: var(--viz-mem-phys, var(--accent)); }
+.guide-paths button:last-child svg { color: var(--viz-mem-commit, var(--accent)); }
+.guide-paths strong { font-size: 14px; }
+.guide-paths span, .guide-paths b { grid-column: 1 / -1; font-size: 12.5px; line-height: 1.6; }
+.guide-paths span { color: var(--text-muted); align-self: start; }
+.guide-paths b { font-weight: 600; color: var(--accent); }
+.guide-paths button:hover { background: var(--control-hover); border-color: var(--accent-edge); }
+.guide-paths button:active { background: var(--control-pressed); }
+.guide-readings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 24px; }
+.guide-readings p { margin: 0 0 8px; }
+.guide-readings p:last-child { margin: 0; }
+.guide-readings strong { color: var(--text); }
+.shortcut-sheet.lx-dialog {
+  inline-size: min(750px, calc(100vw - 32px)); max-block-size: calc(100vh - 28px); padding: 0;
+  color: var(--text); background: var(--surface); border: 1px solid var(--border-control); border-radius: 14px;
+}
+.shortcut-sheet header, .shortcut-sheet footer {
+  display: flex; justify-content: space-between; align-items: center; padding: 12px 20px;
+  background: var(--surface-raised);
+}
+.shortcut-sheet h2 { margin: 0; font-size: 17px; }
+.shortcut-groups {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px 32px;
+  padding: 15px 20px; font-size: 13px;
+}
+.shortcut-groups h3 {
+  margin: 0 0 6px; font-size: 13px; color: var(--accent); padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+}
+.shortcut-sheet footer, .shortcut-groups p { font-size: 12px; color: var(--text-muted); }
+.shortcut-groups p { margin: 5px 0 0; }
+.shortcut-groups dl, .shortcut-groups dd { margin: 0; }
+.shortcut-groups dl div { display: flex; align-items: center; justify-content: space-between; min-height: 28px; }
+.shortcut-groups dd { white-space: nowrap; }
+.shortcut-sheet kbd, #aboutKeys kbd {
+  display: inline-block; box-sizing: border-box; font: 600 12px/19px var(--font-mono);
+  padding: 0 5px; text-align: center; min-width: 23px;
+  border: 1px solid var(--border-control); border-bottom-width: 2px;
+  border-radius: 5px; background: var(--canvas); color: var(--text);
+}
+.shortcut-pages { display: grid; grid-template-columns: 1fr 1fr; row-gap: 7px; padding-top: 3px; }
+.shortcut-pages kbd { margin-right: 5px; }
+@media (max-width: 910px) {
+  .guide-paths button { padding: 10px; }
+  .guide-paths strong { font-size: 13px; }
+  .guide-readings { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-height: 515px) {
+  .shortcut-sheet header, .shortcut-sheet footer { padding: 6px 14px; }
+  .shortcut-groups { padding: 8px 14px; gap: 10px 20px; font-size: 12px; }
+  .shortcut-groups dl div { min-height: 25px; }
+  .shortcut-groups kbd { line-height: 17px; }
+}
+@media (max-width: 600px) {
+  .guide-paths, .shortcut-groups { grid-template-columns: minmax(0, 1fr); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-lx-reduced-motion]) .guide-paths button {
+    transition: background-color 120ms ease-out, border-color 120ms ease-out;
+  }
+}

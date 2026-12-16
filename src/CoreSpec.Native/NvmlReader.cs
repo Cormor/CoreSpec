@@ -3,11 +3,23 @@ using System.Text;
 
 namespace CoreSpec.Native;
 
+public readonly record struct NvmlProcessIdentity(uint Pid, long CreateTime)
+{
+    public bool Matches(uint pid, long createTime) =>
+        pid != 0 && createTime > 0 && Pid == pid && CreateTime == createTime;
+}
+
+public interface INvmlSource : IDisposable
+{
+    NvmlProcessIdentity Worker { get; }
+    IReadOnlyList<NvmlGpuSnapshot> ReadAll();
+}
+
 /// <summary>
 /// Read-only NVIDIA Management Library (nvml.dll) loader with PCI (Bus, Device) matching.
 /// System32 via LOAD_LIBRARY_SEARCH_SYSTEM32 first; non-reparse NVSMI fallback; conservative on sleeping RTD3 GPUs.
 /// </summary>
-public sealed unsafe class NvmlReader : IDisposable
+public sealed unsafe class NvmlReader : INvmlSource
 {
     private const uint NVML_CLOCK_GRAPHICS = 0u, NVML_CLOCK_MEM = 2u;
     private const int NVML_ERROR_INSUFFICIENT_POWER = 14, NVML_ERROR_GPU_IS_LOST = 15, NVML_ERROR_OPERATING_SYSTEM = 18, NVML_ERROR_UNKNOWN = 999;
@@ -34,6 +46,15 @@ public sealed unsafe class NvmlReader : IDisposable
 
     public bool IsAvailable => _initialized && !_disposed;
     public string? DriverVersion { get; private set; }
+    public NvmlProcessIdentity Worker => default;
+
+    public static NvmlReader? Open()
+    {
+        var reader = new NvmlReader();
+        if (reader.TryInitialize()) return reader;
+        reader.Dispose();
+        return null;
+    }
 
     public static string GetFallbackNvmlPath()
     {

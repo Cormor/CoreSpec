@@ -228,6 +228,21 @@ public class ProcessControlTests
             var priRes = ctrl.SetPriority(target.RootPid, target.RootCreateTime, "below_normal", "CoreSpec.TestTarget.exe");
             Assert.True(priRes.Ok, priRes.Message);
 
+            // Mark only this Job's root as owned. Rejection must leave the
+            // ordinary children untouched; a stale lifetime must do the same.
+            var protectedRoot = new ProcessController(ledger, logger,
+                () => new HashSet<uint> { target.RootPid });
+            Assert.Equal("BLOCKED_SELF",
+                protectedRoot.TerminateProcessTree(target.RootPid, target.RootCreateTime).ErrorCode);
+            Assert.Equal("PID_REUSED",
+                ctrl.TerminateProcessTree(target.RootPid, target.RootCreateTime + 1).ErrorCode);
+            Assert.False(target.RootProcess.HasExited);
+            foreach (uint cpid in target.ChildPids)
+            {
+                using var child = Process.GetProcessById((int)cpid);
+                Assert.False(child.HasExited);
+            }
+
             // 7. Process tree termination (kills both children + root in leaf->root order)
             var treeRes = ctrl.TerminateProcessTree(target.RootPid, target.RootCreateTime, "CoreSpec.TestTarget.exe");
             Assert.True(treeRes.Ok, treeRes.Message);
@@ -265,7 +280,9 @@ public class ProcessControlTests
     public void AutoStart_StartupApproved_And_ServiceGuard_Work()
     {
         // 1. AutoStart isolated registry test key + mock elevated task store/runner (never touches real \Lixing\CoreSpec_ElevatedAutoStart_* or triggers UAC)
-        var regStore = new RegistryStandardAutoStartStore("CoreSpec_UnitTest_Temp_Key");
+        string testId = $"CoreSpec_UnitTest_{Guid.NewGuid():N}";
+        var regStore = new RegistryStandardAutoStartStore(testId);
+        Assert.False(regStore.Read().Exists);
         var mockElev = new NoopElevatedStoreAndRunner();
         var auto = new AutoStartManager(
             regStore,
@@ -274,12 +291,10 @@ public class ProcessControlTests
             () => ElevationCapability.CanElevateSameUser,
             () => "S-1-5-21-1234567890-2345678901-3456789012-1001",
             _ => true);
-        string fakeExe = @"C:\Temp\CoreSpec.exe";
+        string fakeExe = Path.Combine(Path.GetTempPath(), testId, "CoreSpec.exe");
+        Assert.False(File.Exists(fakeExe));
         try
         {
-            var offInit = auto.SetEnabled(false, fakeExe);
-            Assert.True(offInit.Ok);
-
             var onRes = auto.SetEnabled(true, fakeExe);
             Assert.True(onRes.Ok, onRes.Message);
             var st = auto.GetStatus(fakeExe);
@@ -293,7 +308,8 @@ public class ProcessControlTests
         }
         finally
         {
-            auto.SetEnabled(false, fakeExe);
+            Assert.True(regStore.Delete().Ok);
+            Assert.False(regStore.Read().Exists);
         }
 
         // 2. StartupApproved 12-byte encoding roundtrip

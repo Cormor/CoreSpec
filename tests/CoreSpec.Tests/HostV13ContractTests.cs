@@ -13,7 +13,8 @@ using Xunit;
 
 namespace CoreSpec.Tests;
 
-public sealed class HostV13ContractTests
+[Collection("WinForms UI")]
+public sealed partial class HostV13ContractTests
 {
     private sealed class IsolatedTargetHarness : IDisposable
     {
@@ -103,6 +104,22 @@ public sealed class HostV13ContractTests
         }
     }
 
+    [Fact]
+    public async Task ShutdownDuringPageAcknowledgementCannotResurrectTheSuspendedWindow()
+    {
+        using var fx = new TempHostFixture();
+        const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance;
+        typeof(MainConsoleHost).GetField("_state", flags)!.SetValue(fx.Host, L2LifecycleState.Active);
+        var closing = fx.Host.SuspendToTrayAsync();
+        var ticket = Assert.IsType<ConsoleSuspension>(typeof(MainConsoleHost).GetField("_suspension", flags)!.GetValue(fx.Host));
+        Assert.False(closing.IsCompleted);
+        fx.Host.DisposeSyncWithBrowserWait();
+        ticket.Acknowledge(ticket.Id, false, true);
+        await closing.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Equal(L2LifecycleState.Unloaded, fx.Host.State);
+        Assert.Null(fx.Host.SuspendedPage);
+    }
+
     private sealed class TempHostFixture : IDisposable
     {
         public string TempDir { get; }
@@ -118,14 +135,17 @@ public sealed class HostV13ContractTests
 
         public TempHostFixture(
             string? initialView = null,
-            ElevatedHandoffSnapshot? handoffSnapshot = null, bool governance = false)
+            ElevatedHandoffSnapshot? handoffSnapshot = null, bool governance = false, AutoStartManager? autoStart = null,
+            DriveCapacityCache? driveCapacity = null)
         {
             TempDir = Path.Combine(Path.GetTempPath(), "CoreSpecHostV13Tests_" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(TempDir);
             Logger = new BoundedLogger(Path.Combine(TempDir, "logs"));
             SettingsStore = new SettingsStore(Path.Combine(TempDir, "settings.json"));
             Ledger = new SuspendedLedgerStore(Path.Combine(TempDir, "suspended-ledger.json"));
-            Engine = new SystemTelemetryEngine();
+            Engine = driveCapacity == null
+                ? new SystemTelemetryEngine()
+                : new SystemTelemetryEngine(null, driveCapacity);
             ProcessCtrl = new ProcessController(Ledger, Logger);
             var session = governance ? CoreSpec.Host.Program.IsolatedGovernance(Engine, ProcessCtrl, TempDir) : null;
             Host = new MainConsoleHost(
@@ -133,7 +153,7 @@ public sealed class HostV13ContractTests
                 ProcessCtrl,
                 new StartupManager(),
                 new ServiceManager(),
-                new AutoStartManager("CoreSpec_UnitTest_V13_Unused"),
+                autoStart ?? new AutoStartManager("CoreSpec_UnitTest_V13_Unused"),
                 SettingsStore,
                 new EmbeddedAssetStore(),
                 Logger,
@@ -208,6 +228,360 @@ public sealed class HostV13ContractTests
     }
 
     [Fact]
+    public async Task OldCommandReplyDoesNotReachReplacementController()
+    {
+        using var fx = new TempHostFixture();
+        var generation = typeof(MainConsoleHost).GetField("_generation", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        fx.Host.PickExecutableHookForTest = () =>
+        {
+            generation.SetValue(fx.Host, new BrowserGeneration());
+            return null;
+        };
+        await fx.Host.DispatchCommandForTestAsync("same-id", "dialog.pickExecutable", default);
+        Assert.Empty(fx.GetEventsByType("reply"));
+        await fx.Host.DispatchCommandForTestAsync("same-id", "settings.get", default);
+        var reply = Assert.Single(fx.GetEventsByType("reply"));
+        Assert.Equal("same-id", reply.GetProperty("reqId").GetString());
+        Assert.True(reply.GetProperty("ok").GetBoolean());
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public async Task AutoStartReadbackCrossesControllerReplacementButRequestIdDoesNot(bool ready, bool cancel)
+    {
+        using var gate = new ElevationAndAutoStartTests.DelayedAutoStart(cancel);
+        using var fx = new TempHostFixture(autoStart: gate.Manager);
+        var op = fx.Host.DispatchCommandForTestAsync("old-request", "autostart.set",
+            JsonSerializer.SerializeToElement(new { mode = "elevated" }));
+        await gate.WaitForWriteAsync();
+        var next = new BrowserGeneration();
+        typeof(MainConsoleHost).GetField("_generation", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(fx.Host, next);
+        var observer = fx.Host.OutboundMessageObserverForTest;
+        if (!ready) fx.Host.OutboundMessageObserverForTest = null;
+        gate.Resume();
+        await op;
+        Assert.Empty(fx.GetEventsByType("reply"));
+        string expected = cancel ? "off" : "elevated";
+        if (!ready)
+        {
+            Assert.Equal(expected, next.PendingAutoStart?.Mode);
+            fx.Host.OutboundMessageObserverForTest = observer;
+            ResumeAutoStart(fx.Host);
+        }
+        var changed = Assert.Single(fx.GetEventsByType("autostart.changed"));
+        Assert.False(changed.TryGetProperty("reqId", out _));
+        var dto = changed.GetProperty("autoStartStatus");
+        Assert.Equal(expected, dto.GetProperty("mode").GetString());
+        Assert.False(dto.TryGetProperty("registeredCommand", out _));
+        Assert.Null(next.PendingAutoStart);
+    }
+
+    [Fact]
+    public async Task SuspendedAutoStartSettlesOwnReplyThenAppliesLaterTrayReadback()
+    {
+        using var gate = new ElevationAndAutoStartTests.DelayedAutoStart();
+        using var fx = new TempHostFixture(autoStart: gate.Manager);
+        var op = fx.Host.DispatchCommandForTestAsync("warm", "autostart.set",
+            JsonSerializer.SerializeToElement(new { mode = "elevated" }));
+        await gate.WaitForWriteAsync();
+        var state = typeof(MainConsoleHost).GetField("_state", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        state.SetValue(fx.Host, L2LifecycleState.Suspended);
+        gate.Resume();
+        await op;
+        Assert.Empty(fx.Messages);
+        var observer = fx.Host.OutboundMessageObserverForTest;
+        fx.Host.OutboundMessageObserverForTest = null;
+        var tray = gate.Manager.SetMode("standard");
+        fx.Host.NotifyAutoStartChanged(Assert.IsType<AutoStartStatus>(tray.Data).ToClientDto());
+        fx.Host.OutboundMessageObserverForTest = observer;
+        state.SetValue(fx.Host, L2LifecycleState.Active);
+        ResumeAutoStart(fx.Host);
+        ResumeAutoStart(fx.Host);
+        Assert.Collection(fx.Messages,
+            m =>
+            {
+                var reply = m.RootElement;
+                Assert.Equal("warm", reply.GetProperty("reqId").GetString());
+                var dto = reply.GetProperty("data");
+                Assert.Equal("elevated", dto.GetProperty("mode").GetString());
+                Assert.False(dto.TryGetProperty("registeredCommand", out _));
+            },
+            m => Assert.Equal("standard", m.RootElement.GetProperty("autoStart").GetProperty("mode").GetString()));
+    }
+
+    private static void ResumeAutoStart(MainConsoleHost host) =>
+        typeof(MainConsoleHost).GetMethod("ResumeAutoStartUpdates", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(host, null);
+
+    private sealed class FocusDeliveryQueue : SynchronizationContext
+    {
+        private readonly System.Threading.Channels.Channel<Action> _queue =
+            System.Threading.Channels.Channel.CreateUnbounded<Action>();
+        public volatile bool Hold;
+        public override void Post(SendOrPostCallback d, object? state)
+        {
+            if (Hold) _queue.Writer.TryWrite(() => d(state));
+            else d(state);
+        }
+        public async Task<Action> NextAsync()
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            return await _queue.Reader.ReadAsync(timeout.Token);
+        }
+
+        public async Task AssertNoRetryAsync()
+        {
+            // The sampler never starts in this fixture. The only possible
+            // producer here is another worker started by the last delivery.
+            using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+            try { Assert.False(await _queue.Reader.WaitToReadAsync(timeout.Token)); }
+            catch (OperationCanceledException) when (timeout.IsCancellationRequested) { }
+        }
+    }
+
+    [Fact]
+    public Task FirstConnectionsReprojectTheCurrentSegmentWithoutWaitingForAnotherLiveFrame() =>
+        ExerciseFirstConnectionDeliveryAsync(populated: false, thirdRollback: false);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task FirstConnectionsHonorTableGenerationAndBoundClockRetry(bool thirdRollback) =>
+        ExerciseFirstConnectionDeliveryAsync(populated: true, thirdRollback);
+
+    private static async Task ExerciseFirstConnectionDeliveryAsync(bool populated, bool thirdRollback)
+    {
+        var ui = new FocusDeliveryQueue();
+        var previous = SynchronizationContext.Current;
+        TempHostFixture fixture;
+        try
+        {
+            SynchronizationContext.SetSynchronizationContext(ui);
+            fixture = new TempHostFixture();
+        }
+        finally { SynchronizationContext.SetSynchronizationContext(previous); }
+        using var fx = fixture;
+        fx.Engine.SetSampleIntervalMs(5000);
+        var row = FlyoutTestFrames.Entry(123, false);
+        fx.Engine.InjectProcessFrameForTest(FlyoutTestFrames.Frame(row) with { FrameSeq = 101 });
+        var result = await fx.InvokeAsync("view.state", new
+        {
+            activeView = "overview", drawerTab = "net", selectedKey = row.Key,
+            networkFocus = new { pid = row.Pid, createTime = "12345" }
+        });
+        Assert.True(result.GetProperty("ok").GetBoolean());
+        long subscription = fx.Engine.NetworkFocusEpoch;
+        var owners = CapturedProcessIdentity.IndexOwners(new[] { row });
+        ui.Hold = true;
+        fx.Engine.InjectFocusReadingForTest(3000, new PidNetRate(3, 0, 0));
+        if (populated)
+        {
+            // Use the engine's real publication/indexing path without opening
+            // any sockets or reading the machine's native connection table.
+            var field = typeof(SystemTelemetryEngine).GetField("_net", BindingFlags.Instance | BindingFlags.NonPublic);
+            var collector = Assert.IsType<NetworkTelemetryCollector>(field?.GetValue(fx.Engine));
+            var connection = new NetworkConnectionEntry(row.Pid, row.Name, "TCP", "ESTABLISHED",
+                "127.0.0.1", 41001, "127.0.0.1", 443, "LOOPBACK", 321, 45, row.CreateTime);
+            long expired = collector.BeginRefresh();
+            long current = collector.BeginRefresh();
+            Assert.True(collector.PublishConnections(new()
+            {
+                connection, connection with { Pid = 124, LocalPort = 41002, DownBytesSec = 999 }
+            }, 2, 0, 2, 0, 0, current));
+            fx.Engine.CompleteFocusRefresh(subscription, owners, expired);
+            Assert.True(fx.Engine.BuildSnapshot().Network.Focus!.ConnectionsPending);
+            fx.Engine.CompleteFocusRefresh(subscription, owners, current);
+        }
+        else fx.Engine.CompleteFocusRefresh(subscription, owners);
+        var notify = await ui.NextAsync();
+
+        // The subscription survives both a delayed callback and a projected
+        // packet already waiting on the UI thread. Old rates may not survive.
+        fx.Engine.InjectFocusReadingForTest(2000, new PidNetRate(2, 0, 0));
+        notify();
+        var deliverOld = await ui.NextAsync();
+        fx.Engine.InjectFocusReadingForTest(1000, new PidNetRate(1, 0, 0));
+        deliverOld();
+        Assert.Empty(fx.GetEventsByType("telemetry"));
+        var deliverCurrent = await ui.NextAsync();
+        if (thirdRollback)
+        {
+            // The queued replacement was issued with mayReproject:false.
+            fx.Engine.InjectFocusReadingForTest(500, new PidNetRate(5, 0, 0));
+            deliverCurrent();
+            Assert.Empty(fx.GetEventsByType("telemetry"));
+            await ui.AssertNoRetryAsync();
+
+            fx.Engine.InjectFocusReadingForTest(600, new PidNetRate(6, 0, 0));
+            var next = FlyoutTestFrames.Frame(row) with { FrameSeq = 102 };
+            fx.Engine.InjectProcessFrameForTest(next);
+            await fx.Host.PushLiveFrameForTestAsync(next);
+            var deliverHealthy = await ui.NextAsync();
+            deliverHealthy();
+        }
+        else deliverCurrent();
+        var message = Assert.Single(fx.GetEventsByType("telemetry"));
+        Assert.Equal(!thirdRollback, message.TryGetProperty("forceRefresh", out var force) && force.GetBoolean());
+        var data = message.GetProperty("data");
+        Assert.Equal(thirdRollback ? 102L : 101L, data.GetProperty("frameSeq").GetInt64());
+        var network = data.GetProperty("network");
+        Assert.Equal(fx.Engine.NetworkFocusEpoch, network.GetProperty("focusEpoch").GetInt64());
+        var focus = network.GetProperty("focus");
+        Assert.Equal(subscription, focus.GetProperty("subscriptionId").GetInt64());
+        Assert.False(focus.GetProperty("connectionsPending").GetBoolean());
+        Assert.Equal(populated ? 1 : 0, focus.GetProperty("connectionCount").GetInt32());
+        if (populated)
+        {
+            Assert.Equal(2, network.GetProperty("totalConnectionCount").GetInt32());
+            var item = Assert.Single(network.GetProperty("connections").EnumerateArray());
+            Assert.Equal(row.Pid, item.GetProperty("pid").GetUInt32());
+            Assert.Equal("12345", item.GetProperty("createTime").GetString());
+            Assert.Equal(41001, item.GetProperty("localPort").GetInt32());
+            Assert.Equal(321d, item.GetProperty("downBytesSec").GetDouble());
+        }
+        var times = focus.GetProperty("history").EnumerateArray().Select(point => point.GetProperty("t").GetInt64());
+        Assert.Equal(thirdRollback ? new[] { 500L, 600L } : new[] { 1000L }, times);
+    }
+
+    [Fact]
+    public async Task NetworkDemandResumesOnlyForSameLiveDrawer()
+    {
+        using var fx = new TempHostFixture();
+        var focus = new { pid = 123u, createTime = "134000000000000123" };
+        var view = new
+        {
+            activeView = "overview", search = ":443", drawerTab = "net",
+            selectedKey = "123:134000000000000123", networkFocus = focus
+        };
+        var visible = ((uint?)123, 134000000000000123L, true);
+        var hidden = ((uint?)null, 0L, false);
+        Assert.True((await fx.InvokeAsync("view.state", view)).GetProperty("ok").GetBoolean());
+        Assert.Equal(visible, fx.Engine.NetworkDemandForTest);
+        var entered = fx.Engine.NetworkFocusEpoch;
+        fx.Host.SetWindowMinimizedForTest(true);
+        Assert.Equal(hidden, fx.Engine.NetworkDemandForTest);
+        var retired = Assert.Single(fx.Messages.Where(m =>
+            m.RootElement.GetProperty("type").GetString() == "network.retired"))
+            .RootElement.GetProperty("focusEpoch").GetInt64();
+        Assert.True(retired > entered);
+        fx.Host.SetWindowMinimizedForTest(false);
+        Assert.Equal(visible, fx.Engine.NetworkDemandForTest);
+        Assert.True(fx.Engine.NetworkFocusEpoch > retired);
+
+        fx.Host.SetWindowMinimizedForTest(true);
+        await fx.InvokeAsync("view.state", new { selectedKey = "123:134000000000000124", search = "" });
+        fx.Host.SetWindowMinimizedForTest(false);
+        Assert.Equal(hidden, fx.Engine.NetworkDemandForTest);
+        await fx.InvokeAsync("view.state", view);
+        await fx.InvokeAsync("view.state", new { replayOffsetSec = 1 });
+        fx.Host.SetWindowMinimizedForTest(true);
+        fx.Host.SetWindowMinimizedForTest(false);
+        Assert.Equal(hidden, fx.Engine.NetworkDemandForTest);
+    }
+
+    [Fact]
+    public async Task EngineFieldsMergeWithCurrentStateEvenWithinOneCard()
+    {
+        using var fx = new TempHostFixture(governance: true);
+        var before = await fx.InvokeAsync("governance.saveConfig", new
+        {
+            proBalance = new { enabled = true, cooldownSec = 17 },
+            smartTrim = new { excludeForeground = false, cooldownMin = 22 },
+            performanceMode = new { targetPlanGuid = Guid.NewGuid().ToString() }
+        });
+        Assert.True(before.GetProperty("ok").GetBoolean(), before.ToString());
+        var edit = await fx.InvokeAsync("governance.saveConfig", new
+        {
+            proBalance = new { cpuTotalThresholdPct = 93 },
+            smartTrim = new { ramThresholdPct = 71 },
+            performanceMode = new { targetPlanGuid = (string?)null }
+        });
+        Assert.True(edit.GetProperty("ok").GetBoolean(), edit.ToString());
+        var cfg = edit.GetProperty("data").GetProperty("config");
+        Assert.True(cfg.GetProperty("proBalance").GetProperty("enabled").GetBoolean());
+        Assert.Equal(17, cfg.GetProperty("proBalance").GetProperty("cooldownSec").GetInt32());
+        Assert.Equal(93, cfg.GetProperty("proBalance").GetProperty("cpuTotalThresholdPct").GetDouble());
+        Assert.False(cfg.GetProperty("smartTrim").GetProperty("excludeForeground").GetBoolean());
+        Assert.Equal(22, cfg.GetProperty("smartTrim").GetProperty("cooldownMin").GetInt32());
+        Assert.Equal(71, cfg.GetProperty("smartTrim").GetProperty("ramThresholdPct").GetDouble());
+        Assert.Equal(JsonValueKind.Null, cfg.GetProperty("performanceMode").GetProperty("targetPlanGuid").ValueKind);
+        var empty = await fx.InvokeAsync("governance.saveConfig", new { proBalance = new { } });
+        Assert.False(empty.GetProperty("ok").GetBoolean());
+        Assert.False(fx.Host.Governance!.Config.MasterEnabled);
+    }
+
+    [Fact]
+    public async Task TrayFollowUpUsesTheSameStoreAndStopsInFlightObservation()
+    {
+        using var fx = new TempHostFixture();
+        Assert.True(fx.SettingsStore.Load().TrayFollowUp);
+        int active = fx.Engine.FollowUpEpoch;
+        var edit = await fx.InvokeAsync("settings.save", new { trayFollowUp = false });
+        Assert.True(edit.GetProperty("ok").GetBoolean());
+        Assert.False(edit.GetProperty("data").GetProperty("trayFollowUp").GetBoolean());
+        Assert.NotEqual(active, fx.Engine.FollowUpEpoch);
+        Assert.False(new SettingsStore(Path.Combine(fx.TempDir, "settings.json")).Load().TrayFollowUp);
+        int disabled = fx.Engine.FollowUpEpoch;
+        Assert.True((await fx.InvokeAsync("settings.save", new { theme = "dark" })).GetProperty("ok").GetBoolean());
+        Assert.Equal(disabled, fx.Engine.FollowUpEpoch);
+    }
+
+    [Fact]
+    public async Task WorkspaceAndExplicitSettingsReportWriteOutcomeAndRecoverOtherPreferences()
+    {
+        using var fx = new TempHostFixture();
+        string path = Path.Combine(fx.TempDir, "settings.json");
+        const string invalid = "{";
+        File.WriteAllText(path, invalid);
+        var workspace = await fx.InvokeAsync("workspace.save", new { activeView = "network", immediate = true });
+        Assert.True(workspace.GetProperty("ok").GetBoolean());
+        Assert.Equal("SESSION_ONLY", workspace.GetProperty("errorCode").GetString());
+        Assert.Equal("network", workspace.GetProperty("data").GetProperty("activeView").GetString());
+        var pref = await fx.InvokeAsync("settings.save", new { sampleIntervalMs = 250 });
+        Assert.Equal("SESSION_ONLY", pref.GetProperty("errorCode").GetString());
+        Assert.Equal(250, fx.Engine.SampleIntervalMs);
+        Assert.Equal(invalid, File.ReadAllText(path));
+        Assert.True(Assert.Single(fx.GetEventsByType("settings.externalChanged")).GetProperty("settingsSessionOnly").GetBoolean());
+
+        File.WriteAllText(path, "{\"tablePrefsVersion\":2,\"sampleIntervalMs\":5000,\"theme\":\"light\"}");
+        var recovered = await fx.InvokeAsync("workspace.save", new { activeView = "about", immediate = true });
+        Assert.Equal(5000, fx.Engine.SampleIntervalMs);
+        Assert.Equal("OK", recovered.GetProperty("errorCode").GetString());
+        var update = fx.GetEventsByType("settings.externalChanged").Last();
+        Assert.False(update.GetProperty("settingsSessionOnly").GetBoolean());
+        Assert.Equal(5000, update.GetProperty("settings").GetProperty("sampleIntervalMs").GetInt32());
+        Assert.Equal("about", new SettingsStore(path).Load().Workspace.ActiveView);
+
+        using var held = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var denied = await fx.InvokeAsync("workspace.save", new { activeView = "services", immediate = true });
+        Assert.False(denied.GetProperty("ok").GetBoolean());
+        Assert.Equal("SETTINGS_WRITE_FAILED", denied.GetProperty("errorCode").GetString());
+        Assert.Equal("about", denied.GetProperty("data").GetProperty("activeView").GetString());
+        var failed = await fx.InvokeAsync("settings.save", new { theme = "dark" });
+        Assert.Equal("SETTINGS_WRITE_FAILED", failed.GetProperty("errorCode").GetString());
+        Assert.Equal("light", failed.GetProperty("data").GetProperty("theme").GetString());
+    }
+
+    [Fact]
+    public async Task OffscreenHost_DoesNotDispatchSystemActionsOrGovernanceMutations()
+    {
+        using var fx = new TempHostFixture(governance: true);
+        fx.Host.ConfigureOffscreenVerification(Point.Empty, Path.Combine(fx.TempDir, "test-browser"));
+        foreach (string cmd in new[] { "process.suspend", "governance.saveConfig", "unknown.action" })
+        {
+            var r = await fx.InvokeAsync(cmd);
+            Assert.False(r.GetProperty("ok").GetBoolean());
+            Assert.Equal("VERIFICATION_DENIED", r.GetProperty("errorCode").GetString());
+        }
+        Assert.True((await fx.InvokeAsync("governance.getState")).GetProperty("ok").GetBoolean());
+        Assert.True((await fx.InvokeAsync("settings.save", new { theme = "light" })).GetProperty("ok").GetBoolean());
+        Assert.Equal("light", fx.SettingsStore.Load().Theme);
+    }
+
+    [Fact]
     public async Task GovernanceIpc_UsesIsolatedConfigAndAuditsOnlyJobTarget()
     {
         using var fx = new TempHostFixture(initialView: "governance", governance: true);
@@ -253,14 +627,15 @@ public sealed class HostV13ContractTests
     }
 
     [Fact]
-    public void HostAssemblyVersion_Is_2_0_1_And_LogPathMatches()
+    public void HostVersionMetadataMatchesDisplayedVersionAndLogPath()
     {
         var asm = typeof(MainConsoleHost).Assembly;
-        Assert.Equal(new Version(2, 0, 1, 0), asm.GetName().Version);
-
-        var infoAttr = asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>();
-        Assert.NotNull(infoAttr);
-        Assert.StartsWith("2.0.1", infoAttr!.InformationalVersion);
+        const string displayed = MainConsoleHost.AppVersion;
+        var binaryVersion = displayed + ".0";
+        Assert.Equal(Version.Parse(binaryVersion), asm.GetName().Version);
+        Assert.Equal(binaryVersion, asm.GetCustomAttribute<AssemblyFileVersionAttribute>()?.Version);
+        Assert.Equal(displayed, asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?
+            .InformationalVersion.Split('+')[0]);
 
         Assert.Equal(CoreSpecPaths.LogsDir, AppPaths.LogDirectory);
     }
@@ -427,6 +802,56 @@ public sealed class HostV13ContractTests
         flyout.HideHud();
     }
 
+    [Theory]
+    [InlineData("ui.ready")]
+    [InlineData("view.state")]
+    [InlineData("view.setActive")]
+    public async Task SlowDiskDoesNotDelayHostReplyOrResampleFrozenFrame(string command)
+    {
+        var entered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        int reads = 0;
+        var cache = new DriveCapacityCache(() =>
+        {
+            Interlocked.Increment(ref reads);
+            entered.TrySetResult(true);
+            if (!release.Wait(TimeSpan.FromSeconds(15))) throw new TimeoutException();
+            return new Dictionary<string, DriveCapacity>();
+        });
+        using var fx = new TempHostFixture(command == "ui.ready" ? "hardware" : "overview", driveCapacity: cache);
+        var initial = fx.Engine.SampleOnce();
+        fx.Engine.SetPaused(true);
+        Assert.Equal(0, reads);
+        try
+        {
+            var response = await fx.InvokeAsync(command, new { view = "hardware" }).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(response.GetProperty("ok").GetBoolean());
+            if (command == "ui.ready")
+            {
+                var data = response.GetProperty("data");
+                Assert.True(data.TryGetProperty("settings", out _));
+                Assert.True(data.TryGetProperty("suspendedLedger", out _));
+            }
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            // Reapplying the same page must not start a second preview.
+            var again = await fx.InvokeAsync("view.state", new { view = "hardware" });
+            Assert.True(again.GetProperty("ok").GetBoolean());
+        }
+        finally
+        {
+            release.Set();
+        }
+        var deadline = Stopwatch.StartNew();
+        while (fx.GetEventsByType("telemetry").Count == 0 && deadline.ElapsedMilliseconds < 5000)
+            await Task.Delay(15);
+        var update = Assert.Single(fx.GetEventsByType("telemetry"));
+        Assert.Equal("hardware", update.GetProperty("activeView").GetString());
+        Assert.True(update.GetProperty("forceRefresh").GetBoolean());
+        Assert.Equal(initial.FrameSeq, fx.Engine.GetLatestRawFrame()!.FrameSeq);
+        Assert.Equal(1, reads);
+        await fx.InvokeAsync("view.setActive", new { view = "overview" });
+    }
+
     [Fact]
     public async Task MainConsoleHost_V13IpcContracts_HardwarePreSample_Select_PauseControl_Ledger_Settings_Work()
     {
@@ -437,13 +862,29 @@ public sealed class HostV13ContractTests
         await Task.Delay(250);
         fx.Engine.SampleOnce(forceProcessScan: true);
 
-        // 1. ui.ready returns appVersion 2.0.1 and MinimizeToTrayOnClose=true
+        // 1. ui.ready returns appVersion 2.3.0 and MinimizeToTrayOnClose=true
         var readyReply = await fx.InvokeAsync("ui.ready");
         Assert.True(readyReply.GetProperty("ok").GetBoolean());
         var readyData = readyReply.GetProperty("data");
-        Assert.Equal("2.0.1", readyData.GetProperty("appVersion").GetString());
+        Assert.Equal("2.3.0", readyData.GetProperty("appVersion").GetString());
         Assert.Equal("NOT_INITIALIZED", (await fx.InvokeAsync("governance.getState")).GetProperty("errorCode").GetString());
         Assert.True(readyData.GetProperty("settings").GetProperty("minimizeToTrayOnClose").GetBoolean());
+
+        var search = await fx.InvokeAsync("process.search", new { query = target.RootPid.ToString(CultureInfo.InvariantCulture) });
+        var hit = search.GetProperty("data")[0];
+        Assert.Equal(target.RootPid, hit.GetProperty("pid").GetUInt32());
+        Assert.Equal(target.RootCreateTime.ToString(CultureInfo.InvariantCulture), hit.GetProperty("createTime").GetString());
+        Assert.Equal(5, hit.EnumerateObject().Count());
+        Assert.Equal(JsonValueKind.Number, hit.GetProperty("cpuPct").ValueKind);
+        Assert.Equal(JsonValueKind.Number, hit.GetProperty("privateWsMb").ValueKind);
+        var instances = await fx.InvokeAsync("process.search", new { query = hit.GetProperty("name").GetString(), exactName = true });
+        Assert.Contains(instances.GetProperty("data").EnumerateArray(), row =>
+            row.GetProperty("pid").GetUInt32() == target.RootPid &&
+            row.GetProperty("createTime").GetString() == target.RootCreateTime.ToString(CultureInfo.InvariantCulture));
+        Assert.False((await fx.InvokeAsync("process.search", new { query = "   " })).GetProperty("ok").GetBoolean());
+        Assert.False((await fx.InvokeAsync("process.search", new { query = new string('a', 129) })).GetProperty("ok").GetBoolean());
+        Assert.True((await fx.InvokeAsync("process.search", new { query = new string('a', 255), exactName = true })).GetProperty("ok").GetBoolean());
+        Assert.False((await fx.InvokeAsync("process.search", new { query = new string('a', 256), exactName = true })).GetProperty("ok").GetBoolean());
 
         // 2. settings.get & settings.set roundtrip MinimizeToTrayOnClose + spark column -> IncludeCpuHist (O-01)
         var getSettings1 = await fx.InvokeAsync("settings.get");
@@ -852,7 +1293,24 @@ public sealed class HostV13ContractTests
     }
 
     [Fact]
-    public void TrayStartup_InstallsRealWinFormsStaSyncContext_EvenAfterToolStripItemPollution_AndDeliversLiveUiData()
+    public void TestHosts_ShareOnlyTheSameScope_WithoutConnectingToTheProductionPipe()
+    {
+        var scope = Guid.NewGuid();
+        using var primary = SingleInstanceManager.CreateIsolatedForTest(scope);
+        using var secondary = SingleInstanceManager.CreateIsolatedForTest(scope);
+        using var other = SingleInstanceManager.CreateIsolatedForTest(Guid.NewGuid());
+        Assert.True(primary.IsPrimary);
+        Assert.False(secondary.IsPrimary);
+        Assert.True(other.IsPrimary);
+        Assert.NotEqual(SingleInstanceManager.GetCurrentUserPipeName(), primary.PipeNameForTest);
+        Assert.Equal(primary.PipeNameForTest, secondary.PipeNameForTest);
+        Assert.NotEqual(primary.PipeNameForTest, other.PipeNameForTest);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TrayStartup_InstallsWinFormsStaContextAndDeliversFrames_AfterEarlyMenuCreation(bool injectBaseContext)
     {
         string tmpDir = Path.Combine(Path.GetTempPath(), "CoreSpecTrayStaReg_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tmpDir);
@@ -867,11 +1325,13 @@ public sealed class HostV13ContractTests
         {
             try
             {
-                // Deliberately reproduce the .NET 6 WinForms pitfall where a ToolStripMenuItem
-                // created before any Control installs base System.Threading.SynchronizationContext.
+                // WinForms static initialization may already have occurred on another
+                // test thread. Exercise both inputs explicitly rather than asserting
+                // which side effect the first ToolStripMenuItem in this process had.
                 SynchronizationContext.SetSynchronizationContext(null);
                 using var poison = new ToolStripMenuItem("pre-control-poison");
-                Assert.Equal(typeof(SynchronizationContext), SynchronizationContext.Current?.GetType());
+                SynchronizationContext.SetSynchronizationContext(
+                    injectBaseContext ? new SynchronizationContext() : null);
 
                 var logger = new BoundedLogger(Path.Combine(tmpDir, "logs"));
                 var settingsStore = new SettingsStore(Path.Combine(tmpDir, "settings.json"));
@@ -893,7 +1353,8 @@ public sealed class HostV13ContractTests
                 using var govEngine = gov.Engine;
                 engine.Start();
 
-                using var si = new SingleInstanceManager(logger);
+                using var si = SingleInstanceManager.CreateIsolatedForTest(Guid.NewGuid(), logger);
+                Assert.True(si.IsPrimary);
                 mainTid = Environment.CurrentManagedThreadId;
                 using var ctx = new TrayApplicationContext(
                     engine, processCtrl, startupMgr, serviceMgr, autoStart,

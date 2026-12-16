@@ -14,6 +14,27 @@ namespace CoreSpec.Tests;
 public class TelemetryEngineTests
 {
     [Fact]
+    public void ProcessorSamples_UseOnlyTheProvidedStorage()
+    {
+        using var reader = new NtSystemSnapshotReader();
+        Assert.Equal(0, reader.ReadProcessorPerformance(Array.Empty<SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION>()));
+        // Exercise concurrent reads with different buffer lengths and sentinels on both sides.
+        Parallel.For(0, 16, i =>
+        {
+            var buffer = new SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION[1026 + i];
+            buffer[0].IdleTime = buffer[^1].IdleTime = -1;
+            int read = reader.ReadProcessorPerformance(buffer.AsSpan(1, buffer.Length - 2));
+            Assert.InRange(read, 1, buffer.Length - 2);
+            Assert.True(buffer[1].KernelTime >= buffer[1].IdleTime);
+            Assert.Equal(-1, buffer[0].IdleTime);
+            Assert.Equal(-1, buffer[^1].IdleTime);
+        });
+        reader.Dispose();
+        Assert.Throws<ObjectDisposedException>(() =>
+            reader.ReadProcessorPerformance(Array.Empty<SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION>()));
+    }
+
+    [Fact]
     public unsafe void NativeStructSizes_MatchWindowsX64Abi()
     {
         Assert.Equal(48, sizeof(SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION));
@@ -93,8 +114,15 @@ public class TelemetryEngineTests
         Assert.True(topo.LogicalCoreCount >= Environment.ProcessorCount,
             $"LogicalCoreCount ({topo.LogicalCoreCount}) < Environment.ProcessorCount ({Environment.ProcessorCount})");
         Assert.Equal(topo.LogicalCoreCount, topo.Cores.Count);
-        Assert.All(topo.Cores, c => Assert.True(c.NominalMaxMhz > 0, $"Core {c.Label} missing NominalMaxMhz"));
-        Assert.True(topo.BaseClockGhz >= 0.5 && topo.BaseClockGhz <= 10.0);
+        Assert.Equal(topo.LogicalCoreCount, topo.Cores.Select(c => c.LogicalIndex).Distinct().Count());
+        Assert.All(topo.Cores, c => Assert.Equal(c.Group * 64 + c.LogicalProcessorIndex, c.LogicalIndex));
+        if (topo.BaseClockGhz == 0)
+            Assert.All(topo.Cores, c => Assert.Equal(0u, c.NominalMaxMhz));
+        else
+        {
+            Assert.All(topo.Cores, c => Assert.True(c.NominalMaxMhz > 0));
+            Assert.Equal(Math.Round(topo.Cores.Max(c => c.NominalMaxMhz) / 1000.0, 2), topo.BaseClockGhz);
+        }
 
         using var engine = new SystemTelemetryEngine();
         // Verify Tier-0 low-overhead sample skips full process scan
@@ -107,7 +135,9 @@ public class TelemetryEngineTests
         Thread.Sleep(250);
         var frame = engine.SampleOnce(forceProcessScan: true);
 
+        Assert.True(frame.Cpu.TimeAvailable);
         Assert.Equal(topo.LogicalCoreCount, frame.Cpu.Cores.Count);
+        if (topo.BaseClockGhz == 0) Assert.Null(frame.Cpu.CurrentFreqGhz);
         Assert.InRange(frame.Cpu.TimePct, 0.0, 100.0);
         Assert.InRange(frame.Cpu.EquivCores, 0.0, topo.LogicalCoreCount + 0.01);
 
@@ -425,6 +455,17 @@ public class TelemetryEngineTests
         Assert.Equal(55.4, clusterTemps["E0"]);
         Assert.DoesNotContain(35.0, coreTemps.Values);
         Assert.DoesNotContain(77.0, coreTemps.Values);
+        Assert.Empty(coreTemps); // P0 and E0 are not an unqualified Core 0.
+        Array.Clear(buf, readingOffset, readingStride);
+        Assert.True(CpuThermalBridgeReader.TryParseHWiNfoSharedMemory(
+            buf, out var missingPackage, out var plain, out var tagged));
+        Assert.Null(missingPackage);
+        Assert.Empty(plain);
+        Assert.Equal(2, tagged.Count);
+        WriteReading(0, 1, 0, "Core #0", "°C", 59.3);
+        Assert.True(CpuThermalBridgeReader.TryParseHWiNfoSharedMemory(buf, out missingPackage, out plain));
+        Assert.Null(missingPackage);
+        Assert.Equal(59.3, plain[0]);
 
         // Security / bounds checks:
         // 1. Bad signature rejected
@@ -467,7 +508,7 @@ public class TelemetryEngineTests
     public void CpuPerfSlidingWindow_260To600msSelection_Conservation_And_ClearOnStateTransitions()
     {
         double freq = 10_000_000.0; // 10MHz synthetic stopwatch (10,000 ticks = 1ms)
-        var win = new SystemTelemetryEngine.CpuPerfSlidingWindow(2);
+        var win = new CpuPerfSlidingWindow(2);
 
         static SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION[] MakeSnap(long idle, long kernel, long user, long dpc, long isr) =>
             new[]
@@ -506,7 +547,7 @@ public class TelemetryEngineTests
         // Conservation invariant: (User + KernelPure + Dpc + Isr) <= 100.0% even with aggressive DPC/ISR
         var prev = MakeSnap(100, 1000, 500, 100, 100)[0];
         var curr = MakeSnap(200, 2000, 1500, 600, 600)[0];
-        SystemTelemetryEngine.CpuPerfSlidingWindow.ComputeDeltaBreakdown(
+        CpuPerfSlidingWindow.ComputeDeltaBreakdown(
             in curr, in prev,
             out double totalPct, out double userPct, out double kernPct, out double dpcPct, out double isrPct,
             out _, out _, out _, out _, out _, out _);
@@ -740,7 +781,7 @@ public class TelemetryEngineTests
             Pid: 5555, SizeBytes: 1_000_000, IsSend: false, IsUdp: false, IsIpv6: false, IsLoopback: false, LocalPort: 50000, RemotePort: 443));
 
         var batch = etw.HarvestPidDeltaBytes();
-        var win = new SystemTelemetryEngine.EtwRollingByteWindow();
+        var win = new EtwRollingByteWindow();
         win.Push(batch, 1000, 1000);
         var smoothed = win.GetSmoothedRates(1000, out _);
         Assert.True(smoothed.TryGetValue(5555u, out var rate));

@@ -147,8 +147,18 @@
     function isElementTruncated(el) {
       if (!el || !el.isConnected) return false;
       const rect = el.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return false;
-      return el.scrollWidth > el.clientWidth + 1;
+      if (rect.width <= 0 || rect.height <= 0 || !el.clientWidth) return false;
+      if (el.scrollWidth > el.clientWidth) return true;
+      // These two DOM widths round to integers. A 42.19px reading in a
+      // 42px cell still paints an ellipsis. Measure only hovered leaf text.
+      if (el.childElementCount || !el.firstChild) return false;
+      const style = getComputedStyle(el);
+      if (style.textOverflow !== 'ellipsis') return false;
+      const available = rect.width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+        - parseFloat(style.borderLeftWidth) - parseFloat(style.borderRightWidth);
+      const text = document.createRange();
+      text.selectNodeContents(el);
+      return Array.from(text.getClientRects()).some(run => run.width > available);
     }
 
     function isTargetInVisibleScrollport(target) {
@@ -322,29 +332,81 @@
       return Boolean(openSelect);
     }
 
+    function visibleTrigger(target) {
+      if (!target?.isConnected || target.disabled || target.closest('[inert], [hidden]')) return false;
+      const rect = target.getBoundingClientRect();
+      if (!rect.width || !rect.height || rect.bottom <= 0 || rect.right <= 0 ||
+          rect.top >= window.innerHeight || rect.left >= window.innerWidth) return false;
+      return target.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) ??
+        getComputedStyle(target).visibility === 'visible';
+    }
+
+    function focusTrigger(target) {
+      if (!visibleTrigger(target)) return;
+      try { target.focus({ preventScroll: true }); } catch (_) {}
+    }
+
+    // Capture only the trigger and its row identity, never the popup or its actions.
+    function deferredTriggerFocus(target) {
+      const key = target.closest('tr')?.dataset.key;
+      return () => {
+        if (target.closest('tr')?.dataset.key === key) focusTrigger(target);
+      };
+    }
+
+    // Retire the same measured surface, not a second live popup. New opens,
+    // reduced motion and suspension must never wait for an animation callback.
+    let departing = null;
+    function retirePopover(el, immediate) {
+      if (!el?.isConnected) return;
+      if (immediate || document.hidden || !el.getAnimations) {
+        el.remove();
+        return;
+      }
+      el.inert = true;
+      el.setAttribute('aria-hidden', 'true');
+      el.removeAttribute('id');
+      el.querySelectorAll('[id]').forEach(node => node.removeAttribute('id'));
+      el.classList.add('portal-retiring');
+      el.classList.remove('portal-menu', 'portal-popover', 'is-present');
+      const moving = el.getAnimations().filter(t => t.transitionProperty === 'opacity' || t.transitionProperty === 'translate');
+      if (!moving.length) {
+        el.remove();
+        return;
+      }
+      departing = el;
+      Promise.allSettled(moving.map(t => t.finished)).then(() => {
+        if (departing === el) departing = null;
+        el.remove();
+      });
+    }
+
     function closeAllPopups(opts = {}) {
+      let deferredFocus;
+      departing?.remove();
+      departing = null;
       hideTooltip();
       const core3dTip = document.getElementById('core3dTooltip');
       if (core3dTip) core3dTip.style.display = 'none';
 
       if (activeFloating) {
         const closing = activeFloating;
+        if (opts.deferFocus && closing.triggerEl && closing.el.contains(document.activeElement)) {
+          deferredFocus = deferredTriggerFocus(closing.triggerEl);
+        }
         activeFloating = null;
+        reserveToastLane(null);
         if (closing.outsideTimer) {
           clearTimeout(closing.outsideTimer);
         }
         if (closing.outsideHandler) {
           document.removeEventListener('pointerdown', closing.outsideHandler, true);
         }
-        if (closing.el && closing.el.parentNode) {
-          closing.el.parentNode.removeChild(closing.el);
-        }
+        retirePopover(closing.el, opts.immediate || opts.deferFocus);
         if (typeof closing.onClose === 'function') {
           try { closing.onClose(); } catch (_) {}
         }
-        if (opts.restoreFocus && closing.triggerEl && typeof closing.triggerEl.focus === 'function' && document.contains(closing.triggerEl)) {
-          try { closing.triggerEl.focus({ preventScroll: true }); } catch (_) {}
-        }
+        if (opts.restoreFocus) focusTrigger(closing.triggerEl);
       }
 
       document.querySelectorAll('.portal-popover, .portal-menu').forEach(node => {
@@ -354,19 +416,63 @@
       try {
         root.LixingComponents?.closePopups?.(document);
       } catch (_) {}
+      return deferredFocus;
+    }
+
+    // The portal lives after the entire workspace in DOM order. A non-modal
+    // panel must instead behave as if it immediately followed its trigger.
+    function enterPanel(el, readFirst) {
+      const stops = () => [...el.querySelectorAll('button,input,select,textarea,a[href],[tabindex]')]
+        .filter(node => node.tabIndex >= 0 && !node.matches(':disabled') && !node.closest('[inert],[hidden]') &&
+          node.getClientRects().length && getComputedStyle(node).visibility === 'visible');
+      el.addEventListener('focusout', e => {
+        const next = e.relatedTarget;
+        if (activeFloating?.el === el && next && next !== activeFloating.triggerEl && !el.contains(next))
+          closeAllPopups({ restoreFocus: false });
+      });
+      el.addEventListener('keydown', e => {
+        if (e.key !== 'Tab' || e.defaultPrevented || e.isComposing || e.ctrlKey || e.altKey || e.metaKey ||
+            activeFloating?.el !== el) return;
+        // Refresh the boundary after an async read or a change in permissions.
+        const items = stops();
+        if (e.shiftKey) {
+          if (e.target !== el && e.target !== items[0]) return;
+          e.preventDefault(); // Shift+Tab lands on the trigger, not the one before it.
+        } else if (items.length && e.target !== items[items.length - 1]) return;
+        closeAllPopups({ restoreFocus: true });
+        // Forward Tab continues natively from the restored trigger.
+      });
+      const first = !readFirst && stops()[0];
+      (first || el).focus({ preventScroll: true });
+    }
+
+    function reserveToastLane(popup) {
+      const host = document.getElementById('toastStack');
+      if (!host) return;
+      if (!popup) {
+        delete host.dataset.lane;
+        host.style.removeProperty('--toast-lane');
+        return;
+      }
+      // Use the placed rect, not the trigger: a header menu can flip sides.
+      const left = popup.x, right = window.innerWidth - popup.x - popup.width;
+      host.dataset.lane = left > right ? 'left' : 'right';
+      host.style.setProperty('--toast-lane', Math.max(left, right) + 'px');
     }
 
     function openPopover(opts = {}) {
       const prevTrigger = activeFloating?.triggerEl;
       const sameTrigger = opts.toggle && opts.triggerEl && prevTrigger === opts.triggerEl;
-      closeAllPopups({ restoreFocus: false });
+      closeAllPopups({ restoreFocus: false, immediate: !sameTrigger });
       if (sameTrigger) return null;
 
       const rootEl = getPortalRoot();
       const el = document.createElement('div');
       el.className = opts.className || 'portal-popover';
+      el.classList.add('portal-layer');
       el.setAttribute('tabindex', '-1');
-      if (opts.role) el.setAttribute('role', opts.role);
+      const { role = 'dialog' } = opts;
+      if (role) el.setAttribute('role', role);
       if (opts.ariaLabel) el.setAttribute('aria-label', opts.ariaLabel);
 
       if (typeof opts.content === 'string') {
@@ -381,7 +487,7 @@
         left: 16, top: 48, right: 16, bottom: 48, width: 0, height: 0
       });
 
-      placeFloatingRect(el, anchorRect, {
+      const placed = placeFloatingRect(el, anchorRect, {
         mode: opts.mode || 'element',
         preferY: opts.preferY || 'bottom',
         preferX: opts.preferX || 'left',
@@ -389,9 +495,19 @@
         pad: typeof opts.pad === 'number' ? opts.pad : 10
       });
 
+      reserveToastLane(placed);
+      if (placed.y < (anchorRect.top ?? anchorRect.y)) el.style.setProperty('--portal-rise', '5px');
+      el.classList.add('is-present');
       const triggerEl = opts.triggerEl || opts.anchorEl || document.activeElement;
       if (triggerEl && triggerEl.hasAttribute?.('aria-expanded')) {
         triggerEl.setAttribute('aria-expanded', 'true');
+      }
+
+      const ownsDialog = role === 'dialog' && triggerEl?.getAttribute?.('aria-haspopup') === 'dialog' &&
+        !triggerEl.hasAttribute('aria-controls');
+      if (ownsDialog) {
+        el.id = 'portal-active-dialog';
+        triggerEl.setAttribute('aria-controls', el.id);
       }
 
       const outsideHandler = (e) => {
@@ -401,7 +517,9 @@
         }
         if (el.contains(e.target)) return;
         if (triggerEl && triggerEl.contains && triggerEl.contains(e.target)) {
-          // Let trigger click handle toggle cleanly without flicker
+          // The click handles toggling. A timer can run between press and
+          // release and turn an intended close into a second open.
+          if (opts.toggle) return;
           setTimeout(() => {
             if (activeFloating && activeFloating.el === el) {
               closeAllPopups({ restoreFocus: false });
@@ -420,16 +538,20 @@
       activeFloating = {
         el,
         triggerEl,
+        triggerRect: triggerEl?.getBoundingClientRect?.(),
         outsideHandler,
         outsideTimer,
         onClose: () => {
           if (triggerEl && triggerEl.hasAttribute?.('aria-expanded')) {
             triggerEl.setAttribute('aria-expanded', 'false');
           }
+          if (ownsDialog && triggerEl.getAttribute('aria-controls') === 'portal-active-dialog')
+            triggerEl.removeAttribute('aria-controls');
           if (typeof opts.onClose === 'function') opts.onClose();
         }
       };
 
+      if (role === 'dialog') enterPanel(el, opts.readFirst);
       return el;
     }
 
@@ -459,7 +581,9 @@
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'portal-menu-item';
-        btn.setAttribute('role', item.role || 'menuitem');
+        if (item.command) btn.dataset.command = item.command;
+        btn.tabIndex = -1;
+        btn.setAttribute('role', item.role || (item.checked !== undefined ? 'menuitemcheckbox' : 'menuitem'));
         if (item.checked !== undefined) {
           btn.setAttribute('aria-checked', String(Boolean(item.checked)));
         }
@@ -486,7 +610,7 @@
         }
 
         btn.addEventListener('click', () => {
-          if (item.disabled) return;
+          if (item.disabled || btn.getAttribute('aria-disabled') === 'true') return;
           const keepOpen = Boolean(item.keepOpen);
           if (!keepOpen) {
             closeAllPopups({ restoreFocus: !item.noRestoreFocus });
@@ -502,26 +626,43 @@
 
       const el = openPopover({
         ...opts,
+        role: null, // The inner container owns menu semantics and roving focus.
         className: opts.className || 'portal-menu',
         content: container
       });
 
-      if (el && buttons.length > 0) {
+      if (el) {
+        el.addEventListener('focusout', e => {
+          const target = e.relatedTarget;
+          if (activeFloating?.el === el && target && !el.contains(target) && target !== activeFloating.triggerEl)
+            closeAllPopups({ restoreFocus: false });
+        });
         el.addEventListener('keydown', (e) => {
-          if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          if (e.isComposing || e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey) return;
+          if (e.key === 'Escape' || e.key === 'Tab') {
+            // Native Tab continues in document order from the restored trigger.
+            if (e.key === 'Escape') e.preventDefault();
+            closeAllPopups({ restoreFocus: true });
+          } else if (e.repeat && (e.key === 'Enter' || e.key === ' ')) {
+            e.preventDefault();
+          } else if (buttons.length && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
             e.preventDefault();
             const cur = buttons.indexOf(document.activeElement);
             const dir = e.key === 'ArrowDown' ? 1 : -1;
-            const next = cur === -1 ? (dir > 0 ? 0 : buttons.length - 1) : (cur + dir + buttons.length) % buttons.length;
+            const next = e.key === 'Home' ? 0 : e.key === 'End' ? buttons.length - 1 :
+              cur === -1 ? (dir > 0 ? 0 : buttons.length - 1) : (cur + dir + buttons.length) % buttons.length;
             buttons[next].focus();
           }
         });
+        const checked = opts.focusChecked && buttons.find(btn => btn.getAttribute('aria-checked') === 'true');
+        (checked || buttons[0] || el).focus({ preventScroll: true });
       }
 
       return el;
     }
 
-    // Automatic cleanup on window resize or non-popup scroll
+    // Layout changes invalidate positioning. A queued scroll from the old
+    // view can arrive *after* a new popup opens; only a moved anchor matters.
     window.addEventListener('resize', () => {
       if (hasOpenPopup()) closeAllPopups({ restoreFocus: false });
       else hideTooltip();
@@ -531,6 +672,12 @@
       const target = e.target;
       if (target && target.closest && target.closest('.portal-popover, .portal-menu, .lx-listbox')) {
         return;
+      }
+      if (activeFloating?.triggerEl?.isConnected && activeFloating.triggerRect) {
+        const { triggerEl, triggerRect } = activeFloating;
+        if (!target.contains?.(triggerEl)) return;
+        const rect = triggerEl.getBoundingClientRect();
+        if (rect.width && rect.height && rect.left === triggerRect.left && rect.top === triggerRect.top) return;
       }
       if (hasOpenPopup()) closeAllPopups({ restoreFocus: false });
       else hideTooltip();
@@ -598,18 +745,21 @@
 
       this.orderedIds = this.columnsDef.map(c => c.id);
 
-      if (opts.initialPref) {
+      // applyPref renders once after restoring order, visibility and sort.
+      if (opts.initialPref && typeof opts.initialPref === 'object') {
         this.applyPref(opts.initialPref, { silent: true });
+      } else {
+        this.renderHeader();
       }
-
       this._bindResizeObserver();
-      this.renderHeader();
     }
 
     _bindResizeObserver() {
       if (!this.scrollEl || typeof ResizeObserver !== 'function') return;
-      this._resizeObserver = new ResizeObserver(() => {
-        this.applyColWidths();
+      this._resizeObserver = new ResizeObserver(entries => {
+        // display:none reports zero, not a new compact layout. Preserve
+        // the live widths until this scrollport is measurable again.
+        if (entries[0]?.contentRect.width > 0) this.applyColWidths();
       });
       this._resizeObserver.observe(this.scrollEl);
     }
@@ -628,7 +778,9 @@
     }
 
     _getContainerWidth() {
-      if (!this.scrollEl) return 0;
+      // An inactive page can retain its grid while its contents are skipped.
+      // A DOM measurement here would resume layout for the entire table.
+      if (!this.scrollEl || this.scrollEl.closest('.view-section:not(.active)')) return 0;
       const rect = this.scrollEl.getBoundingClientRect();
       if (!rect || rect.width <= 0) return 0;
       const cs = getComputedStyle(this.scrollEl);
@@ -765,11 +917,12 @@
     }
 
     flushPersist() {
+      // Both suspension and pagehide drain this queue. Untouched tables
+      // must not rewrite another window's preferences on either event.
+      if (!this._persistTimer) return null;
       clearTimeout(this._persistTimer);
       this._persistTimer = 0;
-      const pref = this.getPref();
-      this.onPersist(this.tableId, pref);
-      return pref;
+      return this.onPersist(this.tableId, this.getPref());
     }
 
     setSortState(sortBy, sortDesc, opts = {}) {
@@ -1015,7 +1168,7 @@
       if (maxContentW > 0) {
         col.widthPx = clamp(Math.ceil(maxContentW), col.minWidth, col.maxWidth);
         this._userCustomizedWidths = true;
-        this.applyColWidths();
+        if (!opts.deferLayout) this.applyColWidths();
         if (!opts.skipPersist) this.schedulePersist();
       }
     }
@@ -1026,7 +1179,8 @@
         this.onBeforeAutoFit(null, this);
       }
       const vis = this.getVisibleColumns();
-      vis.forEach(c => this.autoFitColumn(c.id, { skipPersist: true, skipFreeze: true, skipBeforeAutoFit: true }));
+      vis.forEach(c => this.autoFitColumn(c.id, { skipPersist: true, skipFreeze: true, skipBeforeAutoFit: true, deferLayout: true }));
+      this.applyColWidths();
       this.schedulePersist();
     }
 
@@ -1118,11 +1272,44 @@
       return this._measureTextPx(txt, font) + (this._isElVisible(tag) ? 16 : 0) + 24;
     }
 
+    // Grow toward readable widths, then comfort widths. Proportional rounding
+    // uses the remaining budget, so the last column never causes overflow.
+    _growColumns(vis, widths, extra) {
+      for (let stage = 0; stage < 2 && extra > 0; stage++) {
+        const room = vis.map((c, i) => Math.max(0, Math.min(c.growTo?.[stage] || 0, c.maxWidth) - widths[i]));
+        let demand = room.reduce((a, b) => a + b, 0);
+        for (let i = 0; i < room.length && demand > 0; i++) {
+          if (!room[i]) continue;
+          const add = Math.min(room[i], Math.round(extra * room[i] / demand));
+          widths[i] += add;
+          extra -= add;
+          demand -= room[i];
+        }
+      }
+    }
+
+    // An unusually long value may need more room than the normal minimum.
+    // Only grow within a session; never persist this as a manual resize.
+    reserveAutoWidth(id, px) {
+      const col = this.columnsById.get(id);
+      if (!col || px <= (col.contentFloor || col.minWidth)) return;
+      col.contentFloor = Math.min(col.maxWidth, Math.ceil(px));
+      if (col.visible && !this._userCustomizedWidths) this.applyColWidths();
+    }
+
     applyColWidths() {
       if (!this.colGroupEl || !this.tableEl) return;
-      const vis = this.getVisibleColumns();
-      const baseTotalW = vis.reduce((s, c) => s + Math.round(c.widthPx), 0);
       const containerW = this._getContainerWidth();
+      if (this.scrollEl && containerW <= 0) return;
+      const vis = this.getVisibleColumns();
+      if (!this._userCustomizedWidths) {
+        for (let i = 0; i < vis.length; i++) {
+          const col = vis[i];
+          if (col.contentFloor)
+            vis[i] = { ...col, minWidth:col.contentFloor, widthPx:Math.max(col.widthPx, col.contentFloor) };
+        }
+      }
+      const baseTotalW = vis.reduce((s, c) => s + Math.round(c.widthPx), 0);
       const cols = this.colGroupEl.children;
 
       let widths;
@@ -1148,32 +1335,44 @@
         }
       } else {
         widths = vis.map(c => Math.round(c.widthPx));
+        if (!this._userCustomizedWidths && containerW > baseTotalW && vis.some(c => c.growTo)) {
+          this._growColumns(vis, widths, containerW - baseTotalW);
+        }
       }
 
       const dataTotalW = widths.reduce((a, b) => a + b, 0);
       const hasXOverflow = containerW > 0 && dataTotalW > containerW;
 
-      this.tableEl.style.setProperty('--table-total-w', hasXOverflow ? `${Math.round(dataTotalW)}px` : '100%');
+      const totalWidth = hasXOverflow ? `${dataTotalW}px` : '100%';
+      if (this.tableEl.style.getPropertyValue('--table-total-w') !== totalWidth)
+        this.tableEl.style.setProperty('--table-total-w', totalWidth);
 
+      // Layout already knows the actual widths. Avoid per-row measurements,
+      // including while the user is resizing a column.
+      const compact = [];
       for (let i = 0; i < vis.length; i++) {
         const colEl = cols[i];
         const w = widths[i];
+        if (w < vis[i].compactBelow) compact.push(vis[i].id);
         this._lastRenderedWidths.set(vis[i].id, w);
-        if (colEl) {
+        if (colEl && colEl.style.width !== `${w}px`) {
           colEl.style.width = `${w}px`;
         }
       }
 
+      const compactIds = compact.join(' ');
+      if ((this.tableEl.dataset.compactCols || '') !== compactIds) {
+        this.tableEl.dataset.compactCols = compactIds;
+      }
       const fillerCol = cols[vis.length];
       if (fillerCol && fillerCol.classList.contains('col-filler')) {
-        fillerCol.style.width = hasXOverflow ? '0px' : 'auto';
+        const fill = hasXOverflow ? '0px' : 'auto';
+        if (fillerCol.style.width !== fill) fillerCol.style.width = fill;
       }
 
-      if (this.scrollEl) {
-        this.scrollEl.dataset.xOverflow = hasXOverflow ? 'true' : 'false';
-        if (!hasXOverflow && this.scrollEl.scrollLeft !== 0) {
-          this.scrollEl.scrollLeft = 0;
-        }
+      if (this.scrollEl && this.scrollEl.dataset.xOverflow !== String(hasXOverflow)) {
+        this.scrollEl.dataset.xOverflow = String(hasXOverflow);
+        if (!hasXOverflow) this.scrollEl.scrollLeft = 0;
       }
     }
 
@@ -1199,6 +1398,11 @@
       if (!this.colGroupEl || !this.headRowEl) return;
       const vis = this.getVisibleColumns();
 
+      const previous = this.headRowEl.querySelector('th[tabindex="0"]');
+      const restore = previous && previous === document.activeElement;
+      const index = vis.findIndex(c => c.id === previous?.dataset.colId);
+      const tabIndex = index >= 0 ? index : Math.min(previous?.cellIndex || 0, vis.length - 1);
+
       const colNodes = vis.map(c => {
         const colEl = document.createElement('col');
         colEl.dataset.colId = c.id;
@@ -1214,6 +1418,11 @@
       const thNodes = vis.map((c, visIdx) => {
         const th = document.createElement('th');
         th.dataset.colId = c.id;
+        th.tabIndex = visIdx === tabIndex ? 0 : -1;
+        th.style.outlineOffset = '-3px';
+        th.setAttribute('aria-label', c.label);
+        th.setAttribute('aria-description', (c.sortable !== false ? '回车排序，' : '') +
+          '左右切列，Shift 加左右键调宽，Shift 加 F10 打开列菜单');
         if (c.sortable !== false) th.dataset.sort = c.id;
 
         const classes = [];
@@ -1244,8 +1453,8 @@
       fillerTh.setAttribute('aria-hidden', 'true');
       thNodes.push(fillerTh);
       this.headRowEl.replaceChildren(...thNodes);
-
       this.applyColWidths();
+      if (restore && tabIndex >= 0) thNodes[tabIndex].focus();
     }
 
     _bindResizer(resizer, th, col) {
@@ -1254,33 +1463,56 @@
         e.stopPropagation();
         e.preventDefault();
 
-        this._freezeRenderedWidths();
+        if (resizer.dataset.resizing) return;
         const startX = e.clientX;
-        const startWidth = col.widthPx;
+        let startWidth = null;
+        let frame = null;
+        let latestX = startX;
         resizer.classList.add('resizing');
         resizer.dataset.resizing = 'true';
         try { resizer.setPointerCapture(e.pointerId); } catch (_) {}
 
-        const onMove = (me) => {
-          const delta = me.clientX - startX;
-          col.widthPx = clamp(Math.round(startWidth + delta), col.minWidth, col.maxWidth);
+        const applyLatest = () => {
+          frame = null;
+          if (startWidth === null) {
+            if (Math.round(latestX - startX) === 0) return;
+            this._freezeRenderedWidths();
+            startWidth = col.widthPx;
+          }
+          const width = clamp(Math.round(startWidth + latestX - startX), col.minWidth, col.maxWidth);
+          if (width === col.widthPx) return;
+          col.widthPx = width;
           this._userCustomizedWidths = true;
           this.applyColWidths();
         };
 
-        const finish = () => {
-          resizer.classList.remove('resizing');
-          delete resizer.dataset.resizing;
-          resizer.removeEventListener('pointermove', onMove);
-          resizer.removeEventListener('pointerup', finish);
-          resizer.removeEventListener('pointercancel', finish);
-          this._suppressSortUntil = performance.now() + 250;
-          this.schedulePersist();
+        const onMove = (me) => {
+          if (me.pointerId !== e.pointerId) return;
+          latestX = me.clientX;
+          if (frame === null) frame = requestAnimationFrame(applyLatest);
         };
 
-        resizer.addEventListener('pointermove', onMove);
-        resizer.addEventListener('pointerup', finish);
-        resizer.addEventListener('pointercancel', finish);
+        const finish = (event) => {
+          if (event.type !== 'blur' && event.pointerId !== e.pointerId) return;
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', finish);
+          window.removeEventListener('pointercancel', finish);
+          window.removeEventListener('blur', finish);
+          resizer.removeEventListener('lostpointercapture', finish);
+          resizer.classList.remove('resizing');
+          delete resizer.dataset.resizing;
+          if (frame !== null) cancelAnimationFrame(frame);
+          if (event.type === 'pointerup') latestX = event.clientX;
+          applyLatest();
+          this._suppressSortUntil = performance.now() + 250;
+          if (startWidth !== null) this.schedulePersist();
+        };
+
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', finish);
+        window.addEventListener('pointercancel', finish);
+        window.addEventListener('blur', finish);
+        resizer.addEventListener('lostpointercapture', finish);
       });
 
       resizer.addEventListener('click', (e) => {
@@ -1298,6 +1530,34 @@
     }
 
     _bindHeaderInteractions(th, col, visIdx) {
+      // A single tab stop keeps dense tables traversable, even with all columns visible.
+      th.addEventListener('focus', () => {
+        const previous = this.headRowEl.querySelector('th[tabindex="0"]');
+        if (previous && previous !== th) previous.tabIndex = -1;
+        th.tabIndex = 0;
+      });
+      th.addEventListener('keydown', (e) => {
+        if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+        const step = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0;
+        if (step && e.shiftKey) {
+          this._freezeRenderedWidths();
+          this.setColumnWidth(col.id, col.widthPx + step * 8, { skipFreeze: true });
+        } else if (step || e.key === 'Home' || e.key === 'End') {
+          const cells = this.headRowEl.cells;
+          const last = cells.length - 2; // trailing filler is not interactive
+          const next = step ? clamp(visIdx + step, 0, last) : e.key === 'Home' ? 0 : last;
+          cells[next].focus();
+        } else if (e.key === 'Enter' || e.key === ' ') {
+          if (!e.repeat) this.sortByColumn(col.id, th);
+        } else if ((e.key === 'F10' && e.shiftKey) || e.key === 'ContextMenu') {
+          const rect = th.getBoundingClientRect();
+          this.openHeaderContextMenu(col, rect.left, rect.bottom, th)
+            ?.querySelector('button:not(:disabled)')?.focus({ preventScroll: true });
+        } else return;
+        e.preventDefault();
+        e.stopPropagation();
+      });
+
       // Sort on click (guarded by 250ms suppressSortClick lock)
       th.addEventListener('click', (e) => {
         if (e.target.closest('.lx-col-resizer, .col-resizer')) return;
@@ -1324,6 +1584,7 @@
         let targetInsertIdx = -1;
 
         const onMove = (me) => {
+          if (me.pointerId !== e.pointerId) return;
           const dist = Math.hypot(me.clientX - startX, me.clientY - startY);
           if (!dragging && dist >= 6) {
             dragging = true;
@@ -1376,7 +1637,10 @@
           }
         };
 
-        const cleanup = () => {
+        const cleanup = (event) => {
+          if (event && event.type !== 'blur' && event.pointerId !== e.pointerId) return;
+          window.removeEventListener('blur', cleanup);
+          th.removeEventListener('lostpointercapture', cleanup);
           window.removeEventListener('pointermove', onMove);
           window.removeEventListener('pointerup', onUp);
           window.removeEventListener('pointercancel', cleanup);
@@ -1387,7 +1651,8 @@
           }
         };
 
-        const onUp = () => {
+        const onUp = (event) => {
+          if (event.pointerId !== e.pointerId) return;
           const didDrag = dragging;
           const insertVisIdx = targetInsertIdx;
           cleanup();
@@ -1414,6 +1679,8 @@
         window.addEventListener('pointermove', onMove);
         window.addEventListener('pointerup', onUp);
         window.addEventListener('pointercancel', cleanup);
+        window.addEventListener('blur', cleanup);
+        th.addEventListener('lostpointercapture', cleanup);
       });
     }
 
@@ -1422,11 +1689,13 @@
       if (col.sortable !== false) {
         items.push({
           label: `按「${col.label}」升序排列`,
+          role: 'menuitemradio',
           checked: this.sortBy === col.id && !this.sortDesc,
           onClick: () => this.sortByColumn(col.id, thEl, false)
         });
         items.push({
           label: `按「${col.label}」降序排列`,
+          role: 'menuitemradio',
           checked: this.sortBy === col.id && this.sortDesc,
           onClick: () => this.sortByColumn(col.id, thEl, true)
         });
@@ -1459,7 +1728,7 @@
         onClick: () => this.resetToDefaults()
       });
 
-      CoreSpecPortal.openMenu({
+      return CoreSpecPortal.openMenu({
         anchorRect: { left: clientX, top: clientY, right: clientX, bottom: clientY, width: 0, height: 0 },
         mode: 'cursor',
         preferY: 'bottom',
@@ -1473,6 +1742,8 @@
     openColumnConfigPopover(anchorEl) {
       const wrap = document.createElement('div');
       wrap.style.width = '332px';
+      // Respect the portal's own viewport constraints even when presets wrap.
+      wrap.style.maxHeight = 'calc(100vh - 24px - 2 * 9px)';
       wrap.style.display = 'flex';
       wrap.style.flexDirection = 'column';
       wrap.style.gap = '8px';
@@ -1512,16 +1783,24 @@
         searchInput.type = 'search';
         searchInput.className = 'lx-input search-input col-config-search';
         searchInput.placeholder = '筛选列名或分组...';
+        searchInput.setAttribute('aria-label', '筛选列名或分组');
+        searchInput.addEventListener('keydown', e => {
+          if (e.key === 'ArrowDown' && !e.isComposing && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
+            e.preventDefault();
+            focusItem(listBox.firstElementChild);
+          }
+        });
         searchInput.addEventListener('input', (e) => {
           query = (e.target.value || '').trim().toLowerCase();
           renderRows();
         });
         wrap.appendChild(searchInput);
-        setTimeout(() => searchInput.focus({ preventScroll: true }), 10);
       }
 
       const listBox = document.createElement('div');
       listBox.style.maxHeight = '290px';
+      listBox.style.minHeight = '0';
+      listBox.style.overscrollBehavior = 'contain';
       listBox.style.overflowY = 'auto';
       listBox.style.overflowX = 'hidden';
       listBox.style.display = 'flex';
@@ -1529,6 +1808,58 @@
       listBox.style.gap = '2px';
       listBox.style.paddingRight = '2px';
       wrap.appendChild(listBox);
+
+      const focusItem = (row, action) => {
+        if (!row) return;
+        const button = action && row.querySelector(`[data-col-action="${action}"]`);
+        // A move can reach a limit. Keep focus on the group, not the opposite
+        // action or the visibility control: another press must not undo it.
+        const target = button ? (button.disabled ? row : button) : row.querySelector('[role="checkbox"]');
+        target?.focus({ preventScroll: true });
+      };
+      const revealRow = row => {
+        if (!row) return;
+        const box = listBox.getBoundingClientRect();
+        const rect = row.getBoundingClientRect();
+        if (rect.top < box.top) listBox.scrollTop += Math.floor(rect.top - box.top);
+        else if (rect.bottom > box.bottom) listBox.scrollTop += Math.ceil(rect.bottom - box.bottom);
+        return rect.bottom <= box.top || rect.top >= box.bottom;
+      };
+      listBox.addEventListener('focusin', e => revealRow(e.target.closest('.portal-check-row')));
+      // A wheel scroll can leave focus completely out of view. Reveal it on
+      // the first key press rather than changing an unseen column.
+      listBox.addEventListener('keydown', e => {
+        if (e.key !== ' ' && e.key !== 'Enter') return;
+        const row = e.target.closest('.portal-check-row');
+        if (e.repeat || row === e.target || revealRow(row)) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      }, true);
+      listBox.addEventListener('keydown', e => {
+        if (e.isComposing || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+        const row = e.target.closest('.portal-check-row');
+        if (!row) return;
+        const rows = listBox.children;
+        const index = Array.prototype.indexOf.call(rows, row);
+        let next;
+        switch (e.key) {
+          case 'Home': next = 0; break;
+          case 'End': next = rows.length - 1; break;
+          case 'ArrowUp': next = index - 1; break;
+          case 'ArrowDown': next = index + 1; break;
+          case 'PageUp':
+          case 'PageDown': {
+            const page = Math.max(1, Math.floor(listBox.clientHeight / row.offsetHeight) - 1);
+            next = index + (e.key === 'PageUp' ? -page : page);
+            break;
+          }
+          default: return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        focusItem(rows[clamp(next, 0, rows.length - 1)], e.target.dataset.colAction);
+      });
 
       const updateCount = () => {
         const cntSpan = titleBar.querySelector('span');
@@ -1549,13 +1880,19 @@
           const row = document.createElement('div');
           row.className = 'portal-check-row';
           row.dataset.colId = col.id;
-          row.setAttribute('role', 'checkbox');
-          row.setAttribute('tabindex', '0');
-          row.setAttribute('aria-checked', String(col.visible || col.locked));
-          if (col.locked) row.setAttribute('aria-disabled', 'true');
+          row.tabIndex = -1;
+          row.setAttribute('role', 'group');
+          row.setAttribute('aria-label', col.label);
+          row.style.flexShrink = '0';
+          row.style.outlineOffset = '-2px';
           row.style.justifyContent = 'space-between';
 
           const left = document.createElement('div');
+          left.tabIndex = 0;
+          left.setAttribute('role', 'checkbox');
+          left.setAttribute('aria-label', col.label);
+          left.setAttribute('aria-checked', String(col.visible || col.locked));
+          if (col.locked) left.setAttribute('aria-disabled', 'true');
           left.style.display = 'flex';
           left.style.alignItems = 'center';
           left.style.gap = '8px';
@@ -1645,23 +1982,23 @@
             ctrl.appendChild(btnDown);
           }
 
-          const toggle = (restoreFocus = false) => {
+          const toggle = () => {
             if (col.locked) return;
             this.setColumnVisible(col.id, !col.visible);
-            renderRows(restoreFocus ? { colId: col.id, role: 'row' } : null);
+            renderRows({ colId: col.id });
             updateCount();
           };
 
           row.addEventListener('click', (e) => {
             if (e.target.closest('button')) return;
-            toggle(document.activeElement === row);
+            toggle();
           });
 
-          row.addEventListener('keydown', (e) => {
+          left.addEventListener('keydown', (e) => {
             if (e.key === ' ' || e.key === 'Enter') {
               e.preventDefault();
               e.stopPropagation();
-              toggle(true);
+              toggle();
             }
           });
 
@@ -1670,25 +2007,18 @@
           return row;
         }));
 
-        if (focusRestore && focusRestore.colId) {
-          const targetRow = Array.from(listBox.children).find(n => n.dataset?.colId === focusRestore.colId);
-          if (targetRow) {
-            let focusTarget = targetRow;
-            if (focusRestore.role === 'up') {
-              const upBtn = targetRow.querySelector('[data-col-action="up"]');
-              const downBtn = targetRow.querySelector('[data-col-action="down"]');
-              if (upBtn && !upBtn.disabled) focusTarget = upBtn;
-              else if (downBtn && !downBtn.disabled) focusTarget = downBtn;
-            } else if (focusRestore.role === 'down') {
-              const downBtn = targetRow.querySelector('[data-col-action="down"]');
-              const upBtn = targetRow.querySelector('[data-col-action="up"]');
-              if (downBtn && !downBtn.disabled) focusTarget = downBtn;
-              else if (upBtn && !upBtn.disabled) focusTarget = upBtn;
-            }
-            if (typeof focusTarget.focus === 'function') {
-              focusTarget.focus({ preventScroll: true });
-            }
-          }
+        if (!filtered.length) {
+          const empty = document.createElement('div');
+          empty.setAttribute('role', 'status');
+          empty.className = 'portal-menu-info';
+          empty.textContent = '未找到匹配的列';
+          listBox.appendChild(empty);
+        }
+        if (focusRestore) {
+          const target = Array.from(listBox.children).find(n => n.dataset.colId === focusRestore.colId);
+          focusItem(target, focusRestore.role);
+        } else {
+          listBox.scrollTop = 0;
         }
       };
 
@@ -1722,8 +2052,11 @@
       footer.appendChild(btnAutoFit);
       footer.appendChild(btnReset);
       wrap.appendChild(footer);
+      for (const child of wrap.children) {
+        if (child !== listBox) child.style.flexShrink = '0';
+      }
 
-      CoreSpecPortal.openPopover({
+      const popup = CoreSpecPortal.openPopover({
         anchorEl,
         triggerEl: anchorEl,
         toggle: true,
@@ -1732,8 +2065,30 @@
         offset: 8,
         pad: 10,
         ariaLabel: '列配置',
+        role: 'group',
         content: wrap
       });
+      if (!popup) return;
+      popup.addEventListener('focusout', e => {
+        if (popup.isConnected && e.relatedTarget && e.relatedTarget !== anchorEl && !popup.contains(e.relatedTarget)) {
+          CoreSpecPortal.closeAllPopups({ restoreFocus: false });
+        }
+      });
+      popup.addEventListener('keydown', e => {
+        if (e.isComposing || e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey) return;
+        if (e.key === 'Tab') {
+          const edge = e.shiftKey ? wrap.querySelector('button:enabled, input, [role="checkbox"]') : btnReset;
+          if (e.target !== edge) return;
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+        } else return;
+        // Continue native Tab from the trigger, including rebuilt headers.
+        CoreSpecPortal.closeAllPopups({ restoreFocus: true });
+        if (!anchorEl.isConnected && anchorEl.matches('th')) {
+          this.headRowEl?.querySelector('th[tabindex="0"]')?.focus({ preventScroll: true });
+        }
+      });
+      wrap.querySelector('.col-config-search, [role="checkbox"]')?.focus({ preventScroll: true });
     }
   }
 

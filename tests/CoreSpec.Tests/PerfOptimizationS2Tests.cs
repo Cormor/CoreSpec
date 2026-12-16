@@ -31,7 +31,7 @@ public sealed class PerfOptimizationS2Tests
         public List<JsonDocument> Messages { get; } = new();
         private readonly object _msgLock = new();
 
-        public TempHostFixture(string? initialView = null)
+        public TempHostFixture(string? initialView = null, SynchronizationContext? ui = null)
         {
             TempDir = Path.Combine(Path.GetTempPath(), "CoreSpecPerfS2Tests_" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(TempDir);
@@ -44,7 +44,7 @@ public sealed class PerfOptimizationS2Tests
             var prevCtx = SynchronizationContext.Current;
             try
             {
-                SynchronizationContext.SetSynchronizationContext(new InlineSyncContext());
+                SynchronizationContext.SetSynchronizationContext(ui ?? new InlineSyncContext());
                 Host = new MainConsoleHost(
                     Engine,
                     ProcessCtrl,
@@ -288,6 +288,24 @@ public sealed class PerfOptimizationS2Tests
         Assert.Contains(afterRelease, p => p.Pid == selfPid);
     }
 
+    [Theory]
+    [InlineData(10, 18, 1, 120000, false)]  // ordinary close
+    [InlineData(14, 32, 1, 120000, false)]  // commit alone is not a burst
+    [InlineData(13, 32, 7, 120000, true)]   // repeated opens, fragmented >20%
+    [InlineData(13, 32, 6, 120000, false)]
+    [InlineData(11, 20, 6, 120000, false)]  // small heaps do not qualify by ratio
+    [InlineData(13, 25, 5, 119999, false)]
+    [InlineData(16, 24, 1, 120000, true)]
+    [InlineData(12, 25, 8, 120000, true)]
+    [InlineData(32, 16, 1, 120000, true)]  // recent allocation since the last GC
+    [InlineData(64, 64, 18, 119999, false)]
+    public void BrowserBurstCompaction_OnlyAfterPressureAndCooldown(
+        long heapMiB, long committedMiB, long fragmentedMiB, long elapsed, bool expected)
+    {
+        Assert.Equal(expected, SystemTelemetryEngine.ShouldCompactBrowserBurst(
+            heapMiB << 20, committedMiB << 20, fragmentedMiB << 20, elapsed));
+    }
+
     [Fact]
     public async Task SystemTelemetryEngine_Tier0BufferTrim_DecoupledFromEtwAndAlwaysOn_And_ConcurrentSafe()
     {
@@ -316,6 +334,7 @@ public sealed class PerfOptimizationS2Tests
         engine.SetTier0IdleSinceTickForTest(nowTick - 25_000);
         engine.RunTier0TickForTest(nowTick);
         Assert.True(engine.IsTier1BuffersTrimmedForTest);
+        Assert.False(engine.TrimTier1WorkingBuffers());
         Assert.False(engine.HasNtProcessBufferForTest);
         Assert.Empty(engine.GetLatestRawFrame()?.AllProcesses ?? Array.Empty<ProcessEntry>());
 
@@ -399,7 +418,7 @@ public sealed class PerfOptimizationS2Tests
         Assert.Equal(0, engine.LastProcScanTickMsForTest);
 
         // EtwRollingByteWindow cache reuse when window unchanged
-        var win = new SystemTelemetryEngine.EtwRollingByteWindow();
+        var win = new EtwRollingByteWindow();
         var batch = new EtwPidDeltaBatch(new Dictionary<uint, PidDeltaBytes>
         {
             [42] = new PidDeltaBytes(1024, 512, 0)
@@ -612,6 +631,524 @@ public sealed class PerfOptimizationS2Tests
     }
 
     [Fact]
+    public void LivePages_KeepReferencedProcessesAndIdentity_WithoutFullList()
+    {
+        var rows = Enumerable.Range(1, 320).Select(n =>
+            MakeProc((uint)n, $"task{n}.exe", suspended: n == 3)).ToArray();
+        var full = MakeSnapshot(1, rows);
+        full = full with
+        {
+            Gpu = full.Gpu with { Processes = new[] {
+                new GpuProcessEntry(305, 1000, "gpu.exe", "1", "3D", 1, 2, 3),
+                new GpuProcessEntry(306, 999, "exited.exe", "1", "3D", 1, 2, 3)
+            } },
+            Network = full.Network with { Connections = new[] {
+                new NetworkConnectionEntry(307, "net.exe", "TCP", "LISTEN", "127.0.0.1", 80, "", 0, "LAN", CreateTime: 1000),
+                new NetworkConnectionEntry(308, "exited.exe", "TCP", "LISTEN", "127.0.0.1", 81, "", 0, "LAN", CreateTime: 999)
+            } },
+            Spikes = new[] {
+                new SpikeEvent(1, "now", "CPU", "peak", "cpu.exe", 309, 99, 1000),
+                new SpikeEvent(2, "now", "CPU", "peak", "exited.exe", 310, 99, 999),
+                new SpikeEvent(3, "now", "CPU", "peak", "unknown.exe", 311, 99)
+            }
+        };
+        var filter = new TelemetryViewFilter { Search = "never-match", MaxRows = 20 }.ToSnapshot();
+        TelemetrySnapshot Page(string name, ProcessEntry? selected = null)
+        {
+            var projected = SystemTelemetryEngine.ProjectPageRows(rows, name, full.Gpu, full.Network, full.Spikes, selected);
+            return MainConsoleHost.SlimLiveSnapshot(full with { Processes = projected, SelectedProcess = selected },
+                filter with { ActiveView = name, SelectedKey = selected?.Key }, null, false);
+        }
+        var json = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+        int baseline = JsonSerializer.SerializeToUtf8Bytes(full, json).Length;
+        foreach (var (name, expected) in new[] {
+            ("hardware", new uint[] { 3, 305 }), ("network", new uint[] { 3, 307 }),
+            ("settings", new uint[] { 3, 309 }), ("about", new uint[] { 3 }),
+            ("governance", new uint[] { 3 }), ("startup", new uint[] { 3 })
+        })
+        {
+            var page = Page(name);
+            Assert.Equal(expected, page.Processes.Select(row => row.Pid));
+            foreach (var row in page.Processes) Assert.Same(rows[row.Pid - 1], row);
+            Assert.Equal(full.TotalProcessCount, page.TotalProcessCount);
+            Assert.Same(full.Network, page.Network);
+            Assert.Same(full.Gpu, page.Gpu);
+            Assert.Same(full.Timeline, page.Timeline);
+            int bytes = JsonSerializer.SerializeToUtf8Bytes(page, json).Length;
+            Assert.True(bytes < baseline / 2, $"{name}: {baseline} -> {bytes}");
+            var selected = rows[^1] with { CpuHist = new[] { 14.0, 8.0 } };
+            var drawer = Page(name, selected);
+            Assert.Same(selected, drawer.SelectedProcess);
+            Assert.Same(selected, drawer.Processes[^1]);
+            Assert.Equal(expected.Length + 1, drawer.Processes.Count);
+        }
+    }
+
+    private static JsonElement SearchResults(ProcessEntry[] rows, string query, bool exactName = false) =>
+        JsonSerializer.SerializeToElement(ProcessSearchProjection.Search(rows, query, exactName),
+            new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+
+    [Fact]
+    public void ProcessSearch_GroupsBeforeLimitingAndExcludesDirectPidFromGroupTotals()
+    {
+        var rows = new[]
+        {
+            MakeProc(42, "42app", cpu: 19, mem: 300, createTime: 133456789012345678),
+            MakeProc(43, "42App", cpu: 1.5, mem: 120), MakeProc(44, "42APP", cpu: 2, mem: 40),
+            MakeProc(45, "42app", createTime: 0), MakeProc(0, "42app"),
+            MakeProc(46, "42"), MakeProc(47, "a42")
+        };
+        var hits = SearchResults(rows, "42");
+        Assert.Equal(4, hits.GetArrayLength());
+        Assert.Equal(42, hits[0].GetProperty("pid").GetInt32());
+        Assert.Equal("133456789012345678", hits[0].GetProperty("createTime").GetString());
+        Assert.Equal(46, hits[1].GetProperty("pid").GetInt32());
+        Assert.Equal(47, hits[3].GetProperty("pid").GetInt32());
+        var group = hits[2];
+        Assert.Equal(4, group.EnumerateObject().Count());
+        Assert.Equal("42App", group.GetProperty("name").GetString());
+        Assert.Equal(2, group.GetProperty("count").GetInt32());
+        Assert.Equal(3.5, group.GetProperty("cpuPct").GetDouble());
+        Assert.Equal(160d, group.GetProperty("privateWsMb").GetDouble());
+        var numeric = SearchResults(rows, "42", true);
+        Assert.Equal(1, numeric.GetArrayLength());
+        Assert.Equal(46, numeric[0].GetProperty("pid").GetInt32());
+
+        var crowded = Enumerable.Range(1, 30).Select(i => MakeProc((uint)i, "app"))
+            .Concat(Enumerable.Range(31, 15).Select(i => MakeProc((uint)i, $"app{i}"))).ToArray();
+        hits = SearchResults(crowded, "app");
+        Assert.Equal(12, hits.GetArrayLength());
+        Assert.Equal(30, hits[0].GetProperty("count").GetInt32());
+        Assert.Equal(41, hits[11].GetProperty("pid").GetInt32());
+    }
+
+    [Fact]
+    public void ProcessSearch_PendingIntervalKeepsMemoryAndIdentityButNotPartialCpuTotals()
+    {
+        var rows = new[]
+        {
+            MakeProc(10, "app", cpu: 99, mem: 500, createTime: 133456789012345678) with { RatesPending = true },
+            MakeProc(11, "App", cpu: 0, mem: 10),
+            MakeProc(12, "app", cpu: 3, mem: 5)
+        };
+        var group = SearchResults(rows, "app")[0];
+        Assert.Equal(4, group.EnumerateObject().Count());
+        Assert.Equal(JsonValueKind.Null, group.GetProperty("cpuPct").ValueKind);
+        Assert.Equal(515d, group.GetProperty("privateWsMb").GetDouble());
+        var direct = SearchResults(rows, "10")[0];
+        Assert.Equal(5, direct.EnumerateObject().Count());
+        Assert.Equal(JsonValueKind.Null, direct.GetProperty("cpuPct").ValueKind);
+        Assert.Equal(500d, direct.GetProperty("privateWsMb").GetDouble());
+        Assert.Equal("133456789012345678", direct.GetProperty("createTime").GetString());
+        var instances = SearchResults(rows, "app", true);
+        Assert.Equal(new[] { 12, 11, 10 }, instances.EnumerateArray().Select(hit => hit.GetProperty("pid").GetInt32()));
+        Assert.Equal(0d, instances[1].GetProperty("cpuPct").GetDouble());
+        Assert.Equal(JsonValueKind.Null, instances[2].GetProperty("cpuPct").ValueKind);
+        rows[0] = rows[0] with { RatesPending = false, CpuPct = 0 };
+        Assert.Equal(3d, SearchResults(rows, "app")[0].GetProperty("cpuPct").GetDouble());
+    }
+
+    [Fact]
+    public void ProcessSearch_ExpandsOnlyExactNamesByCpuMemoryPidAndCapsAfterSorting()
+    {
+        var rows = new[]
+        {
+            MakeProc(9, "App", cpu: 3, mem: 80), MakeProc(6, "APP", cpu: 3, mem: 80),
+            MakeProc(7, "app", cpu: 4, mem: 10), MakeProc(8, "app", cpu: 3, mem: 90),
+            MakeProc(5, "app.exe", cpu: 100), MakeProc(3, "app", cpu: 100, createTime: 0)
+        };
+        var hits = SearchResults(rows, "app", true);
+        Assert.Equal(new[] { 7, 8, 6, 9 }, hits.EnumerateArray().Select(hit => hit.GetProperty("pid").GetInt32()));
+        Assert.All(hits.EnumerateArray(), hit => Assert.Equal(5, hit.EnumerateObject().Count()));
+        var many = Enumerable.Range(1, 513).Select(i => MakeProc((uint)i, "app", cpu: i)).ToArray();
+        hits = SearchResults(many, "app", true);
+        Assert.Equal(512, hits.GetArrayLength());
+        Assert.Equal(513, hits[0].GetProperty("pid").GetInt32());
+        Assert.Equal(2, hits[511].GetProperty("pid").GetInt32());
+        string longName = new string('z', 256);
+        var fallback = SearchResults(new[] { MakeProc(1, longName), MakeProc(2, longName, cpu: 2) }, "z");
+        Assert.Equal(2, fallback[0].GetProperty("pid").GetInt32());
+    }
+
+    [Fact]
+    public async Task HistoryLeaders_UsesOnlyRetainedReadingsWithIndependentMetricsAndMinimalReply()
+    {
+        using var fx = new TempHostFixture("settings");
+        const long stamp = 1_765_580_000_123;
+        var tick = new HistoryTickSummary(stamp, "then", 1, 2, 3, 4, 5, 6, 7, false, null,
+            PerProcessNetRecorded: true);
+        var cpu = new HistoryTopProcess(10, 133456789012345678, "first", 40, 0, 1, 2, 0, 0, 0,
+            NetLoopbackBytesSec: 5000, WorkingSetMb: 999);
+        var rows = new[]
+        {
+            cpu,
+            cpu with { Pid = 11, Name = "second", CpuPct = 40, PrivateWsMb = 25, CommitMb = 0 },
+            cpu with { Pid = 12, Name = "third", CpuPct = 0, CommitMb = 35, IoMbSec = 9 },
+            cpu with { Pid = 13, Name = "fourth", CpuPct = 1, NetDownBytesSec = 20, NetUpBytesSec = 4 },
+            cpu with { Pid = 15, CreateTime = 0, NetDownBytesSec = 999 },
+            cpu with { Pid = 14, CpuPct = double.NaN, IoMbSec = double.PositiveInfinity, NetDownBytesSec = -1, NetUpBytesSec = 99 },
+            cpu with { Pid = 0, CpuPct = 100 },
+            cpu with { Name = " ", CpuPct = 101 }
+        };
+        fx.Engine.InjectHistoryFrameForTest(new HistoryFrame(tick, Array.Empty<double>(), rows));
+        fx.Engine.InjectHistoryFrameForTest(new HistoryFrame(tick with
+            { TimestampMs = stamp + 1000, PerProcessNetRecorded = false }, Array.Empty<double>(), rows));
+        long version = fx.Engine.ReadFlyoutHistory(-1).Version;
+        var reply = await fx.InvokeAsync("history.leaders", new { timestamps = new[] { stamp + 1000, stamp } });
+        Assert.True(reply.GetProperty("ok").GetBoolean());
+        var result = reply.GetProperty("data");
+        Assert.Equal(2, result.GetArrayLength());
+        Assert.Equal(stamp + 1000, result[0].GetProperty("timestampMs").GetInt64());
+        Assert.Equal(JsonValueKind.Null, result[0].GetProperty("net").ValueKind);
+        Assert.Equal(stamp, result[1].GetProperty("timestampMs").GetInt64());
+        Assert.Equal(6, result[1].EnumerateObject().Count());
+        foreach (var (key, name, pid, expected) in new[]
+        {
+            ("cpu", "first", 10, 40), ("mem", "second", 11, 25), ("commit", "third", 12, 35),
+            ("disk", "third", 12, 9), ("net", "fourth", 13, 24)
+        })
+        {
+            var winner = result[1].GetProperty(key);
+            Assert.Equal(3, winner.EnumerateObject().Count());
+            Assert.Equal(name, winner.GetProperty("name").GetString());
+            Assert.Equal(pid, winner.GetProperty("pid").GetInt32());
+            Assert.Equal((double)expected, winner.GetProperty("value").GetDouble());
+        }
+        Assert.Null(fx.Engine.GetLatestRawFrame());
+        Assert.Null(fx.Engine.ReadFlyoutHistory(version).Ticks);
+    }
+
+    [Fact]
+    public async Task HistoryLeaders_PreservesGapsAndAmbiguityAcrossRingWrapAndRejectsInvalidRequests()
+    {
+        using var fx = new TempHostFixture();
+        var row = new HistoryTopProcess(12, 1, "then", 20, 0, 0, 0, 0, 0, 0);
+        for (int i = 1; i <= 61; i++)
+        {
+            long timestamp = i is 3 or 4 ? 2 : i;
+            var tick = new HistoryTickSummary(timestamp, "then", 0, 0, 0, 0, 0, 0, 0, false, null);
+            var rows = i == 5 ? Array.Empty<HistoryTopProcess>() : new[] { row with { CpuPct = i == 6 ? 0 : 20 } };
+            fx.Engine.InjectHistoryFrameForTest(new HistoryFrame(tick, Array.Empty<double>(), rows));
+        }
+        var timestamps = new[] { 1, 2, 5, 6, 7, 7, 62, 61 };
+        var result = (await fx.InvokeAsync("history.leaders", new { timestamps })).GetProperty("data");
+        Assert.Equal(timestamps.Length, result.GetArrayLength());
+        for (int i = 0; i < timestamps.Length - 1; i++)
+        {
+            Assert.Equal(timestamps[i], result[i].GetProperty("timestampMs").GetInt32());
+            foreach (string key in new[] { "cpu", "mem", "commit", "disk", "net" })
+                Assert.Equal(JsonValueKind.Null, result[i].GetProperty(key).ValueKind);
+        }
+        Assert.Equal(12, result[7].GetProperty("cpu").GetProperty("pid").GetInt32());
+        var max = await fx.InvokeAsync("history.leaders", new { timestamps = Enumerable.Range(2, 60) });
+        Assert.Equal(60, max.GetProperty("data").GetArrayLength());
+        foreach (object invalid in new object[] { 1, Array.Empty<int>(), Enumerable.Range(1, 61),
+            new[] { 0 }, new[] { 1.5 }, new[] { "61" }, new[] { 9_007_199_254_740_992L } })
+        {
+            var rejected = await fx.InvokeAsync("history.leaders", new { timestamps = invalid });
+            Assert.False(rejected.GetProperty("ok").GetBoolean());
+            Assert.Equal("INVALID_ARGUMENT", rejected.GetProperty("errorCode").GetString());
+        }
+    }
+
+    [Fact]
+    public async Task CrossPageProjection_IsIndependentOfOverview_AndRulePickerGetsWholeCapture()
+    {
+        using var fx = new TempHostFixture("overview");
+        Assert.Equal("NO_SAMPLE", (await fx.InvokeAsync("process.ruleTargets")).GetProperty("errorCode").GetString());
+        var byName = new { query = "example.exe", exactName = true };
+        Assert.Equal("NO_SAMPLE", (await fx.InvokeAsync("process.search", byName)).GetProperty("errorCode").GetString());
+        Assert.Null(fx.Engine.GetLatestRawFrame());
+        var frame = fx.Engine.SampleOnce(forceProcessScan: true);
+        var self = frame.AllProcesses.First(p => p.Pid == (uint)Environment.ProcessId);
+        var tick = new HistoryTickSummary(frame.TimestampMs + 1, "now", 25, 26, 2, 50, 40, 15, 6, false, null);
+        var historyRows = fx.Engine.BuildHistoryProcessSliceForTest(new List<ProcessEntry> { self });
+        fx.Engine.InjectHistoryFrameForTest(new HistoryFrame(tick, Array.Empty<double>(), historyRows),
+            new SpikeEvent(tick.TimestampMs, "now", "CPU", "peak", self.Name, self.Pid, 95, self.CreateTime));
+        fx.Engine.InjectHistoryFrameForTest(new HistoryFrame(tick with { TimestampMs = tick.TimestampMs + 1000 },
+            Array.Empty<double>(), Array.Empty<HistoryTopProcess>()));
+        var replay = fx.Engine.BuildSnapshot(new TelemetryViewFilter { Search = "never-match", ActiveView = "settings" }, 1);
+        Assert.True(replay.IsReplay);
+        Assert.Contains(replay.Processes, row => row.Key == self.Key);
+
+        await fx.InvokeAsync("view.state", new { search = "__no_such_process__", resetStabilizer = true });
+        var settings = (await fx.InvokeAsync("view.setActive", new { view = "settings" })).GetProperty("data");
+        Assert.Contains(settings.GetProperty("processes").EnumerateArray(), p => p.GetProperty("pid").GetUInt32() == self.Pid);
+        await fx.Host.PushLiveFrameForTestAsync(frame);
+        var pushed = fx.DrainTelemetryEvents()[^1];
+        Assert.Equal("settings", pushed.GetProperty("activeView").GetString());
+        Assert.Contains(pushed.GetProperty("data").GetProperty("processes").EnumerateArray(), p => p.GetProperty("pid").GetUInt32() == self.Pid);
+
+        await fx.InvokeAsync("view.setActive", new { view = "governance" });
+        var targets = (await fx.InvokeAsync("process.ruleTargets")).GetProperty("data");
+        Assert.Equal(frame.AllProcesses.Count, targets.GetArrayLength());
+        var hit = targets.EnumerateArray().First(p => p.GetProperty("pid").GetUInt32() == self.Pid);
+        Assert.Equal(self.CreateTime.ToString(System.Globalization.CultureInfo.InvariantCulture), hit.GetProperty("createTime").GetString());
+        Assert.Equal(self.ExePath, hit.GetProperty("exePath").GetString());
+        Assert.Equal(self.IsSelfOrOwned, hit.GetProperty("isSelfOrOwned").GetBoolean());
+        Assert.Equal(7, hit.EnumerateObject().Count());
+        var overview = (await fx.InvokeAsync("view.setActive", new { view = "overview" })).GetProperty("data");
+        Assert.Empty(overview.GetProperty("processes").EnumerateArray());
+        var latest = fx.Engine.GetLatestRawFrame();
+        var byPid = new { query = self.Pid.ToString(System.Globalization.CultureInfo.InvariantCulture) };
+        var results = (await fx.InvokeAsync("process.search", byPid)).GetProperty("data");
+        Assert.Equal(self.Pid, results[0].GetProperty("pid").GetUInt32());
+        Assert.Same(latest, fx.Engine.GetLatestRawFrame());
+        var replayState = await fx.InvokeAsync("view.state", new { replayOffsetSec = 1 });
+        Assert.True(replayState.GetProperty("data").GetProperty("isReplay").GetBoolean());
+        Assert.Equal("NO_SAMPLE", (await fx.InvokeAsync("process.search", byPid)).GetProperty("errorCode").GetString());
+        Assert.Equal("NO_SAMPLE", (await fx.InvokeAsync("process.search", byName)).GetProperty("errorCode").GetString());
+    }
+
+    private sealed class DelayedUi : SynchronizationContext
+    {
+        private readonly ConcurrentQueue<Action> _pending = new();
+        public int Count => _pending.Count;
+        public void RunOne()
+        {
+            Assert.True(_pending.TryDequeue(out var pending));
+            pending!();
+        }
+        public override void Post(SendOrPostCallback d, object? state) => _pending.Enqueue(() => d(state));
+        public void Flush()
+        {
+            while (_pending.TryDequeue(out var pending)) pending();
+        }
+    }
+
+    [Fact]
+    public async Task QueuedTelemetry_BurstKeepsLatestPerLaneAndConfirmsTimelineOnlyOnDelivery()
+    {
+        var ui = new DelayedUi();
+        using var fx = new TempHostFixture("overview", ui);
+        var frame = fx.Engine.SampleOnce(forceProcessScan: true);
+        var fast = new FastTelemetrySnapshot(1, 1, "now", "healthy", "", frame.Cpu,
+            frame.Memory, frame.Disk, frame.Network);
+        for (int seq = 1; seq <= 20; seq++)
+        {
+            fx.Host.PushFastFrame(fast with { FrameSeq = seq });
+            if (seq % 4 == 0) await fx.Host.PushLiveFrameForTestAsync(frame);
+        }
+        var latest = fx.Engine.SampleOnce(forceProcessScan: true);
+        await fx.Host.PushLiveFrameForTestAsync(latest);
+        Assert.Equal(2, ui.Count);
+        Assert.Equal(-1, fx.Host.LastPushedTimelineVersionForTest);
+        ui.Flush();
+        var full = Assert.Single(fx.DrainTelemetryEvents());
+        Assert.Equal(latest.FrameSeq, full.GetProperty("data").GetProperty("frameSeq").GetInt64());
+        Assert.False(full.TryGetProperty("timelineUnchanged", out _));
+        Assert.True(fx.Host.LastPushedTimelineVersionForTest >= 0);
+        var receivedFast = Assert.Single(fx.Messages.Where(m =>
+            m.RootElement.GetProperty("type").GetString() == "telemetry.fast"));
+        Assert.Equal(20L, receivedFast.RootElement.GetProperty("data").GetProperty("frameSeq").GetInt64());
+
+        await fx.Host.PushLiveFrameForTestAsync(latest);
+        ui.Flush();
+        Assert.True(fx.DrainTelemetryEvents()[^1].GetProperty("timelineUnchanged").GetBoolean());
+    }
+
+    [Fact]
+    public async Task QueuedTelemetry_OldCallbacksCannotConsumeAnotherActivationOnSameBrowser()
+    {
+        var ui = new DelayedUi();
+        using var fx = new TempHostFixture("overview", ui);
+        var frame = fx.Engine.SampleOnce(forceProcessScan: true);
+        var fast = new FastTelemetrySnapshot(1, 1, "now", "healthy", "", frame.Cpu,
+            frame.Memory, frame.Disk, frame.Network);
+        for (int i = 0; i < 3; i++)
+        {
+            await fx.Host.PushLiveFrameForTestAsync(frame);
+            fx.Host.PushFastFrame(fast);
+            fx.Host.SetWindowMinimizedForTest(true);
+            fx.Host.SetWindowMinimizedForTest(false);
+        }
+        await fx.Host.PushLiveFrameForTestAsync(frame);
+        fx.Host.PushFastFrame(fast with { FrameSeq = 42 });
+        for (int i = 0; i < 6; i++) ui.RunOne();
+        Assert.Empty(fx.Messages);
+        Assert.Equal(-1, fx.Host.LastPushedTimelineVersionForTest);
+        ui.Flush();
+        Assert.Equal(2, fx.Messages.Count);
+        Assert.Equal(42L, fx.Messages[^1].RootElement.GetProperty("data").GetProperty("frameSeq").GetInt64());
+    }
+
+    [Fact]
+    public void LiveFrameSlot_RejectsLateRevisionReleasesBeforeDeliveryAndRecoversFromFailedDispatch()
+    {
+        var generation = new BrowserGeneration();
+        var slot = generation.Full;
+        var queue = new Queue<Action>();
+        var delivered = new List<int>();
+        Assert.Throws<InvalidOperationException>(() =>
+            slot.Publish(1, () => delivered.Add(-1), _ => throw new InvalidOperationException()));
+        slot.Publish(1, () => delivered.Add(1), queue.Enqueue);
+        slot.Publish(2, () =>
+        {
+            delivered.Add(2);
+            slot.Publish(2, () => delivered.Add(3), queue.Enqueue);
+        }, queue.Enqueue);
+        slot.Publish(1, () => delivered.Add(-2), queue.Enqueue);
+        Assert.Single(queue);
+        queue.Dequeue()();
+        Assert.Single(queue);
+        queue.Dequeue()();
+        Assert.Equal(new[] { 2, 3 }, delivered);
+        generation.ResetLiveFrames();
+        slot.Publish(3, () => delivered.Add(-3), queue.Enqueue);
+        Assert.Empty(queue);
+    }
+
+    [Fact]
+    public async Task QueuedTelemetry_RejectsChangedFilterAndRoundTripBeforeDelivery()
+    {
+        var ui = new DelayedUi();
+        using var fx = new TempHostFixture("overview", ui);
+        var frame = fx.Engine.SampleOnce(forceProcessScan: true);
+        var fast = new FastTelemetrySnapshot(1, 1, "now", "healthy", "", frame.Cpu,
+            frame.Memory, frame.Disk, frame.Network);
+
+        await fx.Host.PushLiveFrameForTestAsync(frame);
+        fx.Host.PushFastFrame(fast);
+        Assert.Equal(-1, fx.Host.LastPushedTimelineVersionForTest);
+        await fx.InvokeAsync("view.state", new { search = "missing-123-abc", resetStabilizer = true });
+        ui.Flush();
+        Assert.Empty(fx.DrainTelemetryEvents());
+        Assert.DoesNotContain(fx.Messages, msg => msg.RootElement.GetProperty("type").GetString() == "telemetry.fast");
+        Assert.Equal(-1, fx.Host.LastPushedTimelineVersionForTest);
+
+        await fx.Host.PushLiveFrameForTestAsync(frame);
+        await fx.InvokeAsync("view.setActive", new { view = "settings" });
+        await fx.InvokeAsync("view.setActive", new { view = "overview" });
+        ui.Flush();
+        Assert.Empty(fx.DrainTelemetryEvents());
+
+        await fx.Host.PushLiveFrameForTestAsync(frame);
+        ui.Flush();
+        var accepted = Assert.Single(fx.DrainTelemetryEvents());
+        Assert.Empty(accepted.GetProperty("data").GetProperty("processes").EnumerateArray());
+        Assert.False(accepted.TryGetProperty("timelineUnchanged", out _));
+        Assert.True(fx.Host.LastPushedTimelineVersionForTest >= 0);
+    }
+
+    [Fact]
+    public void FastRates_OnlyIncludeKnownActiveInstances_AndMatchSelectedCreationTime()
+    {
+        const long created = 133456789012345679;
+        var rows = new[] { MakeProc(11, "one", createTime: created), MakeProc(12, "two"),
+            MakeProc(13, "missing", createTime: 0), MakeProc(14, "idle") };
+        var rates = new Dictionary<uint, PidNetRate> {
+            [11] = new(1, 2, 3), [12] = new(5, 6, 7), [13] = new(8, 9, 10),
+            [14] = new(0, 0, 0), [15] = new(11, 12, 13)
+        };
+        var all = SystemTelemetryEngine.ProjectFastRates(rows, rates, true, null, null);
+        Assert.Equal(new[] { "11", "12" }, all.Rates!.Keys);
+        Assert.Equal(all.Rates.Keys.ToArray(), all.Created!.Keys.ToArray());
+        Assert.Equal("133456789012345679", all.Created["11"]);
+        var one = SystemTelemetryEngine.ProjectFastRates(rows, rates, false, 11, created);
+        Assert.Equal("11", Assert.Single(one.Rates!).Key);
+        Assert.Equal("133456789012345679", Assert.Single(one.Created!).Value);
+        Assert.Null(SystemTelemetryEngine.ProjectFastRates(rows, rates, false, 11, created - 1).Rates);
+        Assert.Null(SystemTelemetryEngine.ProjectFastRates(rows, rates, false, null, null).Created);
+    }
+
+    [Fact]
+    public async Task OverviewPush_OmitsDeviceRowsOnly_AndLeavesSourceAndViewRepliesIntact()
+    {
+        const long created = 133456789012345679;
+        var selected = MakeProc(567, "synthetic.exe", createTime: created);
+        var snap = MakeSnapshot(1, new[] { selected }, selected);
+        var disk = snap.Disk with
+        {
+            Drives = Enumerable.Range(0, 14).Select(i => snap.Disk.Drives[0] with { Name = $"Disk{i}" }).ToArray(),
+            TotalReadMbSec = 1.2345678901234567, TotalWriteMbSec = null
+        };
+        var network = snap.Network with
+        {
+            Adapters = Enumerable.Range(0, 11).Select(i => snap.Network.Adapters[0] with { Name = $"Adapter{i}" }).ToArray(),
+            PerProcessNetStatus = "active", PhysicalDownMbps = 2.345678901234567,
+            Focus = new NetworkFocusTelemetry(567, created, true, 81.5, 0)
+        };
+        var fast = new FastTelemetrySnapshot(103, 103000, "now", "healthy", "", snap.Cpu, snap.Memory,
+            disk, network, new Dictionary<string, double[]> { ["567"] = new[] { 81.5, 0, 2.5 } },
+            new Dictionary<string, string> { ["567"] = "133456789012345679" });
+        var json = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+        string baseline = JsonSerializer.Serialize(fast, json);
+        var slim = fast with
+        {
+            Disk = disk with { Drives = Array.Empty<DiskDriveTelemetry>() },
+            Network = network with { Adapters = Array.Empty<NetworkAdapterTelemetry>() },
+            DetailsOmitted = true
+        };
+        using var fx = new TempHostFixture("overview");
+        fx.Host.PushFastFrame(fast);
+        var sent = Assert.Single(fx.Messages).RootElement.GetProperty("data");
+        Assert.Equal(JsonSerializer.Serialize(slim, json), sent.GetRawText());
+        int before = Encoding.UTF8.GetByteCount(baseline);
+        int after = Encoding.UTF8.GetByteCount(sent.GetRawText());
+        Assert.True(after < before / 2, $"Fast data (14 drives, 11 adapters): {before} -> {after} UTF-8 bytes");
+        Assert.Equal(baseline, JsonSerializer.Serialize(fast, json));
+
+        foreach (var view in new[] { "overview", "network", "about" })
+        {
+            var reply = await fx.InvokeAsync("view.state", new { activeView = view, selectedKey = selected.Key });
+            Assert.False(reply.GetProperty("data").TryGetProperty("detailsOmitted", out _));
+            fx.Host.PushFastFrame(fast);
+            var data = fx.Messages[^1].RootElement.GetProperty("data");
+            Assert.Equal(view == "overview" ? sent.GetRawText() : baseline, data.GetRawText());
+        }
+
+        var connection = new NetworkConnectionEntry(567, selected.Name, "TCP", "LISTEN", "127.0.0.1", 80,
+            "", 0, "LAN", CreateTime: created);
+        snap = snap with { Disk = disk, Network = network with { Connections = new[] { connection } } };
+        var filter = new TelemetryViewFilter { ActiveView = "overview", SelectedKey = selected.Key }.ToSnapshot();
+        var full = MainConsoleHost.SlimLiveSnapshot(snap, filter, new HashSet<string>(), false);
+        Assert.True(full.DetailsOmitted);
+        Assert.Same(selected, full.SelectedProcess);
+        Assert.Same(selected, Assert.Single(full.Processes));
+        Assert.Equal(slim.Disk, full.Disk);
+        Assert.Equal(slim.Network with { Connections = snap.Network.Connections }, full.Network);
+        Assert.Same(snap.Timeline, full.Timeline);
+        Assert.False(snap.DetailsOmitted);
+        Assert.Equal(14, snap.Disk.Drives.Count);
+        Assert.Equal(11, snap.Network.Adapters.Count);
+        var replay = snap with { IsReplay = true };
+        Assert.Same(replay, MainConsoleHost.SlimLiveSnapshot(replay, filter, null, false));
+    }
+
+    [Fact]
+    public async Task FastPages_OnlyDeliverForChartsOrInspector()
+    {
+        var snap = MakeSnapshot(1, Array.Empty<ProcessEntry>());
+        var fast = new FastTelemetrySnapshot(5, 100, "now", "healthy", "", snap.Cpu,
+            snap.Memory, snap.Disk, snap.Network, new Dictionary<string, double[]> { ["3"] = new double[] { 1, 2, 3 } });
+        using var hw = new TempHostFixture("hardware");
+        hw.Host.PushFastFrame(fast);
+        var msg = Assert.Single(hw.Messages).RootElement;
+        Assert.Equal("hardware", msg.GetProperty("activeView").GetString());
+        Assert.False(msg.GetProperty("data").TryGetProperty("pidNetRates", out _));
+        Assert.False(msg.GetProperty("data").TryGetProperty("detailsOmitted", out _));
+        Assert.Equal(1, msg.GetProperty("data").GetProperty("disk").GetProperty("drives").GetArrayLength());
+        Assert.Equal(1, msg.GetProperty("data").GetProperty("network").GetProperty("adapters").GetArrayLength());
+        Assert.NotNull(fast.PidNetRates);
+
+        using var fx = new TempHostFixture("about");
+        fx.Host.PushFastFrame(fast);
+        Assert.Empty(fx.Messages);
+        await fx.InvokeAsync("view.state", new { activeView = "about", selectedKey = "3:1000" });
+        fx.Host.PushFastFrame(fast);
+        var last = fx.Messages[^1].RootElement;
+        Assert.Equal("telemetry.fast", last.GetProperty("type").GetString());
+        Assert.True(last.GetProperty("data").GetProperty("pidNetRates").TryGetProperty("3", out _));
+        await fx.InvokeAsync("view.state", new { activeView = "settings", selectedKey = "" });
+        int count = fx.Messages.Count;
+        fx.Host.PushFastFrame(fast);
+        Assert.Equal(count, fx.Messages.Count);
+        await fx.InvokeAsync("view.state", new { activeView = "overview" });
+        fx.Host.PushFastFrame(fast);
+        Assert.Equal("overview", fx.Messages[^1].RootElement.GetProperty("activeView").GetString());
+    }
+
+    [Fact]
     public async Task MainConsoleHost_SlimLiveSnapshot_TimelineUnchanged_RevealReset_MinimizedStop_And_OpenLocationLookup()
     {
         // Pure SlimLiveSnapshot verification first
@@ -655,6 +1192,7 @@ public sealed class PerfOptimizationS2Tests
         await fx.Host.PushLiveFrameForTestAsync(frame1);
         var pushes1 = fx.DrainTelemetryEvents();
         Assert.Single(pushes1);
+        Assert.True(pushes1[0].GetProperty("data").GetProperty("detailsOmitted").GetBoolean());
         Assert.False(pushes1[0].TryGetProperty("timelineUnchanged", out _));
         Assert.True(fx.Host.LastPushedTimelineVersionForTest >= 0);
         foreach (var pe in pushes1[0].GetProperty("data").GetProperty("processes").EnumerateArray())
@@ -670,12 +1208,14 @@ public sealed class PerfOptimizationS2Tests
         Assert.Equal(0, pushes2[1].GetProperty("data").GetProperty("timeline").GetArrayLength());
 
         // Revealing exePath via view.state resets _lastPushedTimelineVersion and immediately pushes a full snapshot
-        await fx.InvokeAsync("view.state", new
+        var reveal = await fx.InvokeAsync("view.state", new
         {
             visibleColumns = new[] { "name", "pid", "cpu", "exePath" }
         });
+        Assert.False(reveal.GetProperty("data").TryGetProperty("detailsOmitted", out _));
         var pushesAfterReveal = fx.DrainTelemetryEvents();
         Assert.True(pushesAfterReveal.Count >= 3);
+        Assert.False(pushesAfterReveal[^1].GetProperty("data").TryGetProperty("detailsOmitted", out _));
         Assert.False(pushesAfterReveal[^1].TryGetProperty("timelineUnchanged", out _));
         Assert.Contains("exePath", fx.Host.VisibleProcessColumnsForTest, StringComparer.OrdinalIgnoreCase);
 
@@ -740,6 +1280,22 @@ public sealed class PerfOptimizationS2Tests
         });
         Assert.True(coldReply.GetProperty("ok").GetBoolean());
         Assert.Equal(capturedPath, coldPath);
+    }
+
+    [Fact]
+    public async Task ViewTransitionsDuringReplayOrMinimizeDoNotConsumeHardware()
+    {
+        using var fx = new TempHostFixture();
+        fx.Engine.SampleOnce();
+        await fx.InvokeAsync("view.state", new { activeView = "hardware", replayOffsetSec = 1 });
+        await fx.InvokeAsync("view.setActive", new { activeView = "network" });
+        await fx.InvokeAsync("view.setActive", new { activeView = "hardware" });
+        Assert.Equal(0, fx.Engine.GpuSampledFrames);
+        Assert.True(fx.Engine.IsGpuSamplerReleased);
+        fx.Host.SetWindowMinimizedForTest(true);
+        await fx.InvokeAsync("view.state", new { activeView = "hardware", replayOffsetSec = 0 });
+        Assert.True(fx.Engine.IsGpuSamplerReleased);
+        Assert.Equal(0, fx.Engine.GpuSampledFrames);
     }
 
     [Fact]

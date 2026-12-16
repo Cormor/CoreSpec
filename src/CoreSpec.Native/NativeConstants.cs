@@ -31,6 +31,8 @@ public static class NativeConstants
 
     public const int ProcessCommandLineInformation = 60;
     public const int ProcessPowerThrottling = 4;
+    public const int ProcessProtectionLevelInfo = 7;
+    public const uint PROTECTION_LEVEL_NONE = 0xfffffffe;
     public const uint PROCESS_POWER_THROTTLING_CURRENT_VERSION = 1;
     public const uint PROCESS_POWER_THROTTLING_EXECUTION_SPEED = 0x1;
 
@@ -93,6 +95,12 @@ public static class NativeConstants
     public const uint PDH_MORE_DATA = 0x800007D2;
     public const uint PDH_CSTATUS_VALID_DATA = 0x00000000;
     public const uint PDH_CSTATUS_NEW_DATA = 0x00000001;
+    // PdhMsg.h: an absent instance is not the same as an invalid reading.
+    public const uint PDH_CSTATUS_NO_INSTANCE = 0x800007D1;
+    public const uint PDH_CALC_NEGATIVE_DENOMINATOR = 0x800007D6;
+    public const uint PDH_CALC_NEGATIVE_TIMEBASE = 0x800007D7;
+    public const uint PDH_CALC_NEGATIVE_VALUE = 0x800007D8;
+    public const uint PDH_CSTATUS_INVALID_DATA = 0xC0000BBA;
 
     // SCM
     public const uint SC_MANAGER_ENUMERATE_SERVICE = 0x0004;

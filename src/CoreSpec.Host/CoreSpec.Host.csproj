@@ -17,9 +17,9 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
 
     <!-- PE Version Metadata -->
-    <Version>2.0.1</Version>
-    <AssemblyVersion>2.0.1.0</AssemblyVersion>
-    <FileVersion>2.0.1.0</FileVersion>
+    <Version>2.3.0</Version>
+    <AssemblyVersion>2.3.0.0</AssemblyVersion>
+    <FileVersion>2.3.0.0</FileVersion>
     <AssemblyTitle>核鉴 · CoreSpec 系统资源与进程监视器</AssemblyTitle>
     <Product>CoreSpec 核鉴系统资源与进程监视器</Product>
     <Company>Lixing 砺行</Company>
@@ -38,7 +38,10 @@
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(CoreSpecSingleFile)' == 'true'">
-    <!-- Self-contained Single-File Delivery -->
+    <DefineConstants>$(DefineConstants);CORESPEC_SINGLE_FILE</DefineConstants>
+    <!-- The self-contained runtime is embedded, not serviced by Windows Update. -->
+    <CoreSpecRuntimePatch>6.0.36</CoreSpecRuntimePatch>
+    <RuntimeFrameworkVersion>$(CoreSpecRuntimePatch)</RuntimeFrameworkVersion>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>true</SelfContained>
     <PublishSingleFile>true</PublishSingleFile>
@@ -46,6 +49,7 @@
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
 
     <!-- Assembly-Level Trimming: drop unused BCL/WPF assemblies while keeping every referenced assembly's members 100% intact -->
+    <PublishTrimmed Condition="'$(CoreSpecDisableTrim)' == 'true'">false</PublishTrimmed>
     <PublishTrimmed Condition="'$(PublishTrimmed)' == ''">true</PublishTrimmed>
     <_SuppressWinFormsTrimError>true</_SuppressWinFormsTrimError>
     <TrimMode>copyused</TrimMode>
@@ -69,6 +73,9 @@
 
   <ItemGroup Condition="'$(CoreSpecSingleFile)' == 'true'">
     <TrimmerRootAssembly Include="System.Text.Json" />
+    <!-- SDK 6.0.410 otherwise reuses runtimeconfig.json after a servicing
+         version change: its incremental cache key omits RuntimeFrameworkVersion. -->
+    <_GenerateRuntimeConfigurationPropertyInputsCacheToHash Include="CoreSpecRuntime-$(CoreSpecRuntimePatch)" />
   </ItemGroup>
 
   <ItemGroup>
@@ -89,14 +96,18 @@
   <ItemGroup>
     <EmbeddedResource Include="..\..\ui\**\*.*" LogicalName="ui/%(RecursiveDir)%(Filename)%(Extension)" />
     <EmbeddedResource Include="..\..\assets\corespec-logo.svg" LogicalName="ui/assets/corespec-logo.svg" />
+    <EmbeddedResource Include="..\..\tests\console-verification.js" LogicalName="verification/console-verification.js" />
   </ItemGroup>
 
-  <Target Name="RemoveUnusedWebView2Wpf" BeforeTargets="ResolveAssemblyReferences">
+  <Target Name="CheckCoreSpecRuntimePacks" BeforeTargets="GenerateSingleFileBundle"
+          DependsOnTargets="ResolveFrameworkReferences" Condition="'$(CoreSpecSingleFile)' == 'true'">
     <ItemGroup>
-      <_UnusedWebView2WpfRef Include="@(Reference)"
-                             Condition="'%(Reference.Filename)' == 'Microsoft.Web.WebView2.Wpf' or '%(Reference.Identity)' == 'Microsoft.Web.WebView2.Wpf'" />
-      <Reference Remove="@(_UnusedWebView2WpfRef)" />
+      <_CoreSpecPacks Include="@(ResolvedRuntimePack)"
+          Condition="'%(ResolvedRuntimePack.FrameworkName)' == 'Microsoft.NETCore.App' or '%(ResolvedRuntimePack.FrameworkName)' == 'Microsoft.WindowsDesktop.App'" />
+      <_CoreSpecPacks Include="@(ResolvedSingleFileHostPack)" />
     </ItemGroup>
+    <Error Condition="'@(_CoreSpecPacks->Count())' != '3' or '%(_CoreSpecPacks.NuGetPackageVersion)' != '$(CoreSpecRuntimePatch)'"
+           Text="Expected .NET, Windows Desktop and single-file host $(CoreSpecRuntimePatch); got @(_CoreSpecPacks->'%(NuGetPackageId) %(NuGetPackageVersion)')." />
   </Target>
 
   <Target Name="PruneUnusedWpfAndDesignFromSingleFile"

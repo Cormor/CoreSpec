@@ -290,7 +290,7 @@ public sealed class ProcessAdvancedControlTests
         {
             using var target = new ProcessControlTests.IsolatedTargetHarness();
             var ctrl = new ProcessController(new SuspendedLedgerStore(Path.Combine(dir, "ledger.json")), new BoundedLogger(dir));
-            var cap = ctrl.InspectGpuPriorityCapability(target.RootPid, target.RootCreateTime);
+            var cap = ctrl.InspectGpuPriorityCapability(target.RootPid, target.RootCreateTime, allowLegacyGet: true);
             Assert.NotEqual("protected", cap.Reason);
             Rejected(ctrl.SetGpuPriority(target.RootPid, target.RootCreateTime, 5, confirmedRealtime: false), "CONFIRMATION_REQUIRED");
             if (cap.Supported)

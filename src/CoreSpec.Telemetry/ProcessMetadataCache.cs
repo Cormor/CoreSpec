@@ -23,15 +23,14 @@ public sealed class ProcessMetadataCache : IDisposable
     private readonly record struct PathMeta(string Publisher, string Description);
 
     private readonly ConcurrentDictionary<ProcKey, ProcessMeta> _procCache = new();
-    private readonly ConcurrentDictionary<ProcKey, byte> _enqueued = new();
+    private const long InFlight = long.MaxValue;
+    private const int FailureCooldownMs = 30_000;
+    private readonly ConcurrentDictionary<ProcKey, long> _pendingOrRetryAt = new();
     private readonly ConcurrentDictionary<string, PathMeta> _pathCache = new(StringComparer.OrdinalIgnoreCase);
 
-    private readonly Channel<ProcKey> _channel = Channel.CreateBounded<ProcKey>(new BoundedChannelOptions(2048)
-    {
-        FullMode = BoundedChannelFullMode.DropWrite,
-        SingleReader = false,
-        SingleWriter = false
-    });
+    private readonly Channel<ProcKey> _channel;
+    private readonly Func<uint, long, ProcessMeta?> _resolve;
+    private readonly Func<long> _now;
 
     private readonly CancellationTokenSource _cts = new();
     private readonly Task[] _workers;
@@ -42,14 +41,22 @@ public sealed class ProcessMetadataCache : IDisposable
     private volatile Dictionary<uint, string> _serviceSummaryByPid = new();
     private long _lastServiceRefreshTick;
     private int _serviceRefreshRunning;
-    private bool _disposed;
+    private volatile bool _disposed;
 
-    public ProcessMetadataCache()
+    public ProcessMetadataCache() : this(2048, null, static () => Environment.TickCount64) { }
+
+    internal ProcessMetadataCache(int capacity, Func<uint, long, ProcessMeta?>? resolve, Func<long> now)
     {
+        _resolve = resolve ?? ((pid, created) => ResolveProcessMeta(new ProcKey(pid, created)));
+        _now = now;
+        // DropWrite reports success even when the item was discarded. Wait + TryWrite
+        // reports rejection immediately, without making the scanner wait for space.
+        _channel = Channel.CreateBounded<ProcKey>(capacity);
+        var token = _cts.Token;
         _workers = new Task[2];
         for (int i = 0; i < _workers.Length; i++)
         {
-            _workers[i] = Task.Run(() => WorkerLoopAsync(_cts.Token));
+            _workers[i] = Task.Run(() => WorkerLoopAsync(token));
         }
     }
 
@@ -60,18 +67,23 @@ public sealed class ProcessMetadataCache : IDisposable
         if (_procCache.TryGetValue(key, out var meta))
             return meta;
 
-        if (_enqueued.TryAdd(key, 0))
+        if (_pendingOrRetryAt.TryGetValue(key, out long retryAt))
         {
-            if (!_channel.Writer.TryWrite(key))
-            {
-                _enqueued.TryRemove(key, out _);
-            }
+            if (retryAt == InFlight || _now() < retryAt ||
+                !_pendingOrRetryAt.TryUpdate(key, InFlight, retryAt))
+                return null;
         }
-        return null;
+        else if (!_pendingOrRetryAt.TryAdd(key, InFlight))
+            return null;
+
+        // A previous worker may have completed between the first lookup and our claim.
+        if (_procCache.TryGetValue(key, out meta) || !_channel.Writer.TryWrite(key))
+            _pendingOrRetryAt.TryRemove(key, out _);
+        return meta;
     }
 
     public int CachedCount => _procCache.Count;
-    public int EnqueuedCount => _enqueued.Count;
+    public int EnqueuedCount => _pendingOrRetryAt.Count(pair => pair.Value == InFlight);
 
     public void PruneExited(HashSet<(uint Pid, long CreateTime)> aliveKeys)
     {
@@ -83,17 +95,17 @@ public sealed class ProcessMetadataCache : IDisposable
                 if (!aliveKeys.Contains((k.Pid, k.CreateTime)))
                 {
                     _procCache.TryRemove(k, out _);
-                    _enqueued.TryRemove(k, out _);
                 }
             }
         }
-        if (_enqueued.Count > aliveKeys.Count + 64)
+        if (_pendingOrRetryAt.Count > aliveKeys.Count + 64)
         {
-            foreach (var kv in _enqueued)
+            foreach (var kv in _pendingOrRetryAt)
             {
                 var k = kv.Key;
-                if (!aliveKeys.Contains((k.Pid, k.CreateTime)))
-                    _enqueued.TryRemove(k, out _);
+                // Only workers release in-flight keys. Never remove a concurrent retry.
+                if (kv.Value != InFlight && !aliveKeys.Contains((k.Pid, k.CreateTime)))
+                    _pendingOrRetryAt.TryRemove(kv);
             }
         }
     }
@@ -283,122 +295,178 @@ public sealed class ProcessMetadataCache : IDisposable
         return map;
     }
 
-    public unsafe ProcessDetailInfo InspectProcessDetail(
+    // Both the inspector and GPU probe use read-only handles. A failed open
+    // may fall back to limited query; never retry by requesting write access.
+    public static Microsoft.Win32.SafeHandles.SafeProcessHandle? OpenForInspection(
+        uint pid, long expectedCreateTime, out string reason, out int error) =>
+        OpenForInspection(pid, expectedCreateTime, out reason, out error, out _);
+
+    public static Microsoft.Win32.SafeHandles.SafeProcessHandle? OpenForInspection(
+        uint pid, long expectedCreateTime, out string reason, out int error, out bool fullQuery)
+    {
+        fullQuery = false;
+        error = 0;
+        if (pid <= 4 || expectedCreateTime <= 0)
+        {
+            reason = pid <= 4 ? "kernel_pseudo" : "unverified";
+            return null;
+        }
+
+        IntPtr raw = Kernel32Api.OpenProcess(NativeConstants.PROCESS_QUERY_INFORMATION, false, pid);
+        fullQuery = raw != IntPtr.Zero;
+        if (raw == IntPtr.Zero && Marshal.GetLastWin32Error() == NativeConstants.ERROR_ACCESS_DENIED)
+            raw = Kernel32Api.OpenProcess(NativeConstants.PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (raw == IntPtr.Zero)
+        {
+            error = Marshal.GetLastWin32Error();
+            reason = error == NativeConstants.ERROR_INVALID_PARAMETER ? "exited" : QueryFailure(error);
+            return null;
+        }
+
+        var handle = new Microsoft.Win32.SafeHandles.SafeProcessHandle(raw, ownsHandle: true);
+        bool verified = Kernel32Api.GetProcessTimes(raw, out var ct, out _, out _, out _);
+        if (!verified) error = Marshal.GetLastWin32Error();
+        reason = InspectionIdentity(expectedCreateTime, verified, ct.ToInt64(), error);
+        if (reason == "ok" && Kernel32Api.GetExitCodeProcess(raw, out var code) && code != 259 /* STILL_ACTIVE */)
+            reason = "exited";
+        if (reason == "ok") return handle;
+        handle.Dispose();
+        return null;
+    }
+
+    internal static string InspectionIdentity(long expected, bool verified, long actual, int error)
+    {
+        if (!verified) return error == NativeConstants.ERROR_ACCESS_DENIED ? "access_denied" : "unverified";
+        if (expected <= 0 || actual <= 0) return "unverified";
+        return actual == expected ? "ok" : "exited";
+    }
+
+    private static string QueryFailure(int error) => error switch
+    {
+        NativeConstants.ERROR_ACCESS_DENIED => "access_denied",
+        NativeConstants.ERROR_NOT_SUPPORTED or NativeConstants.ERROR_INVALID_FUNCTION or 127 => "unsupported",
+        _ => "unknown"
+    };
+
+    public static bool? QueryCritical(IntPtr process)
+    {
+        try { return Kernel32Api.IsProcessCritical(process, out bool critical) ? critical : null; }
+        catch (EntryPointNotFoundException) { Marshal.SetLastPInvokeError(127); return null; }
+    }
+
+    // WinBase.h: 0 is WINTCB_LIGHT, not "none". SAME is a creation flag,
+    // and unrecognized values are not evidence that a process is unprotected.
+    internal static bool? DecodeProtectionLevel(uint level) => level switch
+    {
+        NativeConstants.PROTECTION_LEVEL_NONE => false,
+        <= 8 => true,
+        _ => null
+    };
+
+    private static bool? QueryWindowsProtection(IntPtr process, out string failure)
+    {
+        failure = "unknown";
+        try
+        {
+            if (Kernel32Api.GetProcessInformation(process, NativeConstants.ProcessProtectionLevelInfo,
+                out uint level, sizeof(uint))) return DecodeProtectionLevel(level);
+            int error = Marshal.GetLastWin32Error();
+            failure = error == NativeConstants.ERROR_INVALID_PARAMETER ? "unsupported" : QueryFailure(error);
+        }
+        catch (EntryPointNotFoundException) { failure = "unsupported"; }
+        return null;
+    }
+
+    public ProcessDetailInfo InspectProcessDetail(
         uint pid,
         long createTime,
         string name,
-        string riskLevel,
+        string? riskLevel,
         bool isSuspended,
         IReadOnlyList<NetworkConnectionEntry> connections,
-        CpuTopology? topology = null)
+        CpuTopology? topology = null,
+        bool? isSelfOrOwned = null)
     {
-        string exePath = "";
-        string cmdLine = "";
-        bool cmdDenied = false;
-        string cmdDenyReason = "none";
-        string publisher = "";
-        string description = "";
-        ulong affMask = 0;
-        ulong sysMask = 0;
+        using var process = OpenForInspection(pid, createTime, out string readReason, out _);
+        var cached = createTime > 0 && readReason != "exited" ? GetOrSchedule(pid, createTime) : null;
+        string exePath = cached?.ExePath ?? "";
+        string publisher = cached?.Publisher ?? "";
+        string description = cached?.Description ?? "";
+        string cmdLine, cmdDenyReason;
+        bool cmdDenied;
+        ulong affMask = 0, sysMask = 0;
         string priorityName = "未知";
-        bool isCritical = false;
-        bool isEcoMode = false;
+        bool? isCritical = null, isEcoMode = null, boostDisabled = null, windowsProtected = null;
         bool effectiveSuspended = isSuspended;
         int? io = null, memory = null;
-        bool? boostDisabled = null;
         uint[]? ids = null;
+        Dictionary<string, string>? failures = null;
+        void Failed(string field, string reason) => (failures ??= new())[field] = reason;
 
-        var cached = GetOrSchedule(pid, createTime);
-        if (cached != null)
+        if (process is not null)
         {
-            exePath = cached.ExePath;
-            publisher = cached.Publisher;
-            description = cached.Description;
-            isCritical = cached.IsCritical;
-        }
-
-        if (pid > 4)
-        {
-            IntPtr hProc = Kernel32Api.OpenProcess(NativeConstants.PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
-            if (hProc != IntPtr.Zero)
+            IntPtr hProc = process.DangerousGetHandle();
+            if (string.IsNullOrEmpty(exePath))
             {
-                try
+                exePath = QueryExePath(hProc);
+                if (!string.IsNullOrEmpty(exePath))
                 {
-                    // Guard against PID reuse
-                    if (Kernel32Api.GetProcessTimes(hProc, out var ct, out _, out _, out _) &&
-                        (createTime == 0 || ct.ToInt64() == createTime))
-                    {
-                        if (string.IsNullOrEmpty(exePath))
-                        {
-                            exePath = QueryExePath(hProc);
-                            if (!string.IsNullOrEmpty(exePath))
-                            {
-                                var pm = ReadPathMeta(exePath);
-                                publisher = pm.Publisher;
-                                description = pm.Description;
-                            }
-                        }
-
-                        if (Kernel32Api.IsProcessCritical(hProc, out bool crit))
-                            isCritical = crit;
-
-                        if (Kernel32Api.GetProcessAffinityMask(hProc, out nuint pmMask, out nuint smMask))
-                        {
-                            affMask = pmMask;
-                            sysMask = smMask;
-                        }
-
-                        uint pri = Kernel32Api.GetPriorityClass(hProc);
-                        priorityName = PriorityToLabel(pri);
-                        isEcoMode = QueryIsEcoMode(hProc, pri);
-                        io = QueryIoPriority(hProc);
-                        memory = QueryMemoryPriority(hProc);
-                        boostDisabled = QueryPriorityBoostDisabled(hProc);
-                        ids = QueryDefaultCpuSets(hProc);
-
-                        if (NtSystemSnapshotReader.TryReadSingleProcessState(pid, createTime, out bool actualSuspended, out _, out _, out bool foundInOs) && foundInOs)
-                        {
-                            effectiveSuspended = actualSuspended;
-                        }
-
-                        // On-demand command line via NtQueryInformationProcess(ProcessCommandLineInformation = 60)
-                        (cmdLine, cmdDenied, cmdDenyReason) = QueryCommandLine(hProc);
-                    }
-                    else
-                    {
-                        cmdDenied = true;
-                        cmdDenyReason = "exited";
-                        cmdLine = "进程已退出或进程号已被系统复用";
-                    }
-                }
-                finally
-                {
-                    Kernel32Api.CloseHandle(hProc);
+                    var pm = ReadPathMeta(exePath);
+                    publisher = pm.Publisher;
+                    description = pm.Description;
                 }
             }
-            else
+
+            isCritical = QueryCritical(hProc);
+            if (isCritical == null) Failed("isCritical", QueryFailure(Marshal.GetLastWin32Error()));
+            windowsProtected = QueryWindowsProtection(hProc, out var protectionFailure);
+            if (windowsProtected == null) Failed("isWindowsProtected", protectionFailure);
+            if (Kernel32Api.GetProcessAffinityMask(hProc, out nuint pmMask, out nuint smMask))
             {
-                int err = Marshal.GetLastWin32Error();
-                cmdDenied = true;
-                if (err == NativeConstants.ERROR_INVALID_PARAMETER)
-                {
-                    cmdDenyReason = "exited";
-                    cmdLine = "进程已退出";
-                }
-                else
-                {
-                    cmdDenyReason = "access_denied";
-                    cmdLine = "权限不足，切换为管理员后可查看完整启动参数";
-                }
+                affMask = pmMask;
+                sysMask = smMask;
+                if (pmMask == 0 || smMask == 0) Failed("affinityMask", "unknown");
             }
+            else Failed("affinityMask", QueryFailure(Marshal.GetLastWin32Error()));
+
+            uint pri = Kernel32Api.GetPriorityClass(hProc);
+            if (pri == 0) Failed("priorityName", QueryFailure(Marshal.GetLastWin32Error()));
+            priorityName = PriorityToLabel(pri);
+            isEcoMode = InspectEcoMode(hProc, pri, out var ecoFailure);
+            if (isEcoMode == null) Failed("isEcoMode", ecoFailure);
+            io = QueryIoPriority(hProc, out var ioFailure);
+            if (io == null) Failed("ioPriority", ioFailure);
+            memory = QueryMemoryPriority(hProc);
+            if (memory == null) Failed("memoryPriority", QueryFailure(Marshal.GetLastWin32Error()));
+            boostDisabled = QueryPriorityBoostDisabled(hProc);
+            if (boostDisabled == null) Failed("priorityBoostDisabled", QueryFailure(Marshal.GetLastWin32Error()));
+            ids = QueryDefaultCpuSets(hProc);
+            if (ids == null) Failed("defaultCpuSetIds", QueryFailure(Marshal.GetLastWin32Error()));
+
+            (cmdLine, cmdDenied, cmdDenyReason) = QueryCommandLine(hProc);
+            if (cmdDenyReason == "exited" || ioFailure == "exited") readReason = "exited";
         }
         else
         {
             cmdDenied = true;
-            cmdDenyReason = "kernel_pseudo";
-            cmdLine = "系统内核伪进程（无启动命令行）";
+            cmdDenyReason = readReason;
+            cmdLine = readReason switch
+            {
+                "kernel_pseudo" => "系统内核伪进程（无启动命令行）",
+                "exited" => "进程已退出或进程号已被系统复用",
+                "access_denied" => "系统拒绝读取此进程的启动参数",
+                _ => "未能核实进程身份，无法读取启动参数"
+            };
         }
 
+        if (pid > 4 && createTime > 0 && readReason != "exited" &&
+            NtSystemSnapshotReader.TryReadSingleProcessState(pid, createTime, out bool actualSuspended, out _, out _, out bool foundInOs) && foundInOs)
+            effectiveSuspended = actualSuspended;
+
+        // A search or GPU result can arrive between two full process scans.
+        // Only the same, verified lifetime can give a placeholder its real name.
+        if (riskLevel == null && readReason == "ok" && Path.GetFileName(exePath) is { Length: > 0 } image)
+            name = image;
         return new ProcessDetailInfo(
             Pid: pid,
             CreateTime: createTime,
@@ -414,23 +482,45 @@ public sealed class ProcessMetadataCache : IDisposable
             IsCritical: isCritical,
             IsSuspended: effectiveSuspended,
             IsEcoMode: isEcoMode,
-            RiskLevel: isCritical ? "L3" : riskLevel,
-            Services: GetServicesForPid(pid),
+            RiskLevel: InspectionRisk(pid, name, riskLevel, isCritical, isSelfOrOwned),
+            Services: readReason is "exited" or "unverified" ? Array.Empty<string>() : GetServicesForPid(pid),
             Connections: connections,
             CommandLineDenyReason: cmdDenyReason,
             IoPriority: io, MemoryPriority: memory, PriorityBoostDisabled: boostDisabled,
-            DefaultCpuSetIds: ids, DefaultCpuSetLogicalIndices: MapCpuSetIdsToLogicalIndices(ids, topology));
+            DefaultCpuSetIds: ids, DefaultCpuSetLogicalIndices: MapCpuSetIdsToLogicalIndices(ids, topology),
+            ReadReason: readReason, ReadFailures: failures, IsSelfOrOwned: isSelfOrOwned,
+            IsWindowsProtected: windowsProtected);
     }
 
-    public static unsafe int? QueryIoPriority(IntPtr process)
+    internal static string? InspectionRisk(uint pid, string name, string? snapshotRisk, bool? critical, bool? owned)
+    {
+        if (critical == true || owned == true) return "L3";
+        if (snapshotRisk != null) return snapshotRisk;
+        var byImage = ProcessClassifier.GetRiskLevel(pid, name, false, false);
+        return byImage == "L0" ? null : byImage;
+    }
+
+    public static int? QueryIoPriority(IntPtr process) => QueryIoPriority(process, out _);
+
+    public static string NtReadFailure(int status) => status switch
+    {
+        NativeConstants.STATUS_ACCESS_DENIED or NativeConstants.STATUS_PRIVILEGE_NOT_HELD => "access_denied",
+        NativeConstants.STATUS_NOT_SUPPORTED or unchecked((int)0xC0000002) or unchecked((int)0xC0000003) => "unsupported",
+        unchecked((int)0xC000010A) => "exited", // STATUS_PROCESS_IS_TERMINATING
+        _ => "unknown"
+    };
+
+    private static unsafe int? QueryIoPriority(IntPtr process, out string failure)
     {
         int value = 0;
         try
         {
-            return NtApi.NtQueryInformationProcess(process, NativeConstants.ProcessIoPriority,
-                (IntPtr)(&value), sizeof(int), out uint length) == 0 && length == sizeof(int) ? value : null;
+            int status = NtApi.NtQueryInformationProcess(process, NativeConstants.ProcessIoPriority,
+                (IntPtr)(&value), sizeof(int), out uint length);
+            failure = NtReadFailure(status);
+            return status == NativeConstants.STATUS_SUCCESS && length == sizeof(int) ? value : null;
         }
-        catch (EntryPointNotFoundException) { return null; }
+        catch (EntryPointNotFoundException) { failure = "unsupported"; return null; }
     }
 
     public static int? QueryMemoryPriority(IntPtr process)
@@ -441,13 +531,13 @@ public sealed class ProcessMetadataCache : IDisposable
             return Kernel32Api.GetProcessInformation(process, NativeConstants.ProcessMemoryPriority,
                 ref info, sizeof(uint)) ? (int)info.MemoryPriority : null;
         }
-        catch (EntryPointNotFoundException) { return null; }
+        catch (EntryPointNotFoundException) { Marshal.SetLastPInvokeError(127); return null; }
     }
 
     public static bool? QueryPriorityBoostDisabled(IntPtr process)
     {
         try { return Kernel32Api.GetProcessPriorityBoost(process, out bool disabled) ? disabled : null; }
-        catch (EntryPointNotFoundException) { return null; }
+        catch (EntryPointNotFoundException) { Marshal.SetLastPInvokeError(127); return null; }
     }
 
     public static uint[]? QueryDefaultCpuSets(IntPtr process)
@@ -463,7 +553,7 @@ public sealed class ProcessMetadataCache : IDisposable
                 return null;
             return used == count ? ids : ids[..(int)used];
         }
-        catch (EntryPointNotFoundException) { return null; }
+        catch (EntryPointNotFoundException) { Marshal.SetLastPInvokeError(127); return null; }
     }
 
     public static IReadOnlyList<int>? MapCpuSetIdsToLogicalIndices(IReadOnlyList<uint>? ids, CpuTopology? topology)
@@ -486,16 +576,23 @@ public sealed class ProcessMetadataCache : IDisposable
         {
             await foreach (var key in _channel.Reader.ReadAllAsync(ct))
             {
+                if (ct.IsCancellationRequested) break;
+                ProcessMeta? meta = null;
                 try
                 {
-                    var meta = ResolveProcessMeta(key);
-                    if (meta != null)
-                    {
-                        _procCache[key] = meta;
-                    }
+                    meta = _resolve(key.Pid, key.CreateTime);
                 }
                 catch
                 {
+                    // Same cooldown as a transient read failure.
+                }
+                if (ct.IsCancellationRequested) break;
+                if (meta == null)
+                    _pendingOrRetryAt[key] = _now() + FailureCooldownMs;
+                else
+                {
+                    _procCache[key] = meta;
+                    _pendingOrRetryAt.TryRemove(key, out _);
                 }
             }
         }
@@ -610,9 +707,13 @@ public sealed class ProcessMetadataCache : IDisposable
 
             if (status != NativeConstants.STATUS_SUCCESS)
             {
-                if (status == unchecked((int)0xC000010A)) // STATUS_PROCESS_IS_TERMINATING
-                    return ("进程正在退出", true, "exited");
-                return ("权限不足，切换为管理员后可查看完整启动参数", true, "access_denied");
+                return NtReadFailure(status) switch
+                {
+                    "exited" => ("进程正在退出", true, "exited"),
+                    "access_denied" => ("系统拒绝读取此进程的启动参数", true, "access_denied"),
+                    "unsupported" => ("系统不支持查询启动参数", true, "unsupported"),
+                    _ => ("未能读取启动参数", true, "unknown")
+                };
             }
 
             var us = *(UNICODE_STRING*)buf;
@@ -639,23 +740,30 @@ public sealed class ProcessMetadataCache : IDisposable
         }
     }
 
-    internal static bool QueryIsEcoMode(IntPtr hProc, uint priorityClass)
+    internal static bool QueryIsEcoMode(IntPtr hProc, uint priorityClass) =>
+        InspectEcoMode(hProc, priorityClass, out _) == true;
+
+    private static bool? InspectEcoMode(IntPtr hProc, uint priorityClass, out string failure)
     {
         var state = new PROCESS_POWER_THROTTLING_STATE
         {
             Version = NativeConstants.PROCESS_POWER_THROTTLING_CURRENT_VERSION
         };
-        if (Kernel32Api.GetProcessInformation(
-                hProc,
-                NativeConstants.ProcessPowerThrottling,
-                ref state,
-                (uint)Marshal.SizeOf<PROCESS_POWER_THROTTLING_STATE>()) &&
-            (state.StateMask & NativeConstants.PROCESS_POWER_THROTTLING_EXECUTION_SPEED) != 0)
+        bool? throttled;
+        try
         {
-            return true;
+            bool ok = Kernel32Api.GetProcessInformation(hProc, NativeConstants.ProcessPowerThrottling,
+                ref state, (uint)Marshal.SizeOf<PROCESS_POWER_THROTTLING_STATE>());
+            failure = ok ? "unknown" : QueryFailure(Marshal.GetLastWin32Error());
+            throttled = ok ? (state.StateMask & NativeConstants.PROCESS_POWER_THROTTLING_EXECUTION_SPEED) != 0 : null;
         }
-        return priorityClass == NativeConstants.IDLE_PRIORITY_CLASS;
+        catch (EntryPointNotFoundException) { failure = "unsupported"; throttled = null; }
+        return ResolveEcoMode(priorityClass, throttled);
     }
+
+    internal static bool? ResolveEcoMode(uint priorityClass, bool? throttled) =>
+        priorityClass == NativeConstants.IDLE_PRIORITY_CLASS || throttled == true ? true :
+        priorityClass == 0 ? null : throttled;
 
     public static string PriorityToLabel(uint priorityClass) => priorityClass switch
     {
@@ -665,7 +773,7 @@ public sealed class ProcessMetadataCache : IDisposable
         NativeConstants.ABOVE_NORMAL_PRIORITY_CLASS => "高于标准",
         NativeConstants.HIGH_PRIORITY_CLASS => "高",
         NativeConstants.REALTIME_PRIORITY_CLASS => "实时",
-        _ => "标准"
+        _ => "未知"
     };
 
     public void Dispose()

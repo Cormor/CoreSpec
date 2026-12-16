@@ -29,7 +29,45 @@ public sealed record CpuTopology(
     int PCoreCount,
     int ECoreCount,
     double BaseClockGhz,
-    IReadOnlyList<CoreTopologyInfo> Cores);
+    IReadOnlyList<CoreTopologyInfo> Cores)
+{
+    internal CoreAffinityMap AffinityMap { get; } = CoreAffinityMap.Build(LogicalCoreCount, IsHeterogeneous, Cores);
+    public bool AffinityFilterSupported => AffinityMap.All != 0;
+    public bool ClusterFilterSupported => AffinityMap.Performance != 0 && AffinityMap.Efficiency != 0;
+}
+
+// GetProcessAffinityMask has no group identity. Only interpret its bits when
+// the machine topology supplies an unambiguous single-group mapping.
+internal readonly record struct CoreAffinityMap(ulong All, ulong Performance, ulong Efficiency)
+{
+    internal static CoreAffinityMap Build(int count, bool heterogeneous, IReadOnlyList<CoreTopologyInfo> cores)
+    {
+        if (count is < 1 or > 64 || cores.Count != count) return default;
+        ulong all = 0, performance = 0, efficiency = 0;
+        var ids = new HashSet<uint>();
+        foreach (var core in cores)
+        {
+            if (core.Group != 0 || core.CpuSetId == 0 || !ids.Add(core.CpuSetId) ||
+                core.LogicalIndex != core.LogicalProcessorIndex || (uint)core.LogicalIndex >= 64)
+                return default;
+            ulong bit = 1UL << core.LogicalProcessorIndex;
+            if ((all & bit) != 0) return default;
+            all |= bit;
+            if (core.Cluster == CoreClusterType.Performance) performance |= bit;
+            if (core.Cluster == CoreClusterType.Efficiency) efficiency |= bit;
+        }
+        return heterogeneous && performance != 0 && efficiency != 0 && (performance | efficiency) == all
+            ? new(all, performance, efficiency) : new(all, 0, 0);
+    }
+
+    // Zero means no process filter, including a stale workspace from another machine.
+    internal ulong Resolve(string cluster, int index)
+    {
+        if (cluster.Equals("P", StringComparison.OrdinalIgnoreCase)) return Performance;
+        if (cluster.Equals("E", StringComparison.OrdinalIgnoreCase)) return Efficiency;
+        return (uint)index < 64 ? All & (1UL << index) : 0;
+    }
+}
 
 public sealed record CoreSample(
     int Index,
@@ -40,7 +78,7 @@ public sealed record CoreSample(
     double KernelPurePct,
     double DpcPct,
     double IsrPct,
-    double FreqGhz,
+    double? FreqGhz,
     double? TempC);
 
 public sealed record CpuTelemetry(
@@ -51,9 +89,9 @@ public sealed record CpuTelemetry(
     int PCoreCount,
     int ECoreCount,
     double BaseClockGhz,
-    double CurrentFreqGhz,
+    double? CurrentFreqGhz,
     double TimePct,
-    double UtilityPct,
+    double? UtilityPct,
     double EquivCores,
     double UserPct,
     double KernelPurePct,
@@ -61,41 +99,46 @@ public sealed record CpuTelemetry(
     double IsrPct,
     double? PackageTempC,
     IReadOnlyList<CoreSample> Cores,
-    string TempSource = "unavailable");
+    string TempSource = "unavailable")
+{
+    // Time fields have meaning only for a complete delta across all groups.
+    // The independent PDH utility reading can survive a gap.
+    public bool TimeAvailable { get; init; } = true;
+}
 
 public sealed record MemoryTelemetry(
     double PhysicalTotalGb,
     double PhysicalUsedGb,
     double PhysicalAvailableGb,
     double PhysicalUsedPct,
-    double CommitChargeGb,
-    double CommitLimitGb,
-    double CommitPeakGb,
-    double CommitPct,
-    double PagefileLimitGb,
+    double? CommitChargeGb,
+    double? CommitLimitGb,
+    double? CommitPeakGb,
+    double? CommitPct,
+    double? PagefileLimitGb,
     double WorkingActiveGb,
-    double ModifiedGb,
-    double StandbyGb,
-    double FreeGb,
-    double CompressedGb,
-    double KernelPagedGb,
-    double KernelNonPagedGb,
-    double SystemCacheGb,
+    double? ModifiedGb,
+    double? StandbyGb,
+    double? FreeGb,
+    double? CompressedGb,
+    double? KernelPagedGb,
+    double? KernelNonPagedGb,
+    double? SystemCacheGb,
     bool HasDetailedStandbySplit,
-    int InversionCount,
+    int? InversionCount,
     double TopInversionRatio,
     string? TopInversionName);
 
 public sealed record DiskDriveTelemetry(
     string Name,
     string Label,
-    double ReadMbSec,
-    double WriteMbSec,
-    double ReadIops,
-    double WriteIops,
-    double AvgLatencyMs,
-    double QueueDepth,
-    double ActivePct,
+    double? ReadMbSec,
+    double? WriteMbSec,
+    double? ReadIops,
+    double? WriteIops,
+    double? AvgLatencyMs,
+    double? QueueDepth,
+    double? ActivePct,
     double TotalGb,
     double FreeGb,
     double? TempC,
@@ -104,12 +147,19 @@ public sealed record DiskDriveTelemetry(
     double? TempCriticalC = null);
 
 public sealed record DiskTelemetry(
-    double TotalReadMbSec,
-    double TotalWriteMbSec,
-    double TotalIops,
-    double MaxLatencyMs,
-    double TotalQueueDepth,
-    IReadOnlyList<DiskDriveTelemetry> Drives);
+    double? TotalReadMbSec,
+    double? TotalWriteMbSec,
+    double? TotalIops,
+    double? MaxLatencyMs,
+    double? TotalQueueDepth,
+    IReadOnlyList<DiskDriveTelemetry> Drives)
+{
+    public long? RateTimestampMs { get; init; }
+
+    // Only the hardware projection may substitute the independent volume
+    // inventory when no disk counter instance was returned.
+    internal bool CapacityOnly { get; init; }
+}
 
 public sealed record NetworkAdapterTelemetry(
     string Name,
@@ -117,8 +167,8 @@ public sealed record NetworkAdapterTelemetry(
     bool IsLoopback,
     bool IsUp,
     double LinkSpeedMbps,
-    double DownMbps,
-    double UpMbps,
+    double? DownMbps,
+    double? UpMbps,
     double TotalDownMb,
     double TotalUpMb,
     bool IsVirtual = false);
@@ -134,9 +184,10 @@ public sealed record NetworkConnectionEntry(
     int RemotePort,
     string Domain,      // "LOOPBACK", "LAN", "WAN", "LISTEN"
     double DownBytesSec = 0,
-    double UpBytesSec = 0);
+    double UpBytesSec = 0,
+    [property: JsonConverter(typeof(Int64StringJsonConverter))] long CreateTime = 0);
 
-public sealed record NetworkRatePoint(long T, double? DownBytesSec, double? UpBytesSec);
+public sealed record NetworkRatePoint(long T, double? DownBytesSec, double? UpBytesSec, bool BreakBefore = false);
 
 public sealed record NetworkFocusTelemetry(
     uint Pid,
@@ -144,13 +195,21 @@ public sealed record NetworkFocusTelemetry(
     bool EtwAvailable,
     double? DownBytesSec,
     double? UpBytesSec,
-    IReadOnlyList<NetworkRatePoint>? History = null);
+    IReadOnlyList<NetworkRatePoint>? History = null,
+    long? RateTimestampMs = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? ConnectionCount = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<NetworkConnectionEntry>? Connections = null,
+    double? LoopbackBytesSec = null,
+    bool ConnectionsPending = false,
+    long SubscriptionId = 0,
+    long ProjectionId = 0,
+    long? ObservedAtMs = null);
 
 public sealed record NetworkTelemetry(
-    double PhysicalDownMbps,
-    double PhysicalUpMbps,
-    double LoopbackDownMbps,
-    double LoopbackUpMbps,
+    double? PhysicalDownMbps,
+    double? PhysicalUpMbps,
+    double? LoopbackDownMbps,
+    double? LoopbackUpMbps,
     int ActiveTcpCount,
     int ActiveUdpCount,
     int LoopbackConnCount,
@@ -166,7 +225,11 @@ public sealed record NetworkTelemetry(
     int TotalConnectionCount = 0,
     int FilteredConnectionCount = 0,
     long SampledAtMs = 0,
-    NetworkFocusTelemetry? Focus = null);
+    NetworkFocusTelemetry? Focus = null)
+{
+    public long FocusEpoch { get; init; }
+    public long? RateTimestampMs { get; init; }
+}
 
 public sealed record GpuEngineTelemetry(string Type, double? UtilPct);
 
@@ -212,7 +275,10 @@ public sealed record GpuProcessEntry(
     string PrimaryEngine,
     double? UtilPct,
     double? DedicatedMb,
-    double? SharedMb);
+    double? SharedMb,
+    string? RiskLevel = null,
+    bool? IsCritical = null,
+    bool? IsSelfOrOwned = null);
 
 public sealed record GpuTelemetry(
     bool Enabled,
@@ -239,12 +305,12 @@ public sealed record ProcessEntry(
     bool IsSuspended,
     bool IsEcoMode,
     double CpuPct,
-    double CpuUtilityPct,
+    double? CpuUtilityPct,
     double EquivCores,
     double PrivateWsMb,
     double WorkingSetMb,
     double CommitMb,
-    double CommitRatio,
+    double? CommitRatio,
     bool IsCommitInversion,
     double IoReadMbSec,
     double IoWriteMbSec,
@@ -265,7 +331,8 @@ public sealed record ProcessEntry(
     double NetLoopbackBytesSec = 0,
     string RowState = "normal", // "normal" | "grace_leaving" | "grace_exited" | "pinned_hold"
     [property: JsonConverter(typeof(UInt64StringJsonConverter))] ulong AffinityMask = 0,
-    double SparkPeak = 0);
+    double SparkPeak = 0,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool RatesPending = false);
 
 public sealed record TailSummary(
     int ProcessCount,
@@ -282,7 +349,8 @@ public sealed record TailSummary(
     double WorkingSetMb = 0,
     int Threads = 0,
     int Handles = 0,
-    int ActiveConnections = 0);
+    int ActiveConnections = 0,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool RatesPending = false);
 
 public sealed record SpikeEvent(
     long TimestampMs,
@@ -291,28 +359,55 @@ public sealed record SpikeEvent(
     string Summary,
     string CulpritName,
     uint CulpritPid,
-    double Value);
+    double Value,
+    [property: JsonConverter(typeof(Int64StringJsonConverter))] long CulpritCreateTime = 0);
+
+public readonly record struct HistoryRateSample(
+    long TimestampMs,
+    double? DiskReadMbSec, double? DiskWriteMbSec,
+    double? NetDownMbps, double? NetUpMbps, double? NetLoopbackMbps,
+    bool DiskSampled, bool NetSampled,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool BreakBefore = false);
 
 public sealed record HistoryTickSummary(
     long TimestampMs,
     string TimeLabel,
-    double CpuTimePct,
-    double CpuUtilityPct,
-    double EquivCores,
-    double PhysicalUsedPct,
-    double CommitPct,
-    double DiskTotalMbSec,
-    double NetPhysicalMbps,
+    double? CpuTimePct,
+    double? CpuUtilityPct,
+    double? EquivCores,
+    double? PhysicalUsedPct,
+    double? CommitPct,
+    double? DiskTotalMbSec,
+    double? NetPhysicalMbps,
     bool HasSpike,
     string? SpikeLabel,
-    double DiskReadMbSec = 0,
-    double DiskWriteMbSec = 0,
-    double NetDownMbps = 0,
-    double NetUpMbps = 0,
-    double NetLoopbackMbps = 0,
+    double? DiskReadMbSec = null,
+    double? DiskWriteMbSec = null,
+    double? NetDownMbps = null,
+    double? NetUpMbps = null,
+    double? NetLoopbackMbps = null,
     bool PerProcessNetRecorded = false,
     string SpikeType = "",
-    double? ResponsivenessPct = null);
+    double? ResponsivenessPct = null,
+    long SpikeTimestampMs = 0,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] LoadPressure? Pressure = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? SpikeValue = null)
+{
+    // Read after the trigger. Never part of TopProcesses or a selectable process.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public TrayObservation? FollowUp { get; init; }
+
+    public long? DiskTimestampMs { get; init; }
+    public long? NetTimestampMs { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool BreakBefore { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<HistoryRateSample>? RateSamples { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<HistoryRateSample>? PriorRateSamples { get; init; }
+}
+
+public sealed record TrayObservation(string Metric, int DelayMs, int WindowMs, HistoryLeader? Leader);
 
 public sealed record HistoryTopProcess(
     uint Pid,
@@ -322,22 +417,55 @@ public sealed record HistoryTopProcess(
     double EquivCores,
     double PrivateWsMb,
     double CommitMb,
-    double DeltaCpuPct,
-    double DeltaCommitMb,
+    double? DeltaCpuPct,
+    double? DeltaCommitMb,
     double IoMbSec,
     double NetDownBytesSec = 0,
     double NetUpBytesSec = 0,
     double NetLoopbackBytesSec = 0,
     int ActiveConnections = 0,
     double IoReadMbSec = 0,
-    double IoWriteMbSec = 0);
+    double IoWriteMbSec = 0,
+    double? CpuUtilityPct = null,
+    double WorkingSetMb = 0,
+    bool IsEcoMode = false,
+    bool IsSuspended = false,
+    bool IsCritical = false,
+    bool IsSelfOrOwned = false,
+    string? RiskLevel = null,
+    string? Category = null,
+    uint ParentPid = 0,
+    uint Threads = 0,
+    uint Handles = 0,
+    int BasePriority = 0,
+    double? CommitRatio = null,
+    bool IsCommitInversion = false,
+    double SparkPeak = 0,
+    [property: JsonConverter(typeof(UInt64StringJsonConverter))] ulong AffinityMask = 0,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool RatesPending = false);
 
 public sealed record HistoryFrame(
     HistoryTickSummary Summary,
     double[] CoreLoads,
     IReadOnlyList<HistoryTopProcess> TopProcesses,
     DiskTelemetry? DiskSummary = null,
-    NetworkTelemetry? NetworkSummary = null);
+    NetworkTelemetry? NetworkSummary = null)
+{
+    internal HistoryReadings? Readings { get; init; }
+    // The exact event instance is the join key for a late process sample;
+    // wall-clock timestamps alone can repeat.
+    internal SpikeEvent? RecordedSpike { get; init; }
+}
+
+// No FullCapturedFrame reference: its full process graph is not part of the 60s ring.
+internal sealed record HistoryReadings(
+    CpuTelemetry Cpu, MemoryTelemetry Memory, GpuTelemetry Gpu, SelfOverheadTelemetry Self,
+    int Processes, int Threads, uint Handles, double? P95, GovernanceSummarySnapshot? Governance)
+{
+    internal static GpuTelemetry DeviceReadingsOnly(GpuTelemetry gpu) =>
+        !gpu.Available || gpu.Devices.Count == 0 ? GpuTelemetry.Disabled :
+        gpu.Processes.Count == 0 ? gpu : gpu with { Processes = Array.Empty<GpuProcessEntry>() };
+}
 
 public sealed record SelfOverheadTelemetry(
     uint HostPid,
@@ -349,7 +477,10 @@ public sealed record SelfOverheadTelemetry(
     double SampleP95Ms,
     uint GdiObjects,
     uint UserObjects,
-    uint HandleCount);
+    uint HandleCount,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool CpuPending = false);
+
+public sealed record SelectionEnd(string Key, string Reason);
 
 public sealed record TelemetrySnapshot(
     long TimestampMs,
@@ -377,7 +508,9 @@ public sealed record TelemetrySnapshot(
     long TimelineVersion = 0,
     double? ResponsivenessPct = null,
     double? ResponsivenessP95Ms = null,
-    GovernanceSummarySnapshot? Governance = null);
+    GovernanceSummarySnapshot? Governance = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool DetailsOmitted = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SelectionEnd? SelectionEnd = null);
 
 public sealed record FastTelemetrySnapshot(
     long FrameSeq,
@@ -390,7 +523,10 @@ public sealed record FastTelemetrySnapshot(
     DiskTelemetry Disk,
     NetworkTelemetry Network,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    IReadOnlyDictionary<string, double[]>? PidNetRates = null);
+    IReadOnlyDictionary<string, double[]>? PidNetRates = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    IReadOnlyDictionary<string, string>? PidNetCreateTimes = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool DetailsOmitted = false);
 
 public sealed record ActiveWatchdogIoInfo(string RuleId, int OriginalIoPriority, int AppliedIoPriority);
 
@@ -406,13 +542,13 @@ public sealed record ProcessDetailInfo(
     [property: JsonConverter(typeof(UInt64StringJsonConverter))] ulong AffinityMask,
     [property: JsonConverter(typeof(UInt64StringJsonConverter))] ulong SystemAffinityMask,
     string PriorityName,
-    bool IsCritical,
+    bool? IsCritical,
     bool IsSuspended,
-    bool IsEcoMode,
-    string RiskLevel,
+    bool? IsEcoMode,
+    string? RiskLevel,
     IReadOnlyList<string> Services,
     IReadOnlyList<NetworkConnectionEntry> Connections,
-    string CommandLineDenyReason = "none", // "none" | "kernel_pseudo" | "exited" | "access_denied"
+    string CommandLineDenyReason = "none",
     int? IoPriority = null,
     int? MemoryPriority = null,
     bool? PriorityBoostDisabled = null,
@@ -421,7 +557,18 @@ public sealed record ProcessDetailInfo(
     int? GpuPriority = null,
     bool GpuPrioritySupported = false,
     string GpuPriorityReason = "unknown",
-    ActiveWatchdogIoInfo? ActiveWatchdogIo = null);
+    ActiveWatchdogIoInfo? ActiveWatchdogIo = null,
+    bool GpuPriorityReadOnly = true,
+    string ReadReason = "unverified",
+    IReadOnlyDictionary<string, string>? ReadFailures = null,
+    bool? IsSelfOrOwned = null, bool? IsWindowsProtected = null)
+{
+    // No match in the process snapshot means unknown ownership, not an L0
+    // application. This gate never grants the right to change a GPU class.
+    [JsonIgnore]
+    public bool CanTryLegacyGpuRead => Pid > 4 && CreateTime > 0 && ReadReason == "ok" && IsSelfOrOwned == false &&
+        RiskLevel == "L0" && IsCritical == false && IsWindowsProtected != true;
+}
 
 public sealed record TelemetryViewFilterSnapshot(
     string Category,
@@ -480,7 +627,7 @@ public sealed class TelemetryViewFilter
 }
 
 public sealed record GovernanceInputSnapshot(
-    long Seq, long TimestampMs, double CpuTotalPct, double PhysicalMemUsedPct,
+    long Seq, long TimestampMs, double? CpuTotalPct, double PhysicalMemUsedPct,
     bool IsCompleteProcessScan, IReadOnlyList<ProcessEntry> Processes);
 
 public sealed record GovernanceSummarySnapshot(

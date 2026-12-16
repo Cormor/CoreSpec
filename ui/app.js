@@ -15,8 +15,7 @@
   const FILETIME_EPOCH_DIFF_MS = 11644473600000;
   const REPLAY_UNSUPPORTED_COLS = new Set([
     'ruleBadge',
-    'publisher', 'exePath', 'services', 'handles', 'threads',
-    'ppid', 'priority', 'startTime', 'workingSet', 'cpuUtil'
+    'publisher', 'exePath', 'services'
   ]);
 
   const STARTUP_SCOPE_LABELS = {
@@ -113,6 +112,7 @@
   };
 
   // ---------- Reduced Motion & Application State ----------
+  const contrast = window.matchMedia?.('(forced-colors: active)');
   const rmMediaQuery = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
 
   const state = {
@@ -126,6 +126,7 @@
     backendPaused: false,
     orderState: 'AUTO',        // 'AUTO' | 'HOVER_LOCKED'
     replayOffsetSec: 0,
+    replayTimestampMs: 0,
     timelineMetric: 'cpu',     // 'cpu' | 'net' | 'mem' | 'disk'
     lifecyclePaused: false,
     reducedMotion: Boolean(rmMediaQuery && rmMediaQuery.matches),
@@ -143,13 +144,12 @@
     pendingHighlightTarget: null,
     perProcessNetStatus: 'elevation_required',
     perProcessNetError: '',
+    browserHardwareAccel: null,
     effectiveTheme: 'dark',
     suspendedLedgerCount: 0,
     suspendedLedger: [],
     hwCoreTempAutoHidden: false,
     userForcedHwCoreTempCol: false,
-    cmdActiveIdx: 0,
-    cmdFilteredItems: [],
     settings: {
       palette: 'telemetry',
       theme: 'dark',
@@ -162,6 +162,7 @@
       tablePrefsVersion: 2,
       tablePrefs: {},
       netTraceMode: 'tier1_only',
+      trayFollowUp: true,
       netRateUnit: 'bytes',
       sampleIntervalMs: 1000,
       overviewHeaderMode: 'auto',
@@ -186,6 +187,7 @@
     lastFullFrameSeq: 0,
     lastFastFrameSeq: 0,
     lastDigitalTextMs: 0,
+    lastFullTextMs: 0,
     lastCanvasTextMs: 0,
     sortBy: 'cpu',
     sortDesc: true,
@@ -208,20 +210,18 @@
     selectedKey: null,
     selectedProc: null,
     selectedDetail: null,
+    drawerFromHistory: false,
     detailLoading: false,
     drawerTab: 'overview',
     drawerFocusGpu: false,
-    drawerNetHistory: [],
-    drawerNetKey: '',
     gpuPrevPriority: null,
     affinityDraftMask: 0n,
     drawerReturnFocusEl: null,
-    cmdReturnFocusEl: null,
     // Hover order lock & termination state
     lockedOrderKeys: [],
     unlockTimer: 0,
     hoverEnterTimer: 0,
-    terminatedKeys: new Set(),
+    terminatedKeys: new Map(),
     railCollapsedOverride: null
   };
 
@@ -231,25 +231,25 @@
 
   // ---------- Table Definitions (6 + 1 Tables) ----------
   const PROCESS_COLUMNS = [
-    { id: 'name', label: '进程名称', group: '核心标识', align: 'left', defaultVisible: true, defaultWidth: 220, minWidth: 150, maxWidth: 800, locked: true, defaultSortDesc: false },
+    { id: 'name', label: '进程名称', group: '核心标识', align: 'left', defaultVisible: true, defaultWidth: 220, growTo: [272, 390], compactBelow: 242, minWidth: 150, maxWidth: 800, locked: true, defaultSortDesc: false },
     { id: 'pid', label: 'PID', group: '核心标识', align: 'right', defaultVisible: true, defaultWidth: 68, minWidth: 54, maxWidth: 800, defaultSortDesc: false },
-    { id: 'cpu', label: 'CPU', group: '处理器', align: 'right', defaultVisible: true, defaultWidth: 112, minWidth: 94, maxWidth: 800, defaultSortDesc: true },
-    { id: 'mem', label: '物理内存', group: '内存', align: 'right', defaultVisible: true, defaultWidth: 88, minWidth: 74, maxWidth: 800, defaultSortDesc: true },
-    { id: 'commit', label: '虚拟提交', group: '内存', align: 'right', defaultVisible: true, defaultWidth: 94, minWidth: 74, maxWidth: 800, defaultSortDesc: true },
-    { id: 'disk', label: '磁盘读写', group: '磁盘', align: 'right', defaultVisible: true, defaultWidth: 96, minWidth: 96, maxWidth: 800, defaultSortDesc: true },
-    { id: 'netTotal', label: '网速', group: '网络', align: 'right', defaultVisible: true, defaultWidth: 104, minWidth: 96, maxWidth: 800, defaultSortDesc: true },
-    { id: 'netConns', label: '连接与端口', group: '网络', align: 'right', defaultVisible: true, defaultWidth: 148, minWidth: 96, maxWidth: 800, defaultSortDesc: true },
+    { id: 'cpu', label: 'CPU', group: '处理器', align: 'right', defaultVisible: true, defaultWidth: 112, growTo: [128, 154], minWidth: 94, maxWidth: 800, defaultSortDesc: true },
+    { id: 'mem', label: '物理内存', group: '内存', align: 'right', defaultVisible: true, defaultWidth: 88, growTo: [98, 114], minWidth: 74, maxWidth: 800, defaultSortDesc: true },
+    { id: 'commit', label: '虚拟提交', group: '内存', align: 'right', defaultVisible: true, defaultWidth: 94, growTo: [100, 114], minWidth: 74, maxWidth: 800, defaultSortDesc: true },
+    { id: 'disk', label: '磁盘读写', group: '磁盘', align: 'right', defaultVisible: true, defaultWidth: 96, growTo: [128, 150], minWidth: 96, maxWidth: 800, defaultSortDesc: true },
+    { id: 'netTotal', label: '网速', group: '网络', align: 'right', defaultVisible: true, defaultWidth: 104, growTo: [118, 142], minWidth: 96, maxWidth: 800, defaultSortDesc: true },
+    { id: 'netConns', label: '连接与端口', group: '网络', align: 'right', defaultVisible: true, defaultWidth: 148, compactBelow: 128, minWidth: 96, maxWidth: 800, defaultSortDesc: true },
     // Optional 20 columns (total 28)
     { id: 'ruleBadge', label: '命中规则', group: '状态与诊断', align: 'left', defaultVisible: false, defaultWidth: 120, minWidth: 86, maxWidth: 800, defaultSortDesc: false },
     { id: 'spark', label: '15s 趋势', group: '处理器', align: 'left', defaultVisible: false, defaultWidth: 72, minWidth: 64, maxWidth: 800, defaultSortDesc: true },
-    { id: 'cpuUtil', label: '效用率', group: '处理器', align: 'right', defaultVisible: false, defaultWidth: 86, minWidth: 68, maxWidth: 800, defaultSortDesc: true },
+    { id: 'cpuUtil', label: '估算效用', group: '处理器', align: 'right', defaultVisible: false, defaultWidth: 86, minWidth: 68, maxWidth: 800, defaultSortDesc: true },
     { id: 'workingSet', label: '总工作集', group: '内存', align: 'right', defaultVisible: false, defaultWidth: 92, minWidth: 74, maxWidth: 800, defaultSortDesc: true },
     { id: 'commitRatio', label: '提交倍率', group: '内存', align: 'right', defaultVisible: false, defaultWidth: 84, minWidth: 68, maxWidth: 800, defaultSortDesc: true },
-    { id: 'ioRead', label: '读取速率', group: '磁盘', align: 'right', defaultVisible: false, defaultWidth: 92, minWidth: 76, maxWidth: 800, defaultSortDesc: true },
-    { id: 'ioWrite', label: '写入速率', group: '磁盘', align: 'right', defaultVisible: false, defaultWidth: 92, minWidth: 76, maxWidth: 800, defaultSortDesc: true },
-    { id: 'netDown', label: '下载网速', group: '网络', align: 'right', defaultVisible: false, defaultWidth: 96, minWidth: 80, maxWidth: 800, defaultSortDesc: true },
-    { id: 'netUp', label: '上传网速', group: '网络', align: 'right', defaultVisible: false, defaultWidth: 96, minWidth: 80, maxWidth: 800, defaultSortDesc: true },
-    { id: 'netLoopback', label: '环回网速', group: '网络', align: 'right', defaultVisible: false, defaultWidth: 96, minWidth: 80, maxWidth: 800, defaultSortDesc: true },
+    { id: 'ioRead', label: '读取速率', group: '磁盘', align: 'right', defaultVisible: false, defaultWidth: 92, growTo: [114, 132], minWidth: 76, maxWidth: 800, defaultSortDesc: true },
+    { id: 'ioWrite', label: '写入速率', group: '磁盘', align: 'right', defaultVisible: false, defaultWidth: 92, growTo: [114, 132], minWidth: 76, maxWidth: 800, defaultSortDesc: true },
+    { id: 'netDown', label: '下载网速', group: '网络', align: 'right', defaultVisible: false, defaultWidth: 96, growTo: [114, 132], minWidth: 80, maxWidth: 800, defaultSortDesc: true },
+    { id: 'netUp', label: '上传网速', group: '网络', align: 'right', defaultVisible: false, defaultWidth: 96, growTo: [114, 132], minWidth: 80, maxWidth: 800, defaultSortDesc: true },
+    { id: 'netLoopback', label: '环回网速', group: '网络', align: 'right', defaultVisible: false, defaultWidth: 96, growTo: [114, 132], minWidth: 80, maxWidth: 800, defaultSortDesc: true },
     { id: 'threads', label: '线程数', group: '状态与诊断', align: 'right', defaultVisible: false, defaultWidth: 72, minWidth: 58, maxWidth: 800, defaultSortDesc: true },
     { id: 'handles', label: '句柄数', group: '状态与诊断', align: 'right', defaultVisible: false, defaultWidth: 78, minWidth: 62, maxWidth: 800, defaultSortDesc: true },
     { id: 'status', label: '运行状态', group: '状态与诊断', align: 'left', defaultVisible: false, defaultWidth: 78, minWidth: 66, maxWidth: 800, defaultSortDesc: true },
@@ -290,53 +290,53 @@
   ];
 
   const NET_CONN_COLUMNS = [
-    { id: 'processName', label: '进程', align: 'left', defaultVisible: true, defaultWidth: 168, minWidth: 92, maxWidth: 800, locked: true, defaultSortDesc: false },
-    { id: 'pid', label: 'PID', align: 'right', defaultVisible: true, defaultWidth: 68, minWidth: 48, maxWidth: 800, defaultSortDesc: false },
+    { id: 'processName', label: '进程', align: 'left', defaultVisible: true, defaultWidth: 168, growTo: [268, 336], minWidth: 92, maxWidth: 800, locked: true, defaultSortDesc: false },
+    { id: 'pid', label: 'PID', align: 'right', defaultVisible: true, defaultWidth: 68, minWidth: 54, maxWidth: 800, defaultSortDesc: false },
     { id: 'protocol', label: '协议', align: 'left', defaultVisible: true, defaultWidth: 68, minWidth: 48, maxWidth: 800, defaultSortDesc: false },
     { id: 'state', label: '状态', align: 'left', defaultVisible: true, defaultWidth: 102, minWidth: 66, maxWidth: 800, defaultSortDesc: false },
-    { id: 'domain', label: '网络域', align: 'left', defaultVisible: true, defaultWidth: 94, minWidth: 64, maxWidth: 800, defaultSortDesc: false },
+    { id: 'domain', label: '网络域', align: 'left', defaultVisible: true, defaultWidth: 94, compactBelow: 94, minWidth: 64, maxWidth: 800, defaultSortDesc: false },
     { id: 'downBytesSec', label: '下载速率', align: 'right', defaultVisible: true, defaultWidth: 98, minWidth: 74, maxWidth: 800, defaultSortDesc: true },
     { id: 'upBytesSec', label: '上传速率', align: 'right', defaultVisible: true, defaultWidth: 98, minWidth: 74, maxWidth: 800, defaultSortDesc: true },
-    { id: 'localEndpoint', label: '本地地址 : 端口', align: 'left', defaultVisible: true, defaultWidth: 176, minWidth: 108, maxWidth: 800, defaultSortDesc: false },
-    { id: 'remoteEndpoint', label: '远端地址 : 端口', align: 'left', defaultVisible: true, defaultWidth: 186, minWidth: 108, maxWidth: 800, defaultSortDesc: false }
+    { id: 'localEndpoint', label: '本地地址 : 端口', align: 'left', defaultVisible: true, defaultWidth: 176, growTo: [196, 360], minWidth: 108, maxWidth: 800, defaultSortDesc: false },
+    { id: 'remoteEndpoint', label: '远端地址 : 端口', align: 'left', defaultVisible: true, defaultWidth: 186, growTo: [208, 360], minWidth: 108, maxWidth: 800, defaultSortDesc: false }
   ];
 
   const HW_CORE_COLUMNS = [
-    { id: 'label', label: '核心', align: 'left', defaultVisible: true, defaultWidth: 92, minWidth: 72, maxWidth: 800, locked: true, defaultSortDesc: false },
-    { id: 'cluster', label: '类型', align: 'left', defaultVisible: true, defaultWidth: 78, minWidth: 64, maxWidth: 800, defaultSortDesc: false },
-    { id: 'totalPct', label: '总负载', align: 'right', defaultVisible: true, defaultWidth: 82, minWidth: 64, maxWidth: 800, defaultSortDesc: true },
-    { id: 'userPct', label: '用户', align: 'right', defaultVisible: true, defaultWidth: 68, minWidth: 56, maxWidth: 800, defaultSortDesc: true },
-    { id: 'kernelPurePct', label: '内核', align: 'right', defaultVisible: true, defaultWidth: 68, minWidth: 56, maxWidth: 800, defaultSortDesc: true },
-    { id: 'dpcPct', label: 'DPC', align: 'right', defaultVisible: true, defaultWidth: 64, minWidth: 52, maxWidth: 800, defaultSortDesc: true },
-    { id: 'isrPct', label: 'ISR', align: 'right', defaultVisible: true, defaultWidth: 64, minWidth: 52, maxWidth: 800, defaultSortDesc: true },
-    { id: 'freqMhz', label: '频率', align: 'right', defaultVisible: true, defaultWidth: 98, minWidth: 78, maxWidth: 800, defaultSortDesc: true },
-    { id: 'tempC', label: '温度', align: 'right', defaultVisible: true, defaultWidth: 76, minWidth: 58, maxWidth: 800, defaultSortDesc: true }
+    { id: 'label', label: '核心', align: 'left', defaultVisible: true, defaultWidth: 92, growTo: [104, 122], minWidth: 72, maxWidth: 800, locked: true, defaultSortDesc: false },
+    { id: 'cluster', label: '类型', align: 'left', defaultVisible: true, defaultWidth: 78, growTo: [84, 94], minWidth: 64, maxWidth: 800, defaultSortDesc: false },
+    { id: 'totalPct', label: '总负载', align: 'right', defaultVisible: true, defaultWidth: 82, growTo: [112, 148], minWidth: 64, maxWidth: 800, defaultSortDesc: true },
+    { id: 'userPct', label: '用户', align: 'right', defaultVisible: true, defaultWidth: 68, growTo: [92, 116], minWidth: 56, maxWidth: 800, defaultSortDesc: true },
+    { id: 'kernelPurePct', label: '内核', align: 'right', defaultVisible: true, defaultWidth: 68, growTo: [92, 116], minWidth: 56, maxWidth: 800, defaultSortDesc: true },
+    { id: 'dpcPct', label: 'DPC', align: 'right', defaultVisible: true, defaultWidth: 64, growTo: [84, 108], minWidth: 52, maxWidth: 800, defaultSortDesc: true },
+    { id: 'isrPct', label: 'ISR', align: 'right', defaultVisible: true, defaultWidth: 64, growTo: [84, 108], minWidth: 52, maxWidth: 800, defaultSortDesc: true },
+    { id: 'freqMhz', label: '估算频率', align: 'right', defaultVisible: true, defaultWidth: 98, growTo: [116, 136], minWidth: 78, maxWidth: 800, defaultSortDesc: true },
+    { id: 'tempC', label: '温度', align: 'right', defaultVisible: true, defaultWidth: 76, growTo: [84, 96], minWidth: 58, maxWidth: 800, defaultSortDesc: true }
   ];
 
   const HW_DISK_COLUMNS = [
-    { id: 'drive', label: '盘符', align: 'left', defaultVisible: true, defaultWidth: 80, minWidth: 68, maxWidth: 800, locked: true, defaultSortDesc: false },
-    { id: 'readMbSec', label: '读取', align: 'right', defaultVisible: true, defaultWidth: 88, minWidth: 68, maxWidth: 800, defaultSortDesc: true },
-    { id: 'writeMbSec', label: '写入', align: 'right', defaultVisible: true, defaultWidth: 88, minWidth: 68, maxWidth: 800, defaultSortDesc: true },
-    { id: 'iops', label: 'IOPS', align: 'right', defaultVisible: true, defaultWidth: 54, minWidth: 46, maxWidth: 800, defaultSortDesc: true },
-    { id: 'latencyMs', label: '延迟', align: 'right', defaultVisible: true, defaultWidth: 74, minWidth: 58, maxWidth: 800, defaultSortDesc: true },
-    { id: 'queueDepth', label: '队列', align: 'right', defaultVisible: true, defaultWidth: 50, minWidth: 44, maxWidth: 800, defaultSortDesc: true },
-    { id: 'activePct', label: '活动时间', align: 'right', defaultVisible: true, defaultWidth: 68, minWidth: 58, maxWidth: 800, defaultSortDesc: true },
-    { id: 'tempC', label: '温度', align: 'right', defaultVisible: true, defaultWidth: 58, minWidth: 50, maxWidth: 800, defaultSortDesc: true },
-    { id: 'capacity', label: '可用 / 总容量', align: 'right', defaultVisible: true, defaultWidth: 162, minWidth: 112, maxWidth: 800, defaultSortDesc: true }
+    { id: 'drive', label: '盘符', align: 'left', defaultVisible: true, defaultWidth: 80, growTo: [130, 196], compactBelow: 100, minWidth: 68, maxWidth: 800, locked: true, defaultSortDesc: false },
+    { id: 'readMbSec', label: '读取', align: 'right', defaultVisible: true, defaultWidth: 88, growTo: [130, 148], compactBelow: 97, minWidth: 68, maxWidth: 800, defaultSortDesc: true },
+    { id: 'writeMbSec', label: '写入', align: 'right', defaultVisible: true, defaultWidth: 88, growTo: [130, 148], compactBelow: 97, minWidth: 68, maxWidth: 800, defaultSortDesc: true },
+    { id: 'iops', label: 'IOPS', align: 'right', defaultVisible: true, defaultWidth: 54, growTo: [84, 98], compactBelow: 55, minWidth: 46, maxWidth: 800, defaultSortDesc: true },
+    { id: 'latencyMs', label: '延迟', align: 'right', defaultVisible: true, defaultWidth: 74, growTo: [102, 114], compactBelow: 78, minWidth: 58, maxWidth: 800, defaultSortDesc: true },
+    { id: 'queueDepth', label: '队列', align: 'right', defaultVisible: true, defaultWidth: 50, growTo: [74, 86], minWidth: 44, maxWidth: 800, defaultSortDesc: true },
+    { id: 'activePct', label: '活动时间', align: 'right', defaultVisible: true, defaultWidth: 68, growTo: [86, 110], minWidth: 58, maxWidth: 800, defaultSortDesc: true },
+    { id: 'tempC', label: '温度', align: 'right', defaultVisible: true, defaultWidth: 58, growTo: [68, 80], minWidth: 50, maxWidth: 800, defaultSortDesc: true },
+    { id: 'capacity', label: '可用 / 总容量', align: 'right', defaultVisible: true, defaultWidth: 162, growTo: [184, 232], compactBelow: 140, minWidth: 112, maxWidth: 800, defaultSortDesc: true }
   ];
 
   const STARTUP_COLUMNS = [
-    { id: 'name', label: '名称与路径', align: 'left', defaultVisible: true, defaultWidth: 320, minWidth: 160, maxWidth: 800, locked: true, defaultSortDesc: false },
-    { id: 'publisher', label: '发布者与签名', align: 'left', defaultVisible: true, defaultWidth: 210, minWidth: 120, maxWidth: 800, defaultSortDesc: false },
-    { id: 'scope', label: '作用域', align: 'left', defaultVisible: true, defaultWidth: 104, minWidth: 72, maxWidth: 800, defaultSortDesc: false },
+    { id: 'name', label: '名称与路径', align: 'left', defaultVisible: true, defaultWidth: 320, growTo: [647, 700], minWidth: 160, maxWidth: 800, locked: true, defaultSortDesc: false },
+    { id: 'publisher', label: '发布者与签名', align: 'left', defaultVisible: true, defaultWidth: 210, growTo: [236, 284], minWidth: 120, maxWidth: 800, defaultSortDesc: false },
+    { id: 'scope', label: '作用域', align: 'left', defaultVisible: true, defaultWidth: 104, growTo: [110, 130], compactBelow: 110, minWidth: 72, maxWidth: 800, defaultSortDesc: false },
     { id: 'status', label: '状态', align: 'left', defaultVisible: true, defaultWidth: 88, minWidth: 66, maxWidth: 800, defaultSortDesc: true },
     { id: 'actions', label: '操作', align: 'right', defaultVisible: true, defaultWidth: 116, minWidth: 104, maxWidth: 800, sortable: false, defaultSortDesc: true }
   ];
 
   const SERVICE_COLUMNS = [
-    { id: 'name', label: '服务名称与说明', align: 'left', defaultVisible: true, defaultWidth: 300, minWidth: 160, maxWidth: 800, locked: true, defaultSortDesc: false },
-    { id: 'startType', label: '启动类型', align: 'left', defaultVisible: true, defaultWidth: 128, minWidth: 86, maxWidth: 800, defaultSortDesc: false },
-    { id: 'publisher', label: '签名与目标', align: 'left', defaultVisible: true, defaultWidth: 200, minWidth: 120, maxWidth: 800, defaultSortDesc: false },
+    { id: 'name', label: '服务名称与说明', align: 'left', defaultVisible: true, defaultWidth: 300, growTo: [414, 536], minWidth: 160, maxWidth: 800, locked: true, defaultSortDesc: false },
+    { id: 'startType', label: '启动类型', align: 'left', defaultVisible: true, defaultWidth: 128, growTo: [204, 224], minWidth: 86, maxWidth: 800, defaultSortDesc: false },
+    { id: 'publisher', label: '签名与目标', align: 'left', defaultVisible: true, defaultWidth: 200, growTo: [244, 288], minWidth: 120, maxWidth: 800, defaultSortDesc: false },
     { id: 'pid', label: 'PID', align: 'right', defaultVisible: true, defaultWidth: 72, minWidth: 54, maxWidth: 800, defaultSortDesc: false },
     { id: 'status', label: '状态', align: 'left', defaultVisible: true, defaultWidth: 86, minWidth: 66, maxWidth: 800, defaultSortDesc: true },
     { id: 'actions', label: '操作', align: 'right', defaultVisible: true, defaultWidth: 116, minWidth: 104, maxWidth: 800, sortable: false, defaultSortDesc: true }
@@ -345,19 +345,29 @@
   const SPIKE_COLUMNS = [
     { id: 'time', label: '时间', align: 'left', defaultVisible: true, defaultWidth: 92, minWidth: 72, maxWidth: 800, locked: true, defaultSortDesc: true },
     { id: 'type', label: '类型', align: 'left', defaultVisible: true, defaultWidth: 74, minWidth: 60, maxWidth: 800, defaultSortDesc: false },
-    { id: 'summary', label: '触发摘要', align: 'left', defaultVisible: true, defaultWidth: 210, minWidth: 120, maxWidth: 800, defaultSortDesc: false },
-    { id: 'process', label: '关联进程', align: 'right', defaultVisible: true, defaultWidth: 140, minWidth: 96, maxWidth: 800, defaultSortDesc: false }
+    { id: 'summary', label: '触发摘要', align: 'left', defaultVisible: true, defaultWidth: 210, growTo: [210, 516], minWidth: 120, maxWidth: 800, defaultSortDesc: false },
+    { id: 'process', label: '关联进程', align: 'right', defaultVisible: true, defaultWidth: 140, growTo: [204, 316], minWidth: 96, maxWidth: 800, defaultSortDesc: false }
   ];
 
   // ---------- Controllers & Renderers ----------
   let core3D = null;
+  let refreshCoreCursor;
+  let tooltipCore = null;
+  let tooltipSample = null;
   let memViz = null;
   let diskViz = null;
   let netViz = null;
   let timelineViz = null;
+  let refreshTimelineTooltip;
+  let updateHistoryTools;
   let idleDisposeSelect = null;
   let gpuCtrl = null;
   const tabCtrls = {};
+  function syncTab(control, value) {
+    // C25 updates its own selection before notifying us. Writing that same
+    // value back would interrupt the indicator and reset keyboard navigation.
+    if (control && control.value !== value) control.setValue(value);
+  }
   const drawerSegs = [];
   const destroyDrawerSegs = () => { while (drawerSegs.length) drawerSegs.pop()?.destroy?.(); };
   const switchInstances = {
@@ -378,6 +388,118 @@
   const startupActionInFlight = new Set();
   let serviceRefreshTimers = [];
   let inspectRequestSeq = 0;
+  // A read can be superseded by any newer read. Writes, in contrast, finish
+  // independently per group and each success warrants a fresh inspection.
+  const priorityWrites = new Map();
+  // Per-group readback: true = observed on the write handle, false = only
+  // a previous reading. Neither can be saved until the full recheck returns.
+  const priorityRechecks = new Map();
+  const priorityGroups = {
+    'process.setPriority': 'drawerCpuPrioGroup',
+    'process.setIoPriority': 'drawerIoPrioGroup',
+    'process.setMemoryPriority': 'drawerMemPrioGroup',
+    'process.setGpuPriority': 'drawerGpuPrioGroup'
+  };
+  let inspectionIssue = '';
+  let inspectionLock = '';
+  let readOnlyOrigin = false;
+
+  function instanceTime(value) {
+    const text = normalizeCreateTime(value);
+    return (typeof value === 'string' || Number.isSafeInteger(value)) && /^[1-9]\d*$/.test(text) ? text : '';
+  }
+
+  function sameProcess(a, b) {
+    const ct = instanceTime(a?.createTime);
+    return Boolean(ct && a.pid === b?.pid && ct === instanceTime(b.createTime));
+  }
+
+  // Only positive restrictions survive a drawer close. No paths, readings,
+  // permissions or "safe" decisions are cached; never join on a numeric PID.
+  const inspectedRestrictions = new Map();
+  function recordRestrictions(d, allowClear = true) {
+    const key = makeProcessKey(d.pid, d.createTime);
+    if (d.readReason === 'exited') {
+      if (allowClear) inspectedRestrictions.delete(key);
+      return;
+    }
+    const flags = inspectedRestrictions.get(key) || {};
+    const verified = allowClear && d.readReason === 'ok';
+    for (const field of ['isWindowsProtected', 'isSelfOrOwned', 'isCritical', 'gpuPriorityReadOnly']) {
+      if (d[field] === true) flags[field] = true;
+      else if (d[field] === false && verified) delete flags[field];
+    }
+    if (d.riskLevel === 'L3') flags.riskLevel = 'L3';
+    else if (verified && ['L0','L1','L2'].includes(d.riskLevel)) delete flags.riskLevel;
+    inspectedRestrictions.delete(key);
+    if (Object.keys(flags).length) {
+      inspectedRestrictions.set(key, flags);
+      if (inspectedRestrictions.size > 512) inspectedRestrictions.delete(inspectedRestrictions.keys().next().value);
+    }
+  }
+
+  function protectionDetail(p, d) {
+    const flags = inspectedRestrictions.size && inspectedRestrictions.get(makeProcessKey(p.pid, p.createTime));
+    return flags ? (d ? { ...d, ...flags } : flags) : d;
+  }
+
+  function projectedProcess(p) {
+    const selected = state.snapshot?.selectedProcess;
+    if (selected?.pid === p.pid && sameProcess(selected, p)) return selected;
+    return state.snapshot?.processes?.find(x => x.pid === p.pid && sameProcess(x, p));
+  }
+
+  // A filtered page is not a liveness check. The host can identify an
+  // ended selection from a complete scan even when neither row is visible.
+  // Before the selection reaches it, a newer owner visible here is also
+  // positive evidence. Compare decimal FILETIMEs without losing low bits.
+  function observeSelectionEnd(frame) {
+    const p = state.selectedProc;
+    if (!p || frame.isReplay || govReplay() || state.drawerFromHistory ||
+        state.terminatedKeys.has(state.selectedKey) || p.pid <= 4) return;
+    const ct = instanceTime(p.createTime);
+    if (!ct) return;
+    const end = frame.selectionEnd;
+    if (end?.key === makeProcessKey(p.pid, ct) && acknowledgeExit(p, end.reason)) return;
+    if (sameProcess(p, frame.selectedProcess)) return;
+    const newer = row => {
+      if (row?.pid !== p.pid || row.rowState === 'grace_exited') return false;
+      const other = instanceTime(row.createTime);
+      return other && (other.length > ct.length || (other.length === ct.length && other > ct));
+    };
+    if (newer(frame.selectedProcess) || frame.processes?.some(newer)) acknowledgeExit(p, 'PID_REUSED');
+  }
+
+  function gpuScope(p, d) {
+    return window.CoreSpecRuleEditor.gpuProtectionScope(p, protectionDetail(p, d));
+  }
+
+  function reasonText(reason) {
+    switch (String(reason || '').toLowerCase()) {
+      case 'access_denied': return '权限不足';
+      case 'unsupported': return '系统或接口不支持';
+      case 'kernel_pseudo': return '内核对象不适用';
+      case 'exited': case 'not_found': return '进程已退出';
+      case 'detail_mismatch': return '返回的详情与所选实例不符';
+      case 'pid_reused': return 'PID 已复用';
+      case 'unverified': return '实例身份未核实';
+      case 'timeout': return '读取超时';
+      case 'protected': return '受系统保护';
+      default: return '未获取读数';
+    }
+  }
+
+  function missingRead(d, field) {
+    if (!d && state.detailLoading) return '读取中…';
+    const reason = d?.readFailures?.[field] ||
+      (field === 'gpuPriority' && d?.gpuPriorityReason !== 'unknown' && d?.gpuPriorityReason) ||
+      d?.readReason || inspectionIssue;
+    return '— · ' + reasonText(reason);
+  }
+
+  function readSwitch(d, field, inverted = false) {
+    return typeof d?.[field] !== 'boolean' ? missingRead(d, field) : d[field] !== inverted ? '已开启' : '已关闭';
+  }
   let lastInspectPromise = Promise.resolve();
   let lastDrawerControlPromise = Promise.resolve();
   let lastIncludeCpuHist = false;
@@ -391,6 +513,7 @@
   const uiRefs = {};
   const layoutCache = {
     procScrollClientH: 0,
+    procRowH: 0,
     memCardNarrow: false,
     diskCardNarrow: false,
     diskCardConciseMini: false,
@@ -399,11 +522,11 @@
   let procWinStart = 0;
   let procWinEnd = 30;
   let procScrollRaf = 0;
+  let visibleKeyAtScroll = '';
+  const shortProcessRows = window.matchMedia('(max-height: 700px)');
 
   // Hidden-tab snapshot coalescing
-  let pendingHiddenSnap = null;
-  let pendingHiddenPushHist = false;
-  let pendingHiddenForceText = false;
+  let pendingHiddenFull = false;
   let pendingHiddenFast = false;
 
   // Unified single on-demand rAF scheduler + 5-canvas independent dirty mask
@@ -435,18 +558,19 @@
   function getOverviewMinFrameMs() {
     if (core3D?.dragging || core3D?.isCameraMoving?.()) return 16.6;
     const intervalMs = Number(state.settings.sampleIntervalMs) || 1000;
-    if (intervalMs < 500) return 31.0;
-    return state.settings.hardwareGpuAccel ? 40.0 : 62.0;
+    if (intervalMs < 500) return state.browserHardwareAccel ? 31 : 47;
+    return state.browserHardwareAccel ? 40.0 : 62.0;
   }
 
   function initUiRefs() {
     const ids = [
       'cpuEquivTag', 'kpiCpuTime', 'kpiCpuSub', 'collapsedCpuVal', 'collapsedCpuFill',
-      'kpiMemPhys', 'kpiMemSub', 'collapsedMemVal', 'collapsedMemFill', 'memInversionTag',
+      'kpiMemPhys', 'kpiMemSub', 'kpiMemAvailable', 'kpiMemRemaining', 'memChamberWrap',
+      'collapsedMemVal', 'collapsedMemFill', 'btnFilterInversion',
       'kpiDiskMini', 'collapsedDiskVal', 'collapsedDiskFill',
       'kpiNetMini', 'collapsedNetVal', 'collapsedNetFill',
       'procTableBody', 'procTableScroll', 'procEmptyState', 'procEmptyMessage',
-      'btnClearProcFilters', 'procFooterSummary', 'btnUnlockNetSpeed',
+      'btnClearProcFilters', 'procFooterSummary', 'procRowLocator', 'btnUnlockNetSpeed',
       'railHealthTitle', 'railHealthDesc', 'selfCpuVal', 'selfTotalMemVal',
       'badgeProcCount', 'badgeCoreCount', 'badgeNetConn', 'badgeSpikes',
       'cpuBrandLabel', 'netAdapterSummary', 'netFooterSummary'
@@ -464,7 +588,7 @@
   }
 
   function getProcRowHeightPx() {
-    return window.innerHeight <= 700 ? 32 : 36;
+    return shortProcessRows.matches ? 32 : 36;
   }
 
   function computeProcViewportRange(scrollEl, total) {
@@ -481,17 +605,12 @@
     return { firstIdx, lastIdx };
   }
 
-  function shouldUpdateDigitalText(nowMs = performance.now(), force = false) {
+  function shouldUpdateDigitalText(nowMs, force, clock = 'lastDigitalTextMs') {
     const intervalMs = Number(state.settings.sampleIntervalMs) || 1000;
-    if (force || state.streamState !== 'LIVE' || intervalMs >= 250 || state.lastDigitalTextMs === 0) {
-      state.lastDigitalTextMs = nowMs;
-      return true;
-    }
-    if (nowMs - state.lastDigitalTextMs >= 250) {
-      state.lastDigitalTextMs = nowMs;
-      return true;
-    }
-    return false;
+    if (!force && state.streamState === 'LIVE' && intervalMs < 250 &&
+        state[clock] && nowMs - state[clock] < 250) return false;
+    state[clock] = nowMs;
+    return true;
   }
 
   function shouldUpdateCanvasText(nowMs = performance.now(), force = false) {
@@ -530,6 +649,38 @@
     stopOverviewAnimRaf();
   }
 
+  // Processor time, utility and clock estimates are independent sources.
+  // Older snapshots omit timeAvailable; a measured zero is still valid.
+  const hasCpuTime = cpu => cpu?.timeAvailable !== false && Number.isFinite(cpu?.timePct);
+  const cpuPercent = (value, digits = 1) => Number.isFinite(value) ? value.toFixed(digits) + '%' : '—';
+  const cpuGhz = value => Number.isFinite(value) && value > 0 ? value.toFixed(2) + ' GHz' : '—';
+  const cpuAvailabilityChanged = (before, after) =>
+    hasCpuTime(before) !== hasCpuTime(after) ||
+    Number.isFinite(before?.utilityPct) !== Number.isFinite(after?.utilityPct) ||
+    (before?.currentFreqGhz > 0) !== (after?.currentFreqGhz > 0) ||
+    (before?.baseClockGhz > 0) !== (after?.baseClockGhz > 0);
+
+  function refreshCoreTooltip(index = tooltipCore) {
+    if (index === null && tooltipCore === null) return;
+    tooltipCore = index;
+    const c = state.snapshot?.cpu?.cores?.find(x => x.index === index);
+    if (c && c === tooltipSample) return;
+    const tip = document.getElementById('core3dTooltip');
+    tooltipSample = c;
+    if (!c) { tip.style.display = 'none'; tooltipCore = null; return; }
+    const cluster = c.cluster === 'P' ? '性能核' : c.cluster === 'E' ? '能效核' : '逻辑核';
+    const lines = [
+      c.label, ' (' + cluster + ')',
+      `总 ${c.totalPct.toFixed(1)}% · 用户 ${c.userPct.toFixed(1)}% · 内核 ${c.kernelPurePct.toFixed(1)}% · DPC ${c.dpcPct.toFixed(1)}%`,
+      `估算频率 ${cpuGhz(c.freqGhz)} · 温度 ${c.tempC != null ? c.tempC + '°C' : '—'}`
+    ];
+    lines.forEach((line, i) => {
+      const field = tip.children[i];
+      if (field.textContent !== line) field.textContent = line;
+    });
+    if (tip.style.display !== 'block') tip.style.display = 'block';
+  }
+
   function renderAllOverviewCanvases(dtSec, opts = {}) {
     if (!state.snapshot || state.activeView !== 'overview') return false;
     const pal = Viz.getPalette();
@@ -540,12 +691,16 @@
     const compactPanels = getEffectiveHeaderMode() === 'compact';
     const compact3D = isCompactCanvasMode();
     const sampleIntervalMs = clamp(Number(state.settings.sampleIntervalMs) || 1000, 100, 5000);
-    const hardwareGpuAccel = Boolean(state.settings.hardwareGpuAccel);
+    const hardwareGpuAccel = state.browserHardwareAccel;
 
     let anyStillNeeds = false;
 
     if (!collapsed) {
       if (canvasDirty.core && core3D && state.snapshot.cpu?.cores) {
+        if (updateText) {
+          refreshCoreCursor?.();
+          refreshCoreTooltip();
+        }
         core3D.compactMode = Boolean(compact3D);
         const needs3D = Boolean(core3D.render(state.snapshot.cpu.cores, pal, dtSec, effReduced, {
           dt: dtSec,
@@ -573,13 +728,18 @@
         if (canvasDirty.mem) anyStillNeeds = true;
       }
 
+      const scopeOptions = (canvasDirty.disk || canvasDirty.net) && {
+        timeline: state.snapshot.timeline,
+        timestampMs: state.snapshot.timestampMs,
+        frozen: state.streamState === 'FROZEN',
+        replayTimeline: state.snapshot.isReplay ? state.snapshot.timeline || [] : null,
+        replayTimestampMs: state.snapshot.isReplay ? state.snapshot.timestampMs : 0,
+        replayOffsetSec: state.replayOffsetSec,
+        dt: dtSec, sync: isSync, reducedMotion: effReduced, updateText, compact: compactPanels
+      };
       if (canvasDirty.disk && diskViz && state.snapshot.disk) {
         const needsDisk = Boolean(diskViz.render(state.snapshot.disk, pal, {
-          dt: dtSec,
-          sync: isSync,
-          reducedMotion: effReduced,
-          updateText,
-          compact: compactPanels,
+          ...scopeOptions,
           narrowCard: layoutCache.diskCardNarrow
         }));
         canvasDirty.disk = needsDisk && !isSync && !effReduced;
@@ -588,26 +748,26 @@
 
       if (canvasDirty.net && netViz && state.snapshot.network) {
         const needsNet = Boolean(netViz.render(state.snapshot.network, pal, {
-          dt: dtSec,
-          sync: isSync,
-          reducedMotion: effReduced,
-          updateText,
-          compact: compactPanels,
+          ...scopeOptions,
           narrowCard: layoutCache.netCardNarrow,
           netRateUnit: state.settings.netRateUnit
         }));
         canvasDirty.net = needsNet && !isSync && !effReduced;
         if (canvasDirty.net) anyStillNeeds = true;
       }
+      if (scopeOptions) updateHistoryTools?.refreshScopes();
     }
 
     if (canvasDirty.timeline && timelineViz) {
+      updateHistoryTools?.();
+      refreshTimelineTooltip?.();
       timelineViz.setMetric(state.timelineMetric);
       const sig = typeof timelineViz.getStateSignature === 'function'
-        ? timelineViz.getStateSignature(state.snapshot.timeline, state.replayOffsetSec, state.timelineMetric, pal)
+        ? timelineViz.getStateSignature(state.snapshot.timeline, state.replayOffsetSec, state.timelineMetric, pal, state.streamState === 'REPLAY')
         : '';
       if (isSync || sig !== lastTimelineSig || timelineLastNeedsMore) {
         const needsTl = Boolean(timelineViz.render(state.snapshot.timeline, state.replayOffsetSec, pal, {
+          replay: state.streamState === 'REPLAY',
           dt: dtSec,
           sync: isSync,
           reducedMotion: effReduced,
@@ -673,7 +833,7 @@
     }
 
     const dtSec = lastRafTs > 0
-      ? clamp((ts - lastRafTs) / 1000, 0.004, 0.05)
+      ? clamp((ts - lastRafTs) / 1000, 0.004, 0.1)
       : 0.016;
     lastRafTs = ts;
 
@@ -708,42 +868,109 @@
 
   function fmtMb(mb) {
     const v = Number(mb) || 0;
-    if (v >= 1024) return `${(v / 1024).toFixed(2)} GB`;
-    return `${v.toFixed(v >= 100 ? 0 : 1)} MB`;
+    if (v >= 1024) return `${(v / 1024).toFixed(2)} GiB`;
+    if (v > 0 && v < .1) return '<0.1 MiB';
+    return `${v.toFixed(v >= 100 ? 0 : 1)} MiB`;
   }
 
-  function fmtDiskRate(mbSec) {
-    const v = Math.max(0, Number(mbSec) || 0);
-    return `${v.toFixed(1)} MB/s`;
+  function fmtCommitRatio(ratio, digits = 2) {
+    if (!Number.isFinite(ratio)) return '—';
+    if (ratio > 0 && ratio < .01) return '<0.01×';
+    return ratio.toFixed(ratio >= 1000 ? 0 : digits) + '×';
+  }
+
+  function sumRates(a, b) {
+    return Number.isFinite(a) && Number.isFinite(b) ? a + b : null;
+  }
+
+  function driveIops(d) {
+    return d.iops === undefined ? sumRates(d.readIops, d.writeIops) : d.iops;
+  }
+
+  const fmtDiskRate = Viz.diskRateLabel;
+
+  function fmtDiskPair(read, write) {
+    const a = fmtDiskRate(read), b = fmtDiskRate(write);
+    const cut = a.indexOf(' ');
+    return '读 ' + (cut > 0 && b.endsWith(a.slice(cut)) ? a.slice(0, cut) : a) + ' / 写 ' + b;
+  }
+
+  function setRateMeter(fill, value, scale, prop = '_qFill') {
+    const missing = !Number.isFinite(value);
+    setElHidden(fill, missing);
+    quantizeMeter(fill, missing ? 0 : scale(value), prop);
+  }
+
+  const netRateScale = mbps => logScaleNetBytes(mbps * 125000);
+  const availabilityChanged = (a, b) => Number.isFinite(a) !== Number.isFinite(b);
+
+  const memoryRateScale = pct => pct / 100;
+  function memoryAvailabilityChanged(a, b) {
+    return (a?.physicalTotalGb > 0) !== (b?.physicalTotalGb > 0) ||
+      availabilityChanged(a?.commitPct, b?.commitPct) ||
+      availabilityChanged(a?.commitChargeGb, b?.commitChargeGb) ||
+      (a?.commitLimitGb > 0) !== (b?.commitLimitGb > 0) ||
+      availabilityChanged(a?.physicalAvailableGb, b?.physicalAvailableGb) ||
+      availabilityChanged(a?.kernelPagedGb, b?.kernelPagedGb) ||
+      availabilityChanged(a?.kernelNonPagedGb, b?.kernelNonPagedGb) ||
+      availabilityChanged(a?.modifiedGb, b?.modifiedGb) ||
+      availabilityChanged(a?.compressedGb, b?.compressedGb) ||
+      availabilityChanged(a?.inversionCount, b?.inversionCount) ||
+      availabilityChanged(a?.commitPeakGb, b?.commitPeakGb) ||
+      availabilityChanged(a?.pagefileLimitGb, b?.pagefileLimitGb) ||
+      a?.hasDetailedStandbySplit !== b?.hasDetailedStandbySplit;
+  }
+
+  function overviewRatesChanged(before, after) {
+    const d = before?.disk, disk = after.disk;
+    return availabilityChanged(d?.totalReadMbSec, disk?.totalReadMbSec) ||
+      availabilityChanged(d?.totalWriteMbSec, disk?.totalWriteMbSec) ||
+      availabilityChanged(d?.maxLatencyMs, disk?.maxLatencyMs) ||
+      networkRatesChanged(before?.network, after.network) ||
+      memoryAvailabilityChanged(before?.memory, after.memory);
+  }
+
+  function networkRatesChanged(n, net) {
+    return availabilityChanged(n?.physicalDownMbps, net?.physicalDownMbps) ||
+      availabilityChanged(n?.physicalUpMbps, net?.physicalUpMbps) ||
+      availabilityChanged(n?.loopbackDownMbps, net?.loopbackDownMbps) ||
+      availabilityChanged(n?.loopbackUpMbps, net?.loopbackUpMbps);
+  }
+
+  // Fast ticks normally leave the slower detail tables alone. Repaint only
+  // when a visible counter enters or leaves a gap, not on every rate change.
+  function diskAvailabilityChanged(before, after) {
+    if (!before || !after) return before !== after;
+    if (availabilityChanged(before.totalReadMbSec, after.totalReadMbSec) ||
+        availabilityChanged(before.totalWriteMbSec, after.totalWriteMbSec) ||
+        availabilityChanged(before.totalIops, after.totalIops)) return true;
+    const a = before.drives || [], b = after.drives || [];
+    if (a.length !== b.length) return true;
+    for (let i = 0; i < a.length; i++) {
+      const old = a[i], row = b[i];
+      if (old.name !== row.name || availabilityChanged(old.readMbSec, row.readMbSec) ||
+          availabilityChanged(old.writeMbSec, row.writeMbSec) ||
+          availabilityChanged(driveIops(old), driveIops(row)) ||
+          availabilityChanged(old.avgLatencyMs, row.avgLatencyMs) ||
+          availabilityChanged(old.queueDepth, row.queueDepth) ||
+          availabilityChanged(old.activePct, row.activePct)) return true;
+    }
+    return false;
+  }
+
+  function adapterAvailabilityChanged(before, after) {
+    const a = before?.adapters || [], b = after?.adapters || [];
+    return a.length !== b.length || b.some((row, i) =>
+      a[i].name !== row.name || availabilityChanged(a[i].downMbps, row.downMbps) ||
+      availabilityChanged(a[i].upMbps, row.upMbps));
   }
 
   function fmtNetRateBytes(bytesSec, unit = state.settings.netRateUnit) {
-    const v = Math.max(0, Number(bytesSec) || 0);
-    if (unit === 'bits') {
-      const bits = v * 8;
-      if (bits < 1000) return `${Math.round(bits)} bps`;
-      if (bits < 1_000_000) return `${(bits / 1000).toFixed(1)} Kbps`;
-      if (bits < 1_000_000_000) return `${(bits / 1_000_000).toFixed(1)} Mbps`;
-      return `${(bits / 1_000_000_000).toFixed(2)} Gbps`;
-    }
-    if (v < 1024) return `${Math.round(v)} B/s`;
-    if (v < 1024 * 1024) return `${(v / 1024).toFixed(1)} KB/s`;
-    if (v < 1024 * 1024 * 1024) return `${(v / (1024 * 1024)).toFixed(1)} MB/s`;
-    return `${(v / (1024 * 1024 * 1024)).toFixed(2)} GB/s`;
+    return Viz.formatNetBytes(bytesSec, unit);
   }
 
   function fmtNetRateMbps(mbps, unit = state.settings.netRateUnit) {
-    const v = Math.max(0, Number(mbps) || 0);
-    if (unit === 'bits') {
-      if (v >= 1000) return `${(v / 1000).toFixed(2)} Gbps`;
-      if (v >= 1) return `${v.toFixed(1)} Mbps`;
-      return `${Math.round(v * 1000)} Kbps`;
-    }
-    const mbs = v / 8;
-    if (mbs >= 1024) return `${(mbs / 1024).toFixed(2)} GB/s`;
-    if (mbs >= 1) return `${mbs.toFixed(1)} MB/s`;
-    if (mbs * 1024 >= 1) return `${(mbs * 1024).toFixed(1)} KB/s`;
-    return `${Math.round(mbs * 1024 * 1024)} B/s`;
+    return Viz.formatNetMbps(mbps, unit);
   }
 
   function normalizeCreateTime(ct) {
@@ -773,13 +1000,16 @@
 
   function fmtSampleIntervalLabel(ms) {
     const sec = clamp(Number(ms) || 1000, 100, 5000) / 1000;
-    return `${sec.toFixed(2).replace(/\.?0+$/, '')}s`;
+    return sec + 's';
   }
 
   function formatSampleSec(ms) {
-    const clamped = clamp(Number(ms) || 1000, 100, 5000);
-    return (clamped / 1000).toFixed(2).replace(/\.00$/, '.0').replace(/(\.\d)0$/, '$1');
+    const sec = clamp(Number(ms) || 1000, 100, 5000) / 1000;
+    return Number.isInteger(sec) ? sec.toFixed(1) : String(sec);
   }
+
+  let sampleTextDirty = false;
+  let sampleSliderDraft = null;
 
   function intervalMsToSliderPos(ms) {
     const v = clamp(Number(ms) || 1000, 100, 5000);
@@ -899,14 +1129,26 @@
     if (glyphEl) {
       const ch = lvl >= 3 ? '●' : (lvl === 2 ? '▲' : '');
       if (glyphEl.textContent !== ch) glyphEl.textContent = ch;
-      glyphEl.hidden = !ch;
+      setElHidden(glyphEl, !ch);
     }
   }
 
-  function quantizeMeter(el, ratio, propName) {
+  function quantizeProcessMeter(el, ratio, propName) {
+    quantizeMeter(el, ratio, propName, true);
+  }
+
+  function quantizeMeter(el, ratio, propName, processCell = false) {
     if (!el) return;
     const q = Math.round(clamp(Number(ratio) || 0, 0, 1) * 200);
     if (el[propName] !== q) {
+      if (processCell) {
+        // On software compositing even tiny transform transitions wake the whole table.
+        const animate = Math.abs(q - el[propName]) >= 8 && state.settings.sampleIntervalMs >= 250;
+        if (animate !== el._animateMeter) {
+          el._animateMeter = animate;
+          el.style.setProperty('--process-meter-cap', animate ? '65ms' : '0ms');
+        }
+      }
       el[propName] = q;
       el.style.transform = `scaleX(${(q / 200).toFixed(3)})`;
     }
@@ -982,7 +1224,7 @@
   }
 
   function logScaleNetBytes(bytesSec) {
-    return clamp(Math.log10(1 + Math.max(0, bytesSec) / 1024) / 5.2, 0, 1);
+    return clamp(Math.log10(1 + Math.max(0, bytesSec) / 1000) / 5.2, 0, 1);
   }
 
   function fmtFileTime(fileTime) {
@@ -1001,16 +1243,13 @@
     return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
   }
 
+  let notifications;
+  const notificationTones = { ok: 'success', warn: 'warning', err: 'danger', info: 'info' };
   function showToast(message, tone = 'ok') {
-    const stack = document.getElementById('toastStack');
-    if (!stack || !message) return;
-    const el = document.createElement('div');
-    el.className = `toast ${tone}`;
-    el.textContent = message;
-    stack.appendChild(el);
-    setTimeout(() => {
-      if (el.parentNode) el.parentNode.removeChild(el);
-    }, 4500);
+    if (!message) return;
+    notifications ??= new window.LixingComponents.ToastManager(
+      document.getElementById('toastStack'), { placement: 'bottom' });
+    notifications.show(message, { tone: notificationTones[tone] || 'info' });
   }
 
   // ---------- Three-Axis Theme Engine & System Theme Sync ----------
@@ -1051,21 +1290,13 @@
     root.setAttribute('data-a11y', a);
     const effReduced = Boolean(reducedMotion || (rmMediaQuery && rmMediaQuery.matches));
     state.reducedMotion = effReduced;
+    if (effReduced || contrast?.matches) {
+      streamFeedback?.cancel();
+      adapterFold?.cancel();
+    }
     Viz.invalidatePaletteCache?.();
     window.LixingComponents?.setReducedMotion?.(effReduced, document);
     updateMeterTransitionMs();
-
-    const preset = state.settings.themeFollowMode === 'system'
-      ? 'system'
-      : (t === 'light' ? 'light' : (p === 'gold' ? 'gold' : 'cyan'));
-
-    document.querySelectorAll('[data-theme-preset]').forEach(btn => {
-      btn.setAttribute('aria-pressed', String(btn.dataset.themePreset === preset));
-    });
-    const btnA11y = document.getElementById('btnA11y');
-    if (btnA11y) btnA11y.setAttribute('aria-pressed', String(a === 'color-vision'));
-    const btnRm = document.getElementById('btnReducedMotion');
-    if (btnRm) btnRm.setAttribute('aria-pressed', String(effReduced));
 
     if (opts.sync) {
       root.classList.remove('theme-switching');
@@ -1085,10 +1316,9 @@
   }
 
   const VISUAL_SETTING_KEYS = ['palette', 'theme', 'a11y', 'reducedMotion', 'themeFollowMode'];
-  let settingsSaveSeq = 0;
+  const settingWrites = new window.CoreSpecSettingWrites(state.settings);
 
-  function saveSettingsPatch(patch, opts = {}) {
-    const seq = ++settingsSaveSeq;
+  function applySettingValues(patch) {
     Object.assign(state.settings, patch);
     const hasVisualPatch = Boolean(
       patch &&
@@ -1108,20 +1338,35 @@
       markAllCanvasesDirty();
       wake3D({ forceText: true });
     }
+    if ('overviewHeaderMode' in patch || 'overviewHeaderHeightPx' in patch) applyOverviewHeaderMode();
+    if ('netRateUnit' in patch && state.snapshot) onTelemetrySnapshot(state.snapshot, false, { forceTextUpdate: true });
     syncSettingsControls();
-    return Bridge.invoke('settings.save', patch).then(res => {
-      if (res.ok && res.data && !opts.skipReloadSettings && seq === settingsSaveSeq) {
-        if (res.data.sampleIntervalMs) state.settings.sampleIntervalMs = res.data.sampleIntervalMs;
-        if (res.data.netTraceMode) state.settings.netTraceMode = res.data.netTraceMode;
-        if (typeof res.data.minimizeToTrayOnClose === 'boolean') {
-          state.settings.minimizeToTrayOnClose = res.data.minimizeToTrayOnClose;
-        }
-        updateMeterTransitionMs();
-      } else if (!res.ok && !opts.silent) {
-        showToast(res.message || '保存设置失败', 'err');
-      }
-      return res;
-    });
+  }
+
+  function settingsSessionNotice(sessionOnly) {
+    document.getElementById('settingsSessionNotice').hidden = !sessionOnly;
+  }
+
+  async function saveSettingsPatch(patch, opts = {}) {
+    const finish = settingWrites.begin(patch);
+    applySettingValues(patch);
+    const reply = await Bridge.invoke('settings.save', patch);
+    const { current, effective } = finish(reply);
+    const corrections = {};
+    for (const [key, value] of Object.entries(effective)) {
+      if (state.settings[key] !== value) corrections[key] = value;
+    }
+    if (Object.keys(corrections).length) applySettingValues(corrections);
+    else if (Object.keys(effective).length) syncSettingsControls();
+    if (!current) return reply;
+    const sessionOnly = reply.errorCode === 'SESSION_ONLY';
+    if (reply.ok) settingsSessionNotice(sessionOnly);
+    if (!opts.silent) {
+      if (!reply.ok) showToast(reply.message || '保存设置失败', 'err');
+      else if (sessionOnly) showToast(reply.message || '设置仅本次有效', 'warn');
+      else if (opts.success) showToast(opts.success, 'ok');
+    }
+    return reply;
   }
 
   function isElevatableError(res) {
@@ -1213,6 +1458,31 @@
       const checked = seg.querySelector('input[type="radio"]:checked') || seg.querySelector('input[type="radio"]');
       checked?.focus({ preventScroll: true });
     }
+  }
+
+  function syncIdleSummary(minToTray, gpuOn, netAlwaysOn) {
+    const seconds = Number(state.settings.l2IdleDisposeSec);
+    const effect = document.getElementById('idleCloseEffect');
+    const saving = ['minimizeToTrayOnClose', 'hardwareGpuAccel', 'l2IdleDisposeSec']
+      .some(key => settingWrites.busy(key));
+    let copy;
+    let detail = '';
+    if (!minToTray) copy = '关闭将退出核鉴，不驻留托盘。';
+    else if (state.browserHardwareAccel === null) copy = '当前加速状态未确认，收起时可能立即释放界面。';
+    else if (gpuOn !== state.browserHardwareAccel) {
+      copy = '因加速变更，本次收起立即释放，再打开时重建。';
+      detail = '重新打开后使用新的界面加速设置。所选的空闲释放策略不变。';
+    } else if (seconds === 0) copy = '收起到托盘后立即释放界面。';
+    else {
+      detail = '在托盘菜单选择「释放已收起的主控台」，仅释放本次界面，不退出核鉴或更改设置。';
+      copy = seconds < 0 ? '收起后保留界面，不自动释放。可在托盘单次释放。'
+        : `收起 ${seconds} 秒后释放界面，可在托盘提前释放。`;
+    }
+    setText('idleCloseEffect', (saving ? '保存中 · ' : '') + copy);
+    effect.title = detail;
+    const policy = netAlwaysOn ? '持续' : '按需';
+    setText('idleNetPolicy', minToTray
+      ? `进程网速：${settingWrites.busy('netTraceMode') ? '保存中 · ' : ''}${policy}模式（需管理员权限和可用通道）` : '');
   }
 
   function syncSettingsControls() {
@@ -1326,7 +1596,7 @@
     }
     if (switchInstances.autoElevate) switchInstances.autoElevate.setChecked(effAutoElev);
     else if (btnAutoElev) btnAutoElev.setAttribute('aria-checked', String(effAutoElev));
-    setText('autoElevateStateLabel', effAutoElev ? '已开启' : '已关闭');
+    setText('autoElevateStateLabel', settingWrites.busy('autoElevateOnManualLaunch') ? '保存中' : effAutoElev ? '已开启' : '已关闭');
     if (descAutoElev) {
       descAutoElev.textContent = stdUser
         ? '当前为标准系统账户，不支持启动时自动切换管理员权限，请改用右键「以管理员身份运行」'
@@ -1338,19 +1608,26 @@
     const gpuOn = Boolean(state.settings.hardwareGpuAccel);
     if (switchInstances.gpuAccel) switchInstances.gpuAccel.setChecked(gpuOn);
     else if (btnGpu) btnGpu.setAttribute('aria-checked', String(gpuOn));
-    setText('gpuAccelStateLabel', gpuOn ? '已开启' : '已关闭');
+    setText('gpuAccelStateLabel', settingWrites.busy('hardwareGpuAccel') ? '保存中'
+      : state.browserHardwareAccel === null ? (gpuOn ? '设为开启' : '设为关闭')
+      : gpuOn === state.browserHardwareAccel ? (gpuOn ? '已开启' : '已关闭') : (gpuOn ? '下次开启' : '下次关闭'));
+
+    const followUpOn = state.settings.trayFollowUp !== false;
+    if (switchInstances.trayFollowUp) switchInstances.trayFollowUp.setChecked(followUpOn);
+    else document.getElementById('btnTrayFollowUp').setAttribute('aria-checked', String(followUpOn));
+    setText('trayFollowUpLabel', settingWrites.busy('trayFollowUp') ? '保存中' : followUpOn ? '已开启' : '已关闭');
 
     // C19 LixingSwitch: 后台持续记录 60s 网速
     const btnNetTrace = document.getElementById('btnToggleNetTraceMode');
     const netAlwaysOn = state.settings.netTraceMode === 'always_on';
     if (switchInstances.netTrace) switchInstances.netTrace.setChecked(netAlwaysOn);
     else if (btnNetTrace) btnNetTrace.setAttribute('aria-checked', String(netAlwaysOn));
-    setText('netTraceStateLabel', netAlwaysOn ? '后台持续' : '仅开窗');
+    setText('netTraceStateLabel', settingWrites.busy('netTraceMode') ? '保存中' : netAlwaysOn ? '后台持续' : '仅开窗');
     const netTraceDesc = btnNetTrace?.querySelector('.setting-desc');
     if (netTraceDesc) {
       netTraceDesc.textContent = state.isElevated
-        ? '关闭主窗口退回托盘后继续记录单进程网速；关闭时仅在打开窗口期间记录'
-        : '关闭主窗口退回托盘后继续记录单进程网速（当前为标准权限，需切换为管理员后才可采集单进程网速）';
+        ? '需要可用的采集通道。关闭此选项后，主窗口与快览都收起 20 秒即停止记录。'
+        : '当前是标准权限。可以预设，但需要管理员权限和可用的采集通道才能记录。';
     }
 
     // C19 LixingSwitch: 关闭窗口时最小化到托盘
@@ -1358,9 +1635,10 @@
     const minToTrayOn = state.settings.minimizeToTrayOnClose !== false;
     if (switchInstances.minToTray) switchInstances.minToTray.setChecked(minToTrayOn);
     else if (btnMinToTray) btnMinToTray.setAttribute('aria-checked', String(minToTrayOn));
-    setText('minToTrayStateLabel', minToTrayOn ? '已开启' : '已关闭');
+    setText('minToTrayStateLabel', settingWrites.busy('minimizeToTrayOnClose') ? '保存中' : minToTrayOn ? '已开启' : '已关闭');
 
     // C12 LixingSelect: 空闲界面自动释放
+    syncIdleSummary(minToTrayOn, gpuOn, netAlwaysOn);
     if (idleDisposeSelect) {
       idleDisposeSelect.update(undefined, Number(state.settings.l2IdleDisposeSec));
     } else {
@@ -1369,7 +1647,7 @@
     }
 
     // C07 LixingRangePreset: 刷新频率 (0.1s - 5.0s)
-    const intervalMs = clamp(Number(state.settings.sampleIntervalMs) || 1000, 100, 5000);
+    const intervalMs = sampleSliderDraft ?? clamp(Number(state.settings.sampleIntervalMs) || 1000, 100, 5000);
     document.querySelectorAll('#sampleIntervalPills .lx-range-preset__pill').forEach(btn => {
       const val = Number(btn.dataset.intervalMs);
       btn.setAttribute('aria-pressed', String(val === intervalMs));
@@ -1377,11 +1655,13 @@
     const rangeEl = document.getElementById('rangeSampleInterval');
     if (rangeEl) {
       const nextPos = String(intervalMsToSliderPos(intervalMs));
-      if (rangeEl.value !== nextPos) rangeEl.value = nextPos;
+      if (sampleSliderDraft === null && rangeEl.value !== nextPos) rangeEl.value = nextPos;
+      rangeEl.setAttribute('aria-valuetext', formatSampleSec(intervalMs) + ' 秒');
     }
     const secInput = document.getElementById('inputSampleIntervalSec');
-    if (secInput && document.activeElement !== secInput) {
-      secInput.value = formatSampleSec(intervalMs);
+    if (secInput && !sampleTextDirty) {
+      const text = formatSampleSec(intervalMs);
+      if (secInput.value !== text) secInput.value = text;
     }
     const selfNoteEl = document.getElementById('sampleIntervalSelfNote');
     if (selfNoteEl) {
@@ -1400,12 +1680,21 @@
     };
 
     setRadio('netRateUnit', state.settings.netRateUnit || 'bytes');
-    const themePreset = state.settings.themeFollowMode === 'system'
-      ? 'system'
-      : (state.settings.theme === 'light' ? 'light' : (state.settings.palette === 'gold' ? 'gold' : 'cyan'));
-    setRadio('themePreset', themePreset);
+    setRadio('themePreset', currentThemeChoice());
     setRadio('trayStyle', state.settings.trayStyle || 'bars');
     updateStreamBadge();
+  }
+
+  let autoStartRevision = 0;
+
+  function refreshAutoStartStatus() {
+    if (state.autoStartInFlight) return;
+    const read = ++autoStartRevision;
+    Bridge.invoke('autostart.status').then(r => {
+      if (read !== autoStartRevision || !r.ok || !r.data) return;
+      state.autoStart = r.data;
+      syncSettingsControls();
+    });
   }
 
   function setAutoStartMode(mode, repairPath = false) {
@@ -1416,6 +1705,7 @@
       return;
     }
 
+    const write = ++autoStartRevision;
     state.autoStartInFlight = true;
     state.autoStartPathDismissed = false;
     state.autoStartTempDismissed = false;
@@ -1424,7 +1714,10 @@
 
     Bridge.invoke('autostart.set', { mode, repairPath }, 180000).then(res => {
       state.autoStartInFlight = false;
-      if (res.data) {
+      if (write !== autoStartRevision) {
+        // A simultaneous tray edit can finish on either side of this write.
+        refreshAutoStartStatus();
+      } else if (res.data) {
         state.autoStart = res.data;
       }
       syncSettingsControls();
@@ -1452,20 +1745,40 @@
   function initLayoutObserver() {
     if (typeof ResizeObserver !== 'function') return;
     const procScroll = uiRefs.procTableScroll || document.getElementById('procTableScroll');
+    const mainArea = document.getElementById('mainArea');
     const cards = Array.from(document.querySelectorAll('.overview-top-grid > .card, .overview-top-grid .viz-stack > .card'));
+    // Tab releases the disclosure's title tracking. Keep only an action
+    // that was in view before a resize, not one the reader scrolled past.
+    const visibleActions = new WeakSet();
+    const watchActions = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (entry.intersectionRatio >= .99) visibleActions.add(entry.target);
+        else visibleActions.delete(entry.target);
+      }
+    }, { root: mainArea, threshold: .99, rootMargin: '1px' });
+    document.querySelectorAll('#view-about button:not([aria-expanded]), #view-about a[href]')
+      .forEach(el => watchActions.observe(el));
     const obs = new ResizeObserver((entries) => {
       let procHeightChanged = false;
       let kpiNarrowChanged = false;
       for (const entry of entries) {
         const target = entry.target;
+        if (target === mainArea) {
+          // Observe the scrollport, not the animated content. User scroll or
+          // another interaction revokes C03's permission to follow the panel.
+          const active = document.activeElement;
+          if (state.activeView === 'about' && !document.hidden && visibleActions.has(active))
+            active.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+          else revealAboutFold();
+          continue;
+        }
+        if (state.activeView !== 'overview' || !entry.contentRect.width) continue;
         if (target === procScroll) {
-          const h = entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect?.height ?? 0;
-          if (h > 0) {
-            const nextH = Math.round(h);
-            if (nextH !== layoutCache.procScrollClientH) {
-              layoutCache.procScrollClientH = nextH;
-              procHeightChanged = true;
-            }
+          const h = procScroll.clientHeight, rowH = getProcRowHeightPx();
+          if (h > 0 && (h !== layoutCache.procScrollClientH || rowH !== layoutCache.procRowH)) {
+            layoutCache.procScrollClientH = h;
+            layoutCache.procRowH = rowH;
+            procHeightChanged = true;
           }
           continue;
         }
@@ -1492,36 +1805,52 @@
         updateOverviewKpis(state.snapshot, { updateText: true });
       }
       if (procHeightChanged && state.snapshot && state.activeView === 'overview' && !document.hidden) {
+        const row = document.activeElement;
+        if (row.parentNode === uiRefs.procTableBody && row.dataset.key === visibleKeyAtScroll &&
+            row.matches(':focus-visible') && !processRowInView(row)) {
+          row.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        }
         flushVisibleDirtyProcessRows(true);
       }
     });
     if (procScroll) obs.observe(procScroll);
+    obs.observe(mainArea);
     for (const c of cards) obs.observe(c);
   }
+
+  const coreCandidates = '按已知进程亲和性和近期活动筛选，不能证明实际在哪个核心运行';
+  const topologyOnly = '此拓扑无法精确映射进程亲和性，仅查看核心负载。';
+  const canSelectCore = index => state.topology?.affinityFilterSupported === true &&
+    Number.isInteger(index) && index >= 0 && index < 64 &&
+    state.topology.cores.some(core => core.logicalIndex === index);
 
   function updateCoreFilterBadge() {
     const badge = document.getElementById('btnCoreFilterBadge');
     if (!badge) return;
-    if (typeof state.coreFilterIndex === 'number' && state.coreFilterIndex >= 0) {
-      const cores = state.snapshot?.cpu?.cores || state.topology?.cores || [];
-      const hit = cores.find(c => (c.index ?? c.logicalIndex) === state.coreFilterIndex);
-      const lbl = hit?.label || `核心 #${state.coreFilterIndex}`;
-      badge.textContent = `${lbl} ×`;
-      badge.title = `已筛选仅显示运行在「${lbl}」上的进程，点击清除`;
-      badge.hidden = false;
-    } else {
-      badge.hidden = true;
-      badge.textContent = '';
-      badge.removeAttribute('title');
+    const label = canSelectCore(state.coreFilterIndex)
+      ? state.topology.cores.find(core => core.logicalIndex === state.coreFilterIndex).label
+      : state.clusterFilter && state.topology?.clusterFilterSupported ? state.clusterFilter + ' 核' : '';
+    const text = label ? label + ' 候选 ×' : '';
+    if (badge.textContent !== text) {
+      badge.textContent = text;
+      badge.hidden = !label;
+      badge.title = label ? label + ' · ' + coreCandidates + '。点击清除。' : '';
+      badge.setAttribute('aria-label', '清除' + label + '候选进程筛选');
     }
   }
 
   function syncCoreClusterButtonsVisibility(isHetero) {
+    const canvas = core3D?.canvas;
+    const desc = state.topology?.affinityFilterSupported
+      ? '浏览逻辑核心，方向键移动，回车切换候选进程' : '浏览逻辑核心，方向键移动';
+    if (canvas && canvas.getAttribute('aria-label') !== desc) canvas.setAttribute('aria-label', desc);
     const seg = document.getElementById('coreClusterSeg');
     if (!seg) return;
     const hetero = Boolean(isHetero);
     seg.querySelectorAll('[data-cluster="P"], [data-cluster="E"]').forEach(btn => {
-      btn.hidden = !hetero;
+      if (btn.hidden === hetero) btn.hidden = !hetero;
+      const title = state.topology?.clusterFilterSupported ? coreCandidates : topologyOnly;
+      if (btn.title !== title) btn.title = title;
     });
     if (!hetero && (state.clusterFilter === 'P' || state.clusterFilter === 'E')) {
       state.clusterFilter = null;
@@ -1537,6 +1866,9 @@
     if (!view) return;
 
     const eff = getEffectiveHeaderMode();
+    const switchingGroups = (view.dataset.headerMode === 'collapsed') !== (eff === 'collapsed');
+    const followControl = switchingGroups && view.contains(document.activeElement) &&
+      document.activeElement.matches('button[data-header-mode], .collapsed-metric-btn');
     const hPx = clamp(Number(state.settings.overviewHeaderHeightPx) || 248, 148, 360);
     view.setAttribute('data-header-mode', eff);
     view.style.setProperty('--overview-top-custom-h', `${hPx}px`);
@@ -1548,6 +1880,10 @@
     };
     syncSegs('#overviewHeaderModeSeg');
     syncSegs('#overviewCollapsedModeSeg');
+    if (followControl) {
+      const group = eff === 'collapsed' ? 'overviewCollapsedModeSeg' : 'overviewHeaderModeSeg';
+      document.getElementById(group).querySelector('[aria-pressed="true"]')?.focus({ preventScroll:true });
+    }
 
     const btnReset3D = document.getElementById('btnReset3D');
     if (btnReset3D) {
@@ -1569,19 +1905,33 @@
     return false;
   }
 
-  function updateRailLayout() {
+  let compactRailOpen = false;
+  function dismissCompactRail() {
+    if (!compactRailOpen) return;
+    compactRailOpen = false;
+    updateRailLayout(true);
+  }
+
+  function updateRailLayout(animate = false) {
     const shell = document.getElementById('appShell');
     const btn = document.getElementById('btnToggleRail');
     if (!shell) return;
     const isNarrow = window.innerWidth <= 1360;
-    const collapsed = state.railCollapsedOverride !== null ? state.railCollapsedOverride : isNarrow;
+    const overlay = window.innerWidth < 960;
+    if (!overlay) compactRailOpen = false;
+    const collapsed = overlay ? !compactRailOpen : (state.railCollapsedOverride ?? isNarrow);
 
+    shell.classList.toggle('rail-motion', animate);
     shell.classList.toggle('rail-collapsed', collapsed);
     shell.classList.toggle('rail-expanded', isNarrow && !collapsed);
-    if (btn) btn.setAttribute('aria-expanded', String(!collapsed));
+    if (btn) {
+      btn.setAttribute('aria-expanded', String(!collapsed));
+      btn.setAttribute('aria-label', collapsed ? '展开导航栏' : '收起导航栏');
+    }
     govSummary();
 
-    // Re-fit visible tables and overview canvases after rail width transition
+    // Only the rail slides. Its grid column has already assumed the final
+    // width, so the chart backing stores and column widths settle in one pass.
     requestAnimationFrame(() => {
       Object.values(tables).forEach(ctrl => ctrl?.applyColWidths?.());
       markAllCanvasesDirty();
@@ -1594,6 +1944,8 @@
 
   // ---------- Privilege Pill, Handoff Relaunch & Suspended Pill ----------
   function updatePrivilegePill() {
+    const readSwitch = document.querySelector('#drawerBody :is(#btnDrawerNetElev,#btnDrawerCmdElev):not([hidden])');
+    if (readSwitch) patchReadSwitch(readSwitch);
     const pill = document.getElementById('btnPrivilegePill');
     if (!pill) return;
     const iconEl = pill.querySelector('.priv-pill-icon');
@@ -1726,18 +2078,25 @@
       selectedPid: overrides.selectedPid ?? (state.selectedProc?.pid || 0),
       selectedCreateTime: normalizeCreateTime(overrides.selectedCreateTime ?? state.selectedProc?.createTime),
       drawerTab: overrides.drawerTab || state.drawerTab || 'overview',
-      wasReplayReset: state.streamState === 'REPLAY' && state.replayOffsetSec > 0,
+      wasReplayReset: state.streamState === 'REPLAY',
       highlightTarget: overrides.highlightTarget || null
     };
   }
 
-  function triggerElevatedRelaunch(overrides = {}) {
+  function triggerElevatedRelaunch(overrides = {}, stillCurrent) {
     if (state.isElevated || state.elevationInFlight) return;
     if (state.elevationCapability === 'standard_user_no_auto_elevate') {
       openPrivilegePopover(document.getElementById('btnPrivilegePill'));
       return;
     }
+    leaveGuard().confirm('elevate', () => {
+      if (stillCurrent && !stillCurrent()) return showToast('查看目标已变化，未切换权限。', 'info');
+      requestElevatedRelaunch(overrides);
+    });
+  }
 
+  function requestElevatedRelaunch(overrides) {
+    if (state.isElevated || state.elevationInFlight || state.lifecyclePaused) return;
     Portal.closeAllPopups({ restoreFocus: false });
     state.elevationInFlight = true;
     updatePrivilegePill();
@@ -1759,7 +2118,11 @@
         } else if (res.errorCode === 'STANDARD_USER_NOT_SUPPORTED') {
           state.elevationCapability = 'standard_user_no_auto_elevate';
           syncSettingsControls();
-          openPrivilegePopover(document.getElementById('btnPrivilegePill'));
+          if (state.drawerTab === 'net' && state.selectedProc)
+            patchDrawerNetLive(state.selectedProc, state.snapshot);
+          else if (state.drawerTab === 'files' && document.getElementById('btnDrawerCmdElev'))
+            renderDrawerTabContent();
+          else openPrivilegePopover(document.getElementById('btnPrivilegePill'));
         } else {
           showToast(res.message || '切换管理员权限失败', 'err');
         }
@@ -1807,175 +2170,95 @@
     updateSuspendedPill(nextCount, filtered);
   }
 
-  function openSuspendedPopover(anchorEl) {
-    const wrap = document.createElement('div');
-    wrap.style.width = '300px';
-    wrap.style.display = 'flex';
-    wrap.style.flexDirection = 'column';
-    wrap.style.gap = '8px';
+  const processActions = window.CoreSpecProcessActions({
+    invoke: (cmd, payload) => Bridge.invoke(cmd, payload),
+    keyOf: p => makeProcessKey(p.pid, instanceTime(p.createTime)),
+    changed() {
+      syncActionButtons();
+      openSuspendedPopover.sync();
+    }
+  });
 
-    const header = document.createElement('div');
-    header.style.display = 'flex';
-    header.style.alignItems = 'center';
-    header.style.justifyContent = 'space-between';
-    const titleEl = document.createElement('strong');
-    titleEl.textContent = '已挂起进程清单';
-    const countTag = document.createElement('span');
-    countTag.className = 'tag info mono';
-    countTag.textContent = `${state.suspendedLedgerCount} 项`;
-    header.append(titleEl, countTag);
-    wrap.appendChild(header);
+  const actionButtons = {
+    actKill: 'process.terminate', actKillTree: 'process.terminateTree', actRestartExplorer: 'process.restartExplorer',
+    actEco: 'process.setEcoMode', actBoost: 'process.setPriorityBoost', actTrim: 'process.trimWorkingSet',
+    actSuspend: 'process.suspend'
+  };
 
-    const listEl = document.createElement('div');
-    listEl.style.maxHeight = '220px';
-    listEl.style.overflowY = 'auto';
-    listEl.style.display = 'flex';
-    listEl.style.flexDirection = 'column';
-    listEl.style.gap = '4px';
-    wrap.appendChild(listEl);
-
-    const renderList = (loading = false) => {
-      const liveSusp = (state.snapshot?.processes || []).filter(p => p.isSuspended);
-      const mergedMap = new Map();
-      (state.suspendedLedger || []).forEach(item => {
-        if (item.alive === false) return;
-        const ct = normalizeCreateTime(item.createTime);
-        const k = makeProcessKey(item.pid, ct);
-        mergedMap.set(k, { key: k, pid: item.pid, createTime: ct, name: item.name });
-      });
-      liveSusp.forEach(p => {
-        const ct = normalizeCreateTime(p.createTime);
-        mergedMap.set(p.key, { key: p.key, pid: p.pid, createTime: ct, name: p.name });
-      });
-      const list = Array.from(mergedMap.values());
-      const badgeCnt = Math.max(state.suspendedLedgerCount || 0, list.length);
-      countTag.textContent = `${badgeCnt} 项`;
-
-      if (list.length === 0) {
-        const note = document.createElement('div');
-        note.className = 'card-sub';
-        note.textContent = loading
-          ? '正在向宿主同步已挂起进程清单...'
-          : (state.suspendedLedgerCount > 0
-            ? `当前共有 ${state.suspendedLedgerCount} 个已登记挂起的进程，可点击下方按钮全部恢复。`
-            : '当前无已挂起进程。');
-        listEl.replaceChildren(note);
-        return;
+  function syncActionButtons() {
+    // aria-disabled leaves the original Tab stop in place. The reservation
+    // lives outside these nodes, including while the drawer is closed.
+    if (state.selectedProc && document.getElementById('drawerActions')) {
+      for (const [id, cmd] of Object.entries(actionButtons)) {
+        const btn = document.getElementById(id);
+        if (!btn || btn.disabled) continue;
+        const pending = processActions.pending(cmd, state.selectedProc);
+        if (pending) {
+          btn.setAttribute('aria-disabled', 'true');
+          btn.setAttribute('aria-busy', 'true');
+          btn.dataset.applying = pending === cmd || pending.startsWith('process.resume') ? '处理中…' : '等待结果…';
+        } else if (btn.hasAttribute('data-applying')) {
+          btn.removeAttribute('aria-disabled');
+          btn.removeAttribute('aria-busy');
+          delete btn.dataset.applying;
+        }
       }
-
-      const nodes = list.map(item => {
-        const row = document.createElement('div');
-        row.style.display = 'flex';
-        row.style.alignItems = 'center';
-        row.style.justifyContent = 'space-between';
-        row.style.gap = '8px';
-        row.style.padding = '5px 8px';
-        row.style.borderRadius = 'var(--radius-sm)';
-        row.style.background = 'var(--canvas)';
-        row.style.border = '1px solid var(--border)';
-
-        const info = document.createElement('div');
-        info.style.minWidth = '0';
-        info.innerHTML = `<div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(item.name)}</div><div class="mono" style="font-size:11px;color:var(--text-muted);">PID ${item.pid}</div>`;
-
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'tool-btn';
-        btn.style.height = '24px';
-        btn.style.padding = '0 8px';
-        btn.textContent = '恢复';
-        btn.addEventListener('click', () => {
-          btn.disabled = true;
-          const ct = normalizeCreateTime(item.createTime);
-          Bridge.invoke('process.resume', { pid: item.pid, createTime: ct, name: item.name }).then(res => {
-            showToast(res.message || (res.ok ? '已恢复运行' : res.errorCode), res.ok ? 'ok' : 'err');
-            if (res.ok) {
-              state.suspendedLedger = (state.suspendedLedger || []).filter(x => !(x.pid === item.pid && normalizeCreateTime(x.createTime) === ct));
-              const nextCnt = Math.max(0, Math.min(state.suspendedLedgerCount - 1, state.suspendedLedger.length || Math.max(0, state.suspendedLedgerCount - 1)));
-              updateSuspendedPill(nextCnt);
-              if (state.selectedProc && state.selectedProc.pid === item.pid && (!ct || normalizeCreateTime(state.selectedProc.createTime) === ct)) {
-                state.selectedProc.isSuspended = false;
-                if (state.selectedDetail) state.selectedDetail.isSuspended = false;
-                renderDrawerTabContent();
-              }
-              if (nextCnt <= 0) Portal.closeAllPopups({ restoreFocus: false });
-              else renderList(false);
-              syncHostViewState();
-            } else {
-              btn.disabled = false;
-            }
-          });
-        });
-
-        row.append(info, btn);
-        return row;
-      });
-      listEl.replaceChildren(...nodes);
-    };
-
-    renderList(Bridge.hasHost());
-
-    const btnAll = document.createElement('button');
-    btnAll.type = 'button';
-    btnAll.className = 'tool-btn primary';
-    btnAll.style.width = '100%';
-    btnAll.textContent = '全部恢复';
-    btnAll.addEventListener('click', () => {
-      btnAll.disabled = true;
-      Bridge.invoke('process.resumeAllLedger').then(res => {
-        showToast(res.message || (res.ok ? '已全部恢复' : res.errorCode), res.ok ? 'ok' : 'err');
-        if (res.ok) {
-          state.suspendedLedger = [];
-          updateSuspendedPill(0);
-          if (state.selectedProc) {
-            state.selectedProc.isSuspended = false;
-            if (state.selectedDetail) state.selectedDetail.isSuspended = false;
-            renderDrawerTabContent();
-          }
-          Portal.closeAllPopups({ restoreFocus: false });
-          syncHostViewState();
-        } else {
-          btnAll.disabled = false;
-        }
-      });
-    });
-    wrap.appendChild(btnAll);
-
-    const popEl = Portal.openPopover({
-      anchorEl,
-      triggerEl: anchorEl,
-      toggle: true,
-      preferY: 'bottom',
-      preferX: 'right',
-      offset: 8,
-      pad: 10,
-      ariaLabel: '已挂起进程清单',
-      content: wrap
-    });
-
-    if (popEl && Bridge.hasHost()) {
-      Bridge.invoke('process.suspendedLedger').then(res => {
-        if (!popEl.isConnected) return;
-        const items = Array.isArray(res?.data)
-          ? res.data
-          : (Array.isArray(res?.data?.items) ? res.data.items : (Array.isArray(res?.items) ? res.items : null));
-        if (res?.ok && items) {
-          const aliveItems = items.filter(x => x && x.alive !== false);
-          updateSuspendedPill(aliveItems.length, aliveItems);
-          renderList(false);
-        } else {
-          renderList(false);
-        }
-      });
+    }
+    const menu = document.querySelector('.gov-menu.is-present');
+    if (menu?._actionOwner) {
+      for (const btn of menu.querySelectorAll('button[data-command]:enabled')) {
+        const busy = Boolean(processActions.pending(btn.dataset.command, menu._actionOwner));
+        btn.setAttribute('aria-disabled', String(busy));
+        btn.setAttribute('aria-busy', String(busy));
+      }
     }
   }
 
+  // Menu and drawer must retire the exact same instance, even when a
+  // different drawer was opened between submission and acknowledgement.
+  function applyTermination(p) {
+    state.terminatedKeys.set(p.key, performance.now());
+    // The historical row belongs to the instant being read. A live success
+    // must not detach it, reset the replay projection, or take keyboard focus.
+    if (govReplay()) return;
+    state.lockedOrderKeys = state.lockedOrderKeys.filter(k => k !== p.key);
+    const row = rowDomMap.get(p.key)?.tr;
+    const focused = row?.contains(document.activeElement);
+    row?.remove();
+    rowDomMap.delete(p.key);
+    deleteHeatRow('proc', p.key);
+    if (sameProcess(p, state.selectedProc)) {
+      closeInspectorDrawer(document.getElementById('inspectorDrawer').contains(document.activeElement));
+    }
+    if (focused) restoreProcessRow(row);
+    syncHostViewState({ resetStabilizer: true });
+  }
+
+  const openSuspendedPopover = window.CoreSpecSuspendedList({
+    portal: Portal, invoke: processActions.submit,
+    resuming: item => Boolean(processActions.pending('process.resume', item)),
+    replay: govReplay, toast: showToast,
+    ledger: () => state.suspendedLedger,
+    keyOf(item) {
+      const ct = instanceTime(item.createTime);
+      return Number.isInteger(item.pid) && item.pid > 4 && ct && makeProcessKey(item.pid, ct);
+    },
+    publish: entries => updateSuspendedPill(entries.length, entries),
+    afterAction(entries, result, single) {
+      if (single && !result.ok && acknowledgeExit(entries[0], result.errorCode)) return;
+      // The host publishes a post-control frame. Re-read the inspector only
+      // if this operation concerns the exact instance still open in it.
+      if (!govReplay() && entries.some(item => sameProcess(item, state.selectedProc)))
+        refreshSelectedDrawerDetail();
+    }
+  });
+
   // ---------- Hover Order Lock & View State Sync ----------
-  function getVisibleProcessKeys(limit = 100) {
+  function getRenderedProcessKeys() {
     const tbody = document.getElementById('procTableBody');
     if (!tbody) return [];
     const keys = [];
-    for (let i = 0; i < tbody.rows.length && keys.length < limit; i++) {
+    for (let i = 0; i < tbody.rows.length; i++) {
       const k = tbody.rows[i].dataset.key;
       if (k && !state.terminatedKeys.has(k)) keys.push(k);
     }
@@ -1983,7 +2266,7 @@
   }
 
   function scheduleHoverLock() {
-    if (state.streamState === 'REPLAY' || state.orderState === 'HOVER_LOCKED') return;
+    if (processFilter.pending || state.streamState === 'REPLAY' || state.orderState === 'HOVER_LOCKED') return;
     if (state.hoverEnterTimer) return;
     state.hoverEnterTimer = setTimeout(() => {
       state.hoverEnterTimer = 0;
@@ -1999,13 +2282,13 @@
   }
 
   function enterHoverLock() {
-    if (state.streamState === 'REPLAY') return;
+    if (processFilter.pending || state.streamState === 'REPLAY') return;
     cancelPendingHoverLock();
     clearTimeout(state.unlockTimer);
     state.unlockTimer = 0;
     if (state.orderState === 'HOVER_LOCKED') return;
 
-    const pinned = getVisibleProcessKeys(100);
+    const pinned = getRenderedProcessKeys();
     if (pinned.length === 0) return;
 
     state.orderState = 'HOVER_LOCKED';
@@ -2019,11 +2302,12 @@
     if (state.orderState !== 'HOVER_LOCKED') return;
     clearTimeout(state.unlockTimer);
     state.unlockTimer = setTimeout(() => {
+      if (document.activeElement?.matches('#procTableBody tr:focus-visible')) return;
       unlockOrderLock(false);
     }, 400);
   }
 
-  function unlockOrderLock(resetStabilizer = true) {
+  function clearOrderLock() {
     cancelPendingHoverLock();
     clearTimeout(state.unlockTimer);
     state.unlockTimer = 0;
@@ -2031,14 +2315,52 @@
     state.orderState = 'AUTO';
     state.lockedOrderKeys = [];
     document.getElementById('btnOrderLockChip')?.classList.remove('visible');
-    if (wasLocked && resetStabilizer) {
-      syncHostViewState({ resetStabilizer: true, pinnedKeys: [] });
-    } else if (wasLocked && state.snapshot) {
-      syncHostViewState({ resetStabilizer: false, pinnedKeys: [] });
-    }
+    return wasLocked;
+  }
+
+  function unlockOrderLock(resetStabilizer = true) {
+    if (clearOrderLock() && (resetStabilizer || state.snapshot))
+      syncHostViewState({ resetStabilizer, pinnedKeys: [] });
   }
 
   let viewSyncSeq = 0;
+  const processFilter = { pending: false, inFlight: false, focusFirst: false, timer: 0 };
+
+  // The debounced query and the first row on screen may refer to different processes.
+  // Retire row interaction immediately, not just after the next host request is sent.
+  function requestProcessFilter(debounce = false) {
+    clearOrderLock();
+    ++viewSyncSeq;
+    processFilter.pending = true;
+    processFilter.focusFirst = processFilter.inFlight = false;
+    const body = document.getElementById('procTableBody');
+    body.inert = true;
+    body.setAttribute('aria-busy', 'true');
+    clearTimeout(processFilter.timer);
+    if (debounce) processFilter.timer = setTimeout(flushProcessFilter, 120);
+    else return flushProcessFilter();
+  }
+
+  function flushProcessFilter() {
+    clearTimeout(processFilter.timer);
+    processFilter.timer = 0;
+    return syncHostViewState({ resetStabilizer: true, pinnedKeys: [] });
+  }
+
+  function finishProcessFilter(ok) {
+    const body = document.getElementById('procTableBody');
+    const focusFirst = processFilter.focusFirst;
+    processFilter.focusFirst = processFilter.inFlight = false;
+    body.removeAttribute('aria-busy');
+    if (!ok) {
+      showToast('未收到筛选结果，可在搜索框按 ↓ 重试。', 'warn');
+      return;
+    }
+    processFilter.pending = false;
+    body.inert = false;
+    if (focusFirst && !document.hidden && document.activeElement?.id === 'procSearch')
+      focusProcessRow(body.rows[0]);
+  }
 
   const DISCRETE_WS_KEYS = new Set([
     'activeView', 'hardwareSubTab', 'railCollapsed', 'clusterFilter', 'coreFilterIndex',
@@ -2048,6 +2370,22 @@
   ]);
   let wsDebounceTimer = 0;
   let wsPendingPatch = {};
+  let layoutWriteSerial = 0;
+  let layoutWriteFailure = false;
+
+  async function saveLayout(command, payload) {
+    const id = ++layoutWriteSerial;
+    const reply = await Bridge.invoke(command, payload);
+    if (id !== layoutWriteSerial) return reply;
+    if (reply.ok) {
+      layoutWriteFailure = false;
+      settingsSessionNotice(reply.errorCode === 'SESSION_ONLY');
+    } else if (!layoutWriteFailure) {
+      layoutWriteFailure = true;
+      showToast('布局未能保存，下次打开可能恢复原来的布局。', 'warn');
+    }
+    return reply;
+  }
 
   function flushPendingWorkspacePatch() {
     clearTimeout(wsDebounceTimer);
@@ -2056,7 +2394,7 @@
     const payload = { ...wsPendingPatch, immediate: true };
     wsPendingPatch = {};
     if (!Bridge.hasHost()) return Promise.resolve({ ok: true });
-    return Bridge.invoke('workspace.save', payload);
+    return saveLayout('workspace.save', payload);
   }
 
   function saveWorkspacePatch(patch, opts = {}) {
@@ -2068,7 +2406,7 @@
       clearTimeout(wsDebounceTimer);
       wsDebounceTimer = 0;
       if (!Bridge.hasHost()) return Promise.resolve({ ok: true });
-      return Bridge.invoke('workspace.save', merged);
+      return saveLayout('workspace.save', merged);
     }
     Object.assign(wsPendingPatch, patch);
     clearTimeout(wsDebounceTimer);
@@ -2105,16 +2443,24 @@
   }
 
   function currentNetworkFocus() {
-    if (!state.selectedProc || state.drawerTab !== 'net' || govReplay()) return null;
-    const ct = normalizeCreateTime(state.selectedProc.createTime);
+    if (!state.selectedProc || state.drawerTab !== 'net' || govReplay() ||
+        state.selectedProc.rowState === 'grace_exited' || state.terminatedKeys.has(state.selectedKey)) return null;
+    const ct = instanceTime(state.selectedProc.createTime);
     return state.selectedProc.pid > 0 && ct ? { pid: state.selectedProc.pid, createTime: ct } : null;
   }
 
   function syncHostViewState(opts = {}) {
     const seq = ++viewSyncSeq;
+    const refreshingProcesses = processFilter.pending && state.activeView === 'overview';
+    if (refreshingProcesses) {
+      clearTimeout(processFilter.timer);
+      processFilter.timer = 0;
+      processFilter.inFlight = true;
+      opts = { ...opts, resetStabilizer: true, pinnedKeys: [] };
+    }
     const pinnedKeys = Array.isArray(opts.pinnedKeys)
       ? opts.pinnedKeys
-      : (state.orderState === 'HOVER_LOCKED' ? state.lockedOrderKeys.slice(0, 100) : []);
+      : (state.orderState === 'HOVER_LOCKED' ? state.lockedOrderKeys : []);
     const netCtrl = tables.networkConn;
     const visibleColumns = getVisibleProcessColumnIds();
     // Request existing metadata in the regular view projection, never inspect a row for a badge.
@@ -2133,9 +2479,12 @@
       selectedCreateTime: normalizeCreateTime(state.selectedProc?.createTime),
       drawerTab: state.drawerTab,
       networkFocus: currentNetworkFocus(),
-      clusterFilter: state.clusterFilter,
+      clusterFilter: state.topology?.clusterFilterSupported ? state.clusterFilter : null,
       coreFilterIndex: state.coreFilterIndex,
-      replayOffsetSec: state.replayOffsetSec,
+      // Positive offsets gate push delivery in the host. The timestamp can
+      // identify the latest *committed* tick (actual offset zero) in replay.
+      replayOffsetSec: state.streamState === 'REPLAY' ? Math.max(1, state.replayOffsetSec) : 0,
+      replayTimestampMs: state.replayTimestampMs,
       netDomain: state.netDomain,
       netSearch: state.netSearch,
       netSortBy: netCtrl?.sortBy || 'downBytesSec',
@@ -2146,15 +2495,32 @@
       resetStabilizer: Boolean(opts.resetStabilizer)
     }).then(res => {
       if (seq !== viewSyncSeq) return res;
+      if (state.streamState === 'REPLAY' && (!res.ok || !res.data?.isReplay)) {
+        showToast(res.ok ? '该采样已不在历史窗口内，正在返回最新采样。' : '无法读取历史采样，正在退出回放。', 'warn');
+        // The host also gates live delivery on its replay offset. Clear both ends.
+        return exitReplay();
+      }
       if (res.ok && res.data) {
-        if (state.streamState === 'REPLAY' && !res.data.isReplay) return res;
+        if (res.data.isReplay && state.streamState === 'REPLAY') {
+          state.replayTimestampMs = res.data.timestampMs || state.replayTimestampMs;
+          state.replayOffsetSec = res.data.replayOffsetSec ?? state.replayOffsetSec;
+        }
         if (state.streamState !== 'REPLAY' && res.data.isReplay) return res;
         onTelemetrySnapshot(res.data, false, { forceTextUpdate: true });
+        if (res.data.isReplay) updateStreamBadge();
+      } else if (state.snapshot?.isReplay) {
+        state.streamState = 'REPLAY';
+        state.replayOffsetSec = state.snapshot.replayOffsetSec;
+        state.replayTimestampMs = state.snapshot.timestampMs;
+        updateStreamBadge();
+        showToast('未能恢复最新采样，请重试退出回放。', 'warn');
       }
+      if (refreshingProcesses && seq === viewSyncSeq) finishProcessFilter(res.ok && Array.isArray(res.data?.processes));
       return res;
     });
   }
 
+  let streamFeedback = null;
   function updateStreamBadge() {
     const shell = document.getElementById('appShell');
     const pill = document.getElementById('streamStatusPill');
@@ -2163,20 +2529,34 @@
     const timelineHint = document.getElementById('timelineHint');
 
     const streamAttr = state.streamState === 'REPLAY' ? 'replay' : (state.streamState === 'FROZEN' ? 'paused' : 'live');
-    if (shell) shell.setAttribute('data-stream-mode', streamAttr);
+    const changed = shell && shell.dataset.streamMode !== streamAttr;
+    if (changed) shell.dataset.streamMode = streamAttr;
     updateMeterTransitionMs();
 
     const rateLbl = fmtSampleIntervalLabel(state.settings.sampleIntervalMs);
     if (pill) {
-      pill.classList.remove('live', 'frozen', 'replay');
+      const mode = state.streamState.toLowerCase();
+      if (!pill.classList.contains(mode)) {
+        pill.classList.remove('live', 'frozen', 'replay');
+        pill.classList.add(mode);
+      }
+      if (changed) {
+        streamFeedback?.cancel();
+        if (!isReducedMotionEffective() && !contrast?.matches && pill.animate) {
+          const from = mode === 'replay' ? 'translateX(5px)' : mode === 'live' ? 'translateY(3px)' : 'translateY(-3px)';
+          streamFeedback = pill.animate([{ transform: from, opacity: .72 }, { transform: 'none', opacity: 1 }],
+            { duration: 205, easing: 'cubic-bezier(.16,.8,.24,1)' });
+        }
+      }
       if (state.streamState === 'REPLAY') {
-        pill.classList.add('replay');
-        pill.textContent = `◀ 回放 -${state.replayOffsetSec}s`;
+        const ticks = state.snapshot?.timeline || [];
+        const tick = ticks[ticks.length - 1 - state.replayOffsetSec];
+        const time = tick?.timestampMs === state.replayTimestampMs ? window.CoreSpecHistory.timeLabel(tick)
+          : state.snapshot?.timestampMs === state.replayTimestampMs ? window.CoreSpecHistory.timeLabel(state.snapshot) : '';
+        pill.textContent = time ? '◀ 回放 ' + time : '◀ 正在回放';
       } else if (state.streamState === 'FROZEN') {
-        pill.classList.add('frozen');
         pill.textContent = '❚❚ 已暂停 ▾';
       } else {
-        pill.classList.add('live');
         pill.textContent = `● 实时 · ${rateLbl} ▾`;
       }
     }
@@ -2184,7 +2564,7 @@
     if (btnFreeze) {
       btnFreeze.setAttribute('aria-pressed', String(state.streamState === 'FROZEN'));
       const freezeLbl = document.getElementById('btnFreezeLabel');
-      const lblTxt = state.streamState === 'FROZEN' ? '恢复' : '暂停';
+      const lblTxt = state.streamState === 'REPLAY' ? '返回实时' : state.streamState === 'FROZEN' ? '恢复' : '暂停';
       if (freezeLbl) freezeLbl.textContent = lblTxt;
       else btnFreeze.textContent = `${lblTxt} Space`;
     }
@@ -2194,8 +2574,39 @@
     }
     if (timelineHint) {
       timelineHint.textContent = state.streamState === 'REPLAY'
-        ? `正在查看 ${state.replayOffsetSec} 秒前快照`
+        ? (state.backendPaused ? 'Esc 回到暂停' : 'Esc 退出回放')
         : '点击或拖动回溯';
+    }
+  }
+
+  const selfCpuText = s => s.cpuPending ? '—' : cpuPercent(s.selfCpuPct, 2);
+  const selfMemoryText = s => ((s.hostPrivateWsMb || 0) + (s.webViewPrivateWsMb || 0)).toFixed(0) + ' MiB';
+  function selfSummary(s, includeSample) {
+    if (!s) return '正在采集自耗指标...';
+    const prefix = includeSample ? '自身 CPU ' : '自身占用：CPU ';
+    const duration = includeSample ? ' · 采样 ' + s.sampleDurationMs.toFixed(1) + ' ms' : '';
+    return prefix + selfCpuText(s) + ' · 内存 ' + selfMemoryText(s) + duration;
+  }
+
+  function selfTooltipFields(s) {
+    return [
+      ['selfTooltipCpu', '处理器占比', selfCpuText(s)],
+      ['selfTooltipHost', '宿主与采集器私有工作集', s.hostPrivateWsMb.toFixed(1) + ' MiB'],
+      ['selfTooltipWeb', '界面私有工作集', s.webViewPrivateWsMb.toFixed(0) + ' MiB（' + s.webViewProcessCount + ' 个进程）'],
+      ['selfTooltipTime', '采样耗时', s.sampleDurationMs.toFixed(1) + ' ms (P95 ' + s.sampleP95Ms.toFixed(1) + ' ms)'],
+      ['selfTooltipHandles', '句柄 / GDI', s.handleCount + ' / ' + s.gdiObjects]
+    ];
+  }
+
+  function renderSelfReadings(s) {
+    setText('selfCpuVal', selfCpuText(s));
+    setText('selfTotalMemVal', selfMemoryText(s));
+    // Only update existing surfaces. Never reopen a menu or restart its focus.
+    if (document.getElementById('selfStreamNote')) setText('selfStreamNote', selfSummary(s, true));
+    if (document.getElementById('selfMenuNote')) setText('selfMenuNote', selfSummary(s, false));
+    const marker = document.getElementById('selfTooltipCpu');
+    if (marker && marker.parentElement.style.display === 'block') {
+      for (const [id, , value] of selfTooltipFields(s)) setText(id, value);
     }
   }
 
@@ -2208,12 +2619,6 @@
     wrap.style.gap = '10px';
 
     const curMs = clamp(Number(state.settings.sampleIntervalMs) || 1000, 100, 5000);
-    const s = state.snapshot?.self;
-    const totalMb = s ? ((s.hostPrivateWsMb || 0) + (s.webViewPrivateWsMb || 0)).toFixed(0) : '--';
-    const selfText = s
-      ? `自身 CPU ${s.selfCpuPct.toFixed(2)}% · 内存 ${totalMb} MB · 采样 ${s.sampleDurationMs.toFixed(1)} ms`
-      : '正在采集自耗指标...';
-
     const head = document.createElement('div');
     head.style.display = 'flex';
     head.style.alignItems = 'center';
@@ -2231,7 +2636,7 @@
       ? '返回实时波形'
       : (state.streamState === 'FROZEN' ? '▶ 恢复实时采集' : '❚❚ 暂停实时采集');
     pauseBtn.addEventListener('click', () => {
-      Portal.closeAllPopups({ restoreFocus: false });
+      Portal.closeAllPopups({ restoreFocus: true });
       toggleFreeze();
     });
     actionRow.appendChild(pauseBtn);
@@ -2251,14 +2656,15 @@
       btn.textContent = fmtSampleIntervalLabel(ms);
       btn.addEventListener('click', () => {
         saveSettingsPatch({ sampleIntervalMs: ms });
-        Portal.closeAllPopups({ restoreFocus: false });
+        Portal.closeAllPopups({ restoreFocus: true });
       });
       pillsGrid.appendChild(btn);
     });
 
     const note = document.createElement('div');
     note.className = 'portal-menu-info mono';
-    note.textContent = selfText;
+    note.id = 'selfStreamNote';
+    note.textContent = selfSummary(state.snapshot?.self, true);
 
     const btnMore = document.createElement('button');
     btnMore.type = 'button';
@@ -2267,6 +2673,9 @@
     btnMore.addEventListener('click', () => {
       Portal.closeAllPopups({ restoreFocus: false });
       switchView('settings');
+      const control = document.getElementById('rangeSampleInterval');
+      control?.scrollIntoView({ block: 'center', behavior: state.reducedMotion ? 'auto' : 'smooth' });
+      control?.focus({ preventScroll: true });
     });
 
     wrap.append(head, actionRow, pillsLabel, pillsGrid, note, btnMore);
@@ -2283,17 +2692,95 @@
     });
   }
 
+  const aboutFolds = new Map();
+  function revealAboutFold() {
+    if (state.activeView === 'about' && !document.hidden)
+      aboutFolds.get(document.activeElement?.id)?.reveal();
+  }
+
+  function cancelAboutScroll() {
+    for (const fold of aboutFolds.values()) fold.cancelScroll?.();
+  }
+
+  // Read the outgoing height *before* cancelling a previous fold, then let
+  // the new cards lay out at their natural size for scroll targeting. Only
+  // the scrollport changes height; never scale or stretch the retained rows.
+  let adapterFold;
+  function animateAdapterFold(grid, previousHeight) {
+    if (!grid.animate || isReducedMotionEffective() || contrast?.matches) return;
+    const height = grid.getBoundingClientRect().height;
+    if (Math.abs(height - previousHeight) < 1) return;
+    const zoom = grid.currentCSSZoom || 1;
+    const overflowY = grid.scrollHeight > grid.clientHeight ? 'auto' : 'hidden';
+    adapterFold = grid.animate([previousHeight, height].map(h => ({ height: h / zoom + 'px', overflowY })), {
+      duration: height > previousHeight ? 210 : 175,
+      easing: 'cubic-bezier(.22,.75,.28,1)'
+    });
+  }
+
+  // Keep a single, short-lived owner for this scrollport. Native smooth
+  // scrolling can commit a queued compositor delta *after* Escape or focus
+  // moves to a dialog. Drive only the list position and stop on the same turn.
+  let adapterReveal;
+  function cancelNetAdapterScroll() {
+    adapterReveal?.abort();
+    adapterReveal = null;
+  }
+  function revealAdapter(grid, card) {
+    const zoom = grid.currentCSSZoom || 1;
+    const rect = card.getBoundingClientRect();
+    const top = grid.getBoundingClientRect().top + grid.clientTop * zoom;
+    const height = grid.clientHeight * zoom;
+    const dy = rect.top < top || rect.height >= height ? rect.top - top :
+      Math.max(0, rect.bottom - top - height);
+    const from = grid.scrollTop;
+    const to = Math.min(grid.scrollHeight - grid.clientHeight, Math.max(0, from + dy / zoom));
+    if (Math.abs(to - from) < .5) return;
+    const controller = adapterReveal = new AbortController();
+    const {signal} = controller;
+    for (const type of ['wheel','touchmove','pointerdown','keydown','focusin','focusout','visibilitychange']) {
+      document.addEventListener(type, cancelNetAdapterScroll, {capture:true, passive:true, signal});
+    }
+    window.addEventListener('blur', cancelNetAdapterScroll, {signal});
+    const start = performance.now();
+    let raf;
+    signal.addEventListener('abort', () => cancelAnimationFrame(raf), {once:true});
+    function step(now) {
+      if (!grid.contains(card) || state.lifecyclePaused) return cancelNetAdapterScroll();
+      const t = contrast?.matches || isReducedMotionEffective() ? 1 : Math.min(1, Math.max(0, now - start) / 210);
+      grid.scrollTop = from + (to - from) * (1 - (1 - t) ** 3);
+      if (t < 1) raf = requestAnimationFrame(step);
+      else cancelNetAdapterScroll();
+    }
+    step(start);
+  }
+
   function switchView(viewName, opts = {}) {
+    dismissCompactRail();
     Portal.closeAllPopups({ restoreFocus: false });
+    if (state.selectedKey && !opts.skipSave) closeInspectorDrawer(false, true);
     const prevView = state.activeView;
     state.activeView = viewName;
 
     const mainArea = document.getElementById('mainArea');
+    const refocusNav = document.activeElement?.closest('#navRail') ||
+      (prevView !== viewName && mainArea.contains(document.activeElement));
+    if (prevView !== viewName) {
+      if (prevView === 'about') cancelAboutScroll();
+      if (prevView === 'network') {
+        cancelNetAdapterScroll();
+        adapterFold?.cancel();
+      }
+      // The main scrollport is shared; never carry the last page's offset across.
+      mainArea.scrollTop = 0;
+    }
     if (mainArea) mainArea.classList.toggle('is-overview', viewName === 'overview');
 
     document.querySelectorAll('.nav-item[data-view]').forEach(btn => {
-      if (btn.dataset.view === viewName) btn.setAttribute('aria-current', 'page');
-      else btn.removeAttribute('aria-current');
+      if (btn.dataset.view === viewName) {
+        btn.setAttribute('aria-current', 'page');
+        if (refocusNav) btn.focus();
+      } else btn.removeAttribute('aria-current');
     });
     document.querySelectorAll('.view-section').forEach(sec => {
       sec.classList.toggle('active', sec.id === `view-${viewName}`);
@@ -2305,6 +2792,7 @@
     if (prevView === 'network' && viewName !== 'network') {
       const netBody = document.getElementById('netConnTableBody');
       if (netBody) netBody.replaceChildren();
+      netTabStop = null;
       keyedTableRows.delete('netConnTableBody');
       clearHeatBucket('conn');
     }
@@ -2325,19 +2813,22 @@
       stopOverviewAnimRaf();
     } else {
       markAllCanvasesDirty();
+      if (state.snapshot) updateOverviewKpis(state.snapshot, { updateText: true });
       flushVisibleDirtyProcessRows(true);
       wake3D({ sync: true, forceText: true });
     }
 
-    Object.values(tables).forEach(ctrl => ctrl?.applyColWidths?.());
     requestAnimationFrame(() => {
-      Object.values(tables).forEach(ctrl => ctrl?.applyColWidths?.());
+      if (state.activeView !== viewName) return;
+      const visible = Object.values(tables).filter(ctrl =>
+        ctrl?.tableEl?.closest('.view-section.active') && ctrl.tableEl.getClientRects().length);
+      visible.forEach(ctrl => ctrl.applyColWidths());
     });
 
     if (!opts.skipSave) {
       saveWorkspacePatch({ activeView: viewName });
     }
-    syncHostViewState();
+    if (!opts.deferProjection) syncHostViewState();
 
     if (viewName === 'startup') {
       setStartupSubTab(state.startupSubTab, { skipRender: true });
@@ -2354,92 +2845,85 @@
     } else if (viewName === 'settings') {
       if (state.snapshot) renderSpikesTable(state.snapshot.spikes || []);
       syncSettingsControls();
-      Bridge.invoke('autostart.status').then(r => {
-        if (r.ok && r.data) {
-          state.autoStart = r.data;
-          syncSettingsControls();
-        }
-      });
+      refreshAutoStartStatus();
     } else if (viewName === 'about' && state.snapshot) {
       updateAboutDiagnostics(state.snapshot);
     }
   }
 
   // ---------- Telemetry Ingestion ----------
-  function mergeCpuThermalPreservingFast(fastCpu, snapCpu) {
-    if (!snapCpu) return fastCpu;
-    if (!fastCpu) return snapCpu;
-    const snapCores = snapCpu.cores || [];
-    const fastCores = fastCpu.cores || [];
-    const mergedCores = fastCores.length === snapCores.length
-      ? fastCores.map((fc, idx) => {
-          const sc = snapCores[idx];
-          return sc && sc.tempC != null ? { ...fc, tempC: sc.tempC } : fc;
-        })
-      : snapCores;
-    return {
-      ...snapCpu,
-      timePct: fastCpu.timePct ?? snapCpu.timePct,
-      utilityPct: fastCpu.utilityPct ?? snapCpu.utilityPct,
-      equivCores: fastCpu.equivCores ?? snapCpu.equivCores,
-      userPct: fastCpu.userPct ?? snapCpu.userPct,
-      kernelPurePct: fastCpu.kernelPurePct ?? snapCpu.kernelPurePct,
-      dpcPct: fastCpu.dpcPct ?? snapCpu.dpcPct,
-      currentFreqGhz: fastCpu.currentFreqGhz ?? snapCpu.currentFreqGhz,
-      cores: mergedCores
-    };
+  const liveSamples = new window.CoreSpecLiveSamples();
+  const applyFastNetRate = window.CoreSpecLiveSamples.applyRate;
+
+  function interruptLiveScopes() {
+    diskViz?.interrupt();
+    netViz?.interrupt();
+    drawerNetwork.interrupt();
   }
 
-  function mergeDiskTempsPreservingFast(fastDisk, snapDisk) {
-    if (!snapDisk) return fastDisk;
-    if (!fastDisk) return snapDisk;
-    return {
-      ...snapDisk,
-      totalReadMbSec: fastDisk.totalReadMbSec ?? snapDisk.totalReadMbSec,
-      totalWriteMbSec: fastDisk.totalWriteMbSec ?? snapDisk.totalWriteMbSec,
-      totalIops: fastDisk.totalIops ?? snapDisk.totalIops,
-      maxLatencyMs: fastDisk.maxLatencyMs ?? snapDisk.maxLatencyMs
-    };
+  function appendLiveRateSample(snap, source = snap) {
+    if (!snap || snap.isReplay || state.streamState !== 'LIVE') return;
+    const { disk, network } = snap;
+    if (source.disk && diskViz) diskViz.pushSample(disk.totalReadMbSec, disk.totalWriteMbSec,
+      disk.rateTimestampMs ?? snap.timestampMs);
+    if (source.network && netViz) {
+      netViz.pushSample(network.physicalDownMbps, network.physicalUpMbps,
+        sumRates(network.loopbackDownMbps, network.loopbackUpMbps), network.rateTimestampMs ?? snap.timestampMs);
+    }
+  }
+
+  function renderRailHealth(snap) {
+    const title = uiRefs.railHealthTitle;
+    if (!title) return;
+    const level = snap.healthLevel || (hasCpuTime(snap.cpu) ? 'healthy' : 'unknown');
+    const cls = 'health-line health-' + level;
+    if (title.className !== cls) title.className = cls;
+    const icon = level === 'crit' ? '●' : level === 'warn' ? '▲' : level === 'unknown' ? '◇' : '◆';
+    const label = level === 'crit' ? '负载较高' : level === 'warn' ? '压力上升' : level === 'unknown' ? '数据不全' : '运行平稳';
+    if (uiRefs.railHealthSym.textContent !== icon) uiRefs.railHealthSym.textContent = icon;
+    if (uiRefs.railHealthText.textContent !== label) uiRefs.railHealthText.textContent = label;
+    setText('railHealthDesc', snap.healthReason || '');
   }
 
   function onTelemetrySnapshot(snap, pushHistoryCharts = true, opts = {}) {
     if (!snap) return;
-    const fSeq = Number(snap.frameSeq ?? snap.FrameSeq ?? 0);
-    const layer1Fresh = fSeq === 0 || fSeq >= state.lastFastFrameSeq || Boolean(snap.isReplay) || Boolean(opts.forceTextUpdate);
-    if (fSeq > state.lastFullFrameSeq) state.lastFullFrameSeq = fSeq;
-
-    const preserveTimeline = (opts.timelineUnchanged === true || snap.timelineUnchanged === true)
-      && Boolean(state.snapshot?.timeline?.length > 0);
-
-    if (!state.snapshot || layer1Fresh) {
-      state.snapshot = preserveTimeline
-        ? { ...snap, timeline: state.snapshot.timeline }
-        : snap;
-    } else {
-      // Preserve newer Layer-1 fast scalars/waveforms/health while updating Layer 2/3 payloads & thermal metadata
-      state.snapshot = {
-        ...snap,
-        timeline: preserveTimeline ? state.snapshot.timeline : snap.timeline,
-        healthLevel: state.snapshot.healthLevel,
-        healthReason: state.snapshot.healthReason,
-        cpu: mergeCpuThermalPreservingFast(state.snapshot.cpu, snap.cpu),
-        memory: state.snapshot.memory ?? snap.memory,
-        disk: mergeDiskTempsPreservingFast(state.snapshot.disk, snap.disk),
-        network: snap.network ? {
-          ...snap.network,
-          physicalDownMbps: state.snapshot.network?.physicalDownMbps ?? snap.network.physicalDownMbps,
-          physicalUpMbps: state.snapshot.network?.physicalUpMbps ?? snap.network.physicalUpMbps,
-          loopbackDownMbps: state.snapshot.network?.loopbackDownMbps ?? snap.network.loopbackDownMbps,
-          loopbackUpMbps: state.snapshot.network?.loopbackUpMbps ?? snap.network.loopbackUpMbps
-        } : state.snapshot.network
-      };
+    const previous = state.snapshot;
+    // Compare full-frame sequences before liveSamples.full merges a newer
+    // fast frame. A repaint of the current snapshot isn't a new observation.
+    const seq = Number(snap.frameSeq ?? snap.FrameSeq ?? 0);
+    if (state.selectedProc && (snap !== previous || opts.incomingFrame) && seq >= state.lastFullFrameSeq)
+      observeSelectionEnd(snap);
+    // History advances independently of frameSeq and wall time. A late view
+    // reply can still supply rows, but must not replace the next delta's base.
+    const olderHistory = !snap.isReplay && !previous?.isReplay &&
+      Number.isSafeInteger(previous?.timelineVersion) && Number.isSafeInteger(snap.timelineVersion) &&
+      snap.timelineVersion >= 0 && snap.timelineVersion < previous.timelineVersion;
+    const preserveTimeline = olderHistory || ((opts.timelineUnchanged === true || snap.timelineUnchanged === true)
+      && Boolean(previous?.timeline?.length));
+    if (snap !== previous) {
+      if (seq > state.lastFullFrameSeq) state.lastFullFrameSeq = seq;
+      // Force refresh controls painting only. A slow sensor reply must not
+      // rewind live meters or add a second chart point for a previous tick.
+      if (snap.isReplay || (seq > 0 && !previous?.isReplay && seq <= (previous?.frameSeq ?? 0))) {
+        pushHistoryCharts = false;
+      }
+      snap = liveSamples.full(previous, snap, seq);
+      if (olderHistory) {
+        snap = { ...snap, timeline: previous.timeline, timelineVersion: previous.timelineVersion, spikes: previous.spikes };
+      } else if (preserveTimeline) snap = { ...snap, timeline: previous.timeline };
+      state.snapshot = snap;
     }
     const activeSnap = state.snapshot;
 
+    // Retain in-flight readings even if the WebView hides before paint.
+    // Visibility restoration must not enqueue the snapshot a second time.
+    if (pushHistoryCharts) appendLiveRateSample(activeSnap);
+    else if (activeSnap !== previous && !activeSnap.isReplay && state.streamState === 'LIVE') {
+      diskViz?.acceptReading(activeSnap.disk);
+      netViz?.acceptReading(activeSnap.network);
+    }
     if (document.hidden) {
-      pendingHiddenSnap = activeSnap;
-      pendingHiddenPushHist = pendingHiddenPushHist || Boolean(pushHistoryCharts);
-      pendingHiddenForceText = pendingHiddenForceText || Boolean(opts.forceTextUpdate);
+      pendingHiddenFull = true;
       return;
     }
 
@@ -2465,7 +2949,7 @@
     if (snap.network) {
       const prevElev = state.isElevated;
       state.isElevated = Boolean(snap.network.isElevated);
-      state.perProcessNetStatus = snap.network.perProcessNetStatus || (state.isElevated ? 'active' : 'elevation_required');
+      state.perProcessNetStatus = snap.network.perProcessNetStatus || (state.isElevated ? 'paused_tier0' : 'elevation_required');
       state.perProcessNetError = snap.network.perProcessNetError || '';
       if (prevElev !== state.isElevated) {
         updatePrivilegePill();
@@ -2491,7 +2975,8 @@
       const topoStr = activeSnap.cpu.isHeterogeneous
         ? `${activeSnap.cpu.pCoreCount}P+${activeSnap.cpu.eCoreCount}E (${activeSnap.cpu.logicalCores}核)`
         : `${activeSnap.cpu.logicalCores} 逻辑核`;
-      const brandTxt = `${activeSnap.cpu.brand} · ${topoStr}`;
+      const brandName = activeSnap.cpu.brand || state.topology?.cpuBrand;
+      const brandTxt = brandName ? `${brandName} · ${topoStr}` : topoStr;
       if (brandEl.textContent !== brandTxt) brandEl.textContent = brandTxt;
       syncCoreClusterButtonsVisibility(activeSnap.cpu.isHeterogeneous);
       updateCoreFilterBadge();
@@ -2499,53 +2984,31 @@
 
     const nowMs = performance.now();
     const forceText = Boolean(opts.forceTextUpdate || snap.isReplay || !hasInitialTelemetryPainted || state.streamState !== 'LIVE');
-    const allowDigitalText = shouldUpdateDigitalText(nowMs, forceText);
+    const allowDigitalText = shouldUpdateDigitalText(nowMs, forceText || cpuAvailabilityChanged(previous?.cpu, activeSnap.cpu));
+    // The fast tick can arrive just before every process scan. Sharing its
+    // clock would indefinitely suppress digits that only the scan supplies.
+    const allowFullText = shouldUpdateDigitalText(nowMs, forceText, 'lastFullTextMs');
 
-    if (snap.self && allowDigitalText) {
-      setText('selfCpuVal', `${snap.self.selfCpuPct.toFixed(2)}%`);
-      const totalMem = (snap.self.hostPrivateWsMb || 0) + (snap.self.webViewPrivateWsMb || 0);
-      setText('selfTotalMemVal', `${totalMem.toFixed(0)} MB`);
+    if (snap.self && (allowFullText || previous?.self?.cpuPending !== snap.self.cpuPending)) {
+      renderSelfReadings(snap.self);
     }
 
-    setText('badgeProcCount', String(snap.totalProcessCount ?? '--'));
-    setText('badgeCoreCount', `${activeSnap.cpu?.logicalCores ?? '--'}核`);
-    setText('badgeNetConn', String(snap.network?.totalConnectionCount ?? ((snap.network?.activeTcpCount || 0) + (snap.network?.activeUdpCount || 0))));
+    setText('badgeProcCount', String(snap.totalProcessCount ?? '—'));
+    setText('badgeCoreCount', activeSnap.cpu?.logicalCores ? `${activeSnap.cpu.logicalCores}核` : '—');
+    const counts = snap.network;
+    setText('badgeNetConn', String(counts?.totalConnectionCount ??
+      (Number.isFinite(counts?.activeTcpCount) && Number.isFinite(counts?.activeUdpCount)
+        ? counts.activeTcpCount + counts.activeUdpCount : '—')));
     setText('badgeSpikes', String((snap.spikes || []).length));
 
-    const rhTitle = uiRefs.railHealthTitle || document.getElementById('railHealthTitle');
-    if (rhTitle) {
-      const nextCls = `health-line health-${activeSnap.healthLevel || 'healthy'}`;
-      if (rhTitle.className !== nextCls) rhTitle.className = nextCls;
-      const symEl = uiRefs.railHealthSym || rhTitle.querySelector('.health-symbol');
-      const txtEl = uiRefs.railHealthText || rhTitle.querySelector('.health-text');
-      const sym = activeSnap.healthLevel === 'crit' ? '●' : (activeSnap.healthLevel === 'warn' ? '▲' : '◆');
-      const txt = activeSnap.healthLevel === 'crit' ? '负载危急' : (activeSnap.healthLevel === 'warn' ? '压力偏高' : '运行平稳');
-      if (symEl && txtEl) {
-        if (symEl.textContent !== sym) symEl.textContent = sym;
-        if (txtEl.textContent !== txt) txtEl.textContent = txt;
-      } else {
-        rhTitle.textContent = `${sym} ${txt}`;
-      }
-    }
-    setText('railHealthDesc', activeSnap.healthReason || '');
-
-    if (layer1Fresh && pushHistoryCharts && !snap.isReplay) {
-      if (diskViz && activeSnap.disk) diskViz.pushSample(activeSnap.disk.totalReadMbSec, activeSnap.disk.totalWriteMbSec);
-      if (netViz && activeSnap.network) {
-        netViz.pushSample(
-          activeSnap.network.physicalDownMbps,
-          activeSnap.network.physicalUpMbps,
-          (activeSnap.network.loopbackDownMbps || 0) + (activeSnap.network.loopbackUpMbps || 0)
-        );
-      }
-    }
+    renderRailHealth(activeSnap);
 
     updateAboutDiagnostics(activeSnap);
 
     if (state.activeView === 'overview') {
-      updateOverviewKpis(activeSnap, { updateText: allowDigitalText });
+      updateOverviewKpis(activeSnap, { updateText: allowDigitalText || overviewRatesChanged(previous, activeSnap) });
       wake3D({ sync: !hasInitialTelemetryPainted, forceText: allowDigitalText });
-      patchProcessTable(snap, { updateText: allowDigitalText });
+      patchProcessTable(snap, { updateText: allowFullText });
     } else if (state.activeView === 'hardware') {
       renderHardwareView(activeSnap);
     } else if (state.activeView === 'network') {
@@ -2560,112 +3023,102 @@
     }
 
     if (state.selectedKey) {
-      let updated = (snap.processes || []).find(p => p.key === state.selectedKey);
-      if (!updated && snap.selectedProcess) {
+      let updated = (snap.processes || []).find(p => p.key === state.selectedKey && sameProcess(state.selectedProc, p));
+      if (state.drawerFromHistory && !govReplay()) {
+        const original = state.selectedProc;
+        const ct = normalizeCreateTime(original?.createTime);
+        const sameInstance = row => ct && row?.pid === original.pid &&
+          normalizeCreateTime(row.createTime) === ct &&
+          row.rowState !== 'grace_exited' && row.rowState !== 'grace_leaving';
+        const live = sameInstance(snap.selectedProcess) ? snap.selectedProcess : updated;
+        if (!sameInstance(live) || state.terminatedKeys.has(state.selectedKey)) {
+          closeInspectorDrawer(true);
+          showToast('最新采样未找到原进程实例，已收起历史详情。', 'info');
+          return;
+        }
+        state.drawerFromHistory = false;
+        state.selectedProc = live;
+        updateDrawerHeader(live);
+        fetchInspectorDetail(live);
+        if (state.drawerTab === 'net') syncHostViewState();
+        return;
+      }
+      if ((!updated || updated.rowState === 'grace_exited') && snap.selectedProcess) {
         const sp = snap.selectedProcess;
         const spKey = sp.key || makeProcessKey(sp.pid, sp.createTime);
-        const curPid = state.selectedProc?.pid;
-        const curCt = normalizeCreateTime(state.selectedProc?.createTime);
-        const spCt = normalizeCreateTime(sp.createTime);
-        if (spKey === state.selectedKey || (curPid && sp.pid === curPid && (!curCt || spCt === curCt))) {
+        if (sameProcess(state.selectedProc, sp)) {
           updated = sp;
           if (spKey && spKey !== state.selectedKey) {
             state.selectedKey = spKey;
           }
         }
       }
+      if (snap.isReplay) {
+        if (updated) state.selectedProc = updated;
+        renderDrawerTabContent();
+        return;
+      }
+      // The full frame may have been projected before inspect confirmed the exit.
+      if (state.terminatedKeys.has(state.selectedKey)) return;
       if (updated) {
-        const prevRowState = state.selectedProc?.rowState;
-        const prevSusp = state.selectedProc?.isSuspended;
-        const prevEco = state.selectedProc?.isEcoMode;
+        const prev = state.selectedProc;
+        const graceChanged = (prev?.rowState === 'grace_exited') !== (updated.rowState === 'grace_exited');
         state.selectedProc = updated;
-        if ((prevRowState !== 'grace_exited' && updated.rowState === 'grace_exited') ||
-            prevSusp !== updated.isSuspended ||
-            prevEco !== updated.isEcoMode) {
-          if (updated.rowState === 'grace_exited') { state.drawerNetHistory = []; state.drawerNetKey = ''; }
+        if (graceChanged || prev?.projectionPending || prev?.name !== updated.name ||
+            prev?.riskLevel !== updated.riskLevel || prev?.isCritical !== updated.isCritical ||
+            prev?.isSelfOrOwned !== updated.isSelfOrOwned ||
+            prev?.isSuspended !== updated.isSuspended || prev?.isEcoMode !== updated.isEcoMode) {
+          if (updated.rowState === 'grace_exited') drawerNetwork.retire();
+          updateDrawerHeader(updated);
           renderDrawerTabContent();
+          // A pinned placeholder can precede an authoritative exit. Stop
+          // reading it now, but allow a matching live projection to recover.
+          if (graceChanged && state.drawerTab === 'net') syncHostViewState();
         } else {
-          patchOpenDrawerLiveNumbers(updated, allowDigitalText, activeSnap);
+          const ratesChanged = Boolean(prev?.ratesPending) !== Boolean(updated.ratesPending) ||
+            Number.isFinite(prev?.cpuUtilityPct) !== Number.isFinite(updated.cpuUtilityPct);
+          patchOpenDrawerLiveNumbers(updated, allowFullText || ratesChanged, activeSnap);
         }
       }
     }
   }
 
   function onFastTelemetry(fast) {
-    if (state.streamState !== 'LIVE' || state.lifecyclePaused || !fast) return;
+    if (state.streamState !== 'LIVE' || state.snapshot?.isReplay || state.lifecyclePaused || !fast) return;
     const seq = Number(fast.frameSeq ?? 0);
     if (seq > 0 && seq <= Math.max(state.lastFastFrameSeq, state.lastFullFrameSeq)) return;
     state.lastFastFrameSeq = seq;
 
-    if (!state.snapshot) state.snapshot = {};
-    const prevNet = state.snapshot.network || {};
-    state.snapshot = {
-      ...state.snapshot,
-      frameSeq: seq,
-      healthLevel: fast.healthLevel ?? state.snapshot.healthLevel,
-      healthReason: fast.healthReason ?? state.snapshot.healthReason,
-      cpu: fast.cpu ? { ...(state.snapshot.cpu || {}), ...fast.cpu } : state.snapshot.cpu,
-      memory: fast.memory ? { ...(state.snapshot.memory || {}), ...fast.memory } : state.snapshot.memory,
-      disk: fast.disk ? { ...(state.snapshot.disk || {}), ...fast.disk } : state.snapshot.disk,
-      network: fast.network ? { ...prevNet, ...fast.network } : prevNet
-    };
-
-    const pidRates = fast.pidNetRates;
+    const previous = state.snapshot;
+    const activeSnap = liveSamples.fast(state.snapshot || {}, fast, seq);
+    state.snapshot = activeSnap;
+    appendLiveRateSample(activeSnap, fast);
+    const pidRates = activeSnap.network?.perProcessNetStatus === 'active' && fast.pidNetRates;
+    if (pidRates && state.selectedKey && applyFastNetRate(state.selectedProc, fast)) {
+      window.CoreSpecLiveSamples.applyFocus(activeSnap.network, state.selectedProc, fast);
+    }
     if (document.hidden) {
       if (pidRates && typeof pidRates === 'object') {
         for (const entry of rowDomMap.values()) {
-          const p = entry.tr._lastProc;
-          if (!p) continue;
-          const tuple = pidRates[String(p.pid)];
-          if (!Array.isArray(tuple)) continue;
-          p.netDownBytesSec = Number(tuple[0]) || 0;
-          p.netUpBytesSec = Number(tuple[1]) || 0;
-          p.netLoopbackBytesSec = Number(tuple[2]) || 0;
-          p.netTotalBytesSec = p.netDownBytesSec + p.netUpBytesSec;
-          entry._dirty = true;
+          if (applyFastNetRate(entry.tr._lastProc, fast)) entry._dirty = true;
         }
       }
       pendingHiddenFast = true;
       return;
     }
 
-    const activeSnap = state.snapshot;
     if (fast.cpu) canvasDirty.core = true;
     if (fast.memory) canvasDirty.mem = true;
     if (fast.disk) canvasDirty.disk = true;
     if (fast.network) canvasDirty.net = true;
 
-    if (diskViz && activeSnap.disk) {
-      diskViz.pushSample(activeSnap.disk.totalReadMbSec, activeSnap.disk.totalWriteMbSec);
-    }
-    if (netViz && activeSnap.network) {
-      netViz.pushSample(
-        activeSnap.network.physicalDownMbps,
-        activeSnap.network.physicalUpMbps,
-        (activeSnap.network.loopbackDownMbps || 0) + (activeSnap.network.loopbackUpMbps || 0)
-      );
-    }
-
-    const rhTitle = uiRefs.railHealthTitle || document.getElementById('railHealthTitle');
-    if (rhTitle) {
-      const nextCls = `health-line health-${activeSnap.healthLevel || 'healthy'}`;
-      if (rhTitle.className !== nextCls) rhTitle.className = nextCls;
-      const symEl = uiRefs.railHealthSym || rhTitle.querySelector('.health-symbol');
-      const txtEl = uiRefs.railHealthText || rhTitle.querySelector('.health-text');
-      const sym = activeSnap.healthLevel === 'crit' ? '●' : (activeSnap.healthLevel === 'warn' ? '▲' : '◆');
-      const txt = activeSnap.healthLevel === 'crit' ? '负载危急' : (activeSnap.healthLevel === 'warn' ? '压力偏高' : '运行平稳');
-      if (symEl && txtEl) {
-        if (symEl.textContent !== sym) symEl.textContent = sym;
-        if (txtEl.textContent !== txt) txtEl.textContent = txt;
-      }
-    }
-    setText('railHealthDesc', activeSnap.healthReason || '');
+    renderRailHealth(activeSnap);
 
     const nowMs = performance.now();
-    const allowDigitalText = shouldUpdateDigitalText(nowMs, false);
+    const allowDigitalText = shouldUpdateDigitalText(nowMs, cpuAvailabilityChanged(previous?.cpu, activeSnap.cpu));
 
     if (state.activeView === 'overview') {
-      updateOverviewKpis(activeSnap, { updateText: allowDigitalText });
+      updateOverviewKpis(activeSnap, { updateText: allowDigitalText || overviewRatesChanged(previous, activeSnap) });
       wake3D({ forceText: allowDigitalText });
 
       // Patch only visible & clean rowDomMap network rates in-place; offscreen rows only update _lastProc & keep _dirty = true
@@ -2676,14 +3129,7 @@
         if (visNetCols.length > 0 && netActive) {
           for (const entry of rowDomMap.values()) {
             const p = entry.tr._lastProc;
-            if (!p) continue;
-            const tuple = pidRates[String(p.pid)];
-            if (!Array.isArray(tuple)) continue;
-            p.netDownBytesSec = Number(tuple[0]) || 0;
-            p.netUpBytesSec = Number(tuple[1]) || 0;
-            p.netLoopbackBytesSec = Number(tuple[2]) || 0;
-            // O-02: physical netTotal strictly excludes loopback traffic
-            p.netTotalBytesSec = p.netDownBytesSec + p.netUpBytesSec;
+            if (!applyFastNetRate(p, fast)) continue;
             const inWin = entry._rowIndex >= procWinStart && entry._rowIndex <= procWinEnd;
             if (inWin && !entry._dirty) {
               for (const col of visNetCols) {
@@ -2697,17 +3143,15 @@
         }
       }
     } else if (state.activeView === 'hardware') {
-      patchHardwareFromFast(activeSnap, allowDigitalText);
+      patchHardwareFromFast(activeSnap, allowDigitalText, memoryAvailabilityChanged(previous?.memory, activeSnap.memory));
+      if (fast.disk && (state.hwSubTab === 'all' || state.hwSubTab === 'disk') &&
+          diskAvailabilityChanged(previous?.disk, activeSnap.disk)) renderVisibleDiskRows(activeSnap);
+    } else if (state.activeView === 'network' && fast.network &&
+        (networkRatesChanged(previous?.network, activeSnap.network) || adapterAvailabilityChanged(previous?.network, activeSnap.network))) {
+      renderNetworkView(activeSnap);
     }
 
     if (state.selectedKey && state.selectedProc) {
-      const tuple = fast.pidNetRates?.[String(state.selectedProc.pid)];
-      if (Array.isArray(tuple)) {
-        state.selectedProc.netDownBytesSec = Number(tuple[0]) || 0;
-        state.selectedProc.netUpBytesSec = Number(tuple[1]) || 0;
-        state.selectedProc.netLoopbackBytesSec = Number(tuple[2]) || 0;
-        state.selectedProc.netTotalBytesSec = state.selectedProc.netDownBytesSec + state.selectedProc.netUpBytesSec;
-      }
       patchOpenDrawerLiveNumbers(state.selectedProc, allowDigitalText);
     }
   }
@@ -2716,7 +3160,7 @@
     if (!snap) return;
     if (snap.self) {
       setText('diagSampleStats', `${snap.self.sampleDurationMs.toFixed(1)} ms (P95 ${snap.self.sampleP95Ms.toFixed(1)} ms)`);
-      setText('diagIpcStats', `界面占用 ${snap.self.webViewPrivateWsMb.toFixed(0)} MB (${snap.self.webViewProcessCount} 进程) · 句柄 ${snap.self.handleCount} · GDI ${snap.self.gdiObjects}`);
+      setText('diagIpcStats', `界面占用 ${snap.self.webViewPrivateWsMb.toFixed(0)} MiB (${snap.self.webViewProcessCount} 进程) · 句柄 ${snap.self.handleCount} · GDI ${snap.self.gdiObjects}`);
     }
     if (snap.network) {
       const st = snap.network.perProcessNetStatus;
@@ -2731,65 +3175,87 @@
 
   function updateOverviewKpis(snap, opts = {}) {
     const updateText = opts.updateText !== false;
+    const newer = state.streamState === 'LIVE' && !snap.isReplay
+      ? Viz.newerRateTick(snap.timeline, snap.timestampMs) : null;
     const cpu = snap.cpu;
     const mem = snap.memory;
     const disk = snap.disk;
     const net = snap.network;
 
     if (cpu) {
-      quantizeMeter(uiRefs.collapsedCpuFill || document.getElementById('collapsedCpuFill'), (cpu.timePct || 0) / 100, '_qMeter');
+      const available = hasCpuTime(cpu);
+      quantizeMeter(uiRefs.collapsedCpuFill || document.getElementById('collapsedCpuFill'), available ? cpu.timePct / 100 : 0, '_qMeter');
       if (updateText) {
-        setText('cpuEquivTag', `${cpu.equivCores.toFixed(2)} / ${cpu.logicalCores} 核`);
-        setText('kpiCpuTime', `${cpu.timePct.toFixed(1)}%`);
-        setText('kpiCpuSub', `效用 ${cpu.utilityPct.toFixed(0)}% · 用户 ${cpu.userPct.toFixed(1)}% · 内核 ${cpu.kernelPurePct.toFixed(1)}% · DPC ${cpu.dpcPct.toFixed(1)}%`);
-        setText('collapsedCpuVal', `${cpu.timePct.toFixed(1)}%`);
+        const time = available ? cpuPercent(cpu.timePct) : '—';
+        const utility = '效用 ' + cpuPercent(cpu.utilityPct, 0);
+        setText('cpuEquivTag', available && Number.isFinite(cpu.equivCores)
+          ? `${cpu.equivCores.toFixed(2)} / ${cpu.logicalCores} 核` : `${cpu.logicalCores} 逻辑核`);
+        setText('kpiCpuTime', time);
+        setText('kpiCpuSub', available
+          ? `${utility} · 用户 ${cpuPercent(cpu.userPct)} · 内核 ${cpuPercent(cpu.kernelPurePct)} · DPC ${cpuPercent(cpu.dpcPct)}`
+          : `CPU 时间未采集 · ${utility}`);
+        setText('collapsedCpuVal', time);
       }
     }
 
     if (mem) {
-      quantizeMeter(uiRefs.collapsedMemFill || document.getElementById('collapsedMemFill'), (mem.physicalUsedPct || 0) / 100, '_qMeter');
+      setRateMeter(uiRefs.collapsedMemFill || document.getElementById('collapsedMemFill'),
+        mem.physicalTotalGb > 0 ? mem.physicalUsedPct : null, memoryRateScale, '_qMeter');
       if (updateText) {
-        setText('kpiMemPhys', `${mem.physicalUsedPct.toFixed(1)}%`);
+        const physical = mem.physicalTotalGb > 0 && Number.isFinite(mem.physicalUsedPct)
+          ? mem.physicalUsedPct.toFixed(1) + '%' : '—';
+        setText('kpiMemPhys', physical);
         const isNarrowMem = window.innerWidth <= 1060 || layoutCache.memCardNarrow;
-        const memSubStr = isNarrowMem
-          ? `提交 ${mem.commitChargeGb.toFixed(1)}/${mem.commitLimitGb.toFixed(0)}G`
-          : `物理 ${mem.physicalUsedGb.toFixed(1)}/${mem.physicalTotalGb.toFixed(0)}G · 提交 ${mem.commitChargeGb.toFixed(1)}/${mem.commitLimitGb.toFixed(0)}G`;
-        setText('kpiMemSub', memSubStr);
-        setText('collapsedMemVal', `${mem.physicalUsedPct.toFixed(1)}%`);
-
-        const invTag = uiRefs.memInversionTag || document.getElementById('memInversionTag');
-        if (invTag) {
-          if (mem.inversionCount > 0) {
-            if (invTag.hidden) invTag.hidden = false;
-            const invTxt = `▲ ${mem.inversionCount} 高提交`;
-            if (invTag.textContent !== invTxt) invTag.textContent = invTxt;
-          } else if (!invTag.hidden) {
-            invTag.hidden = true;
+        const commit = mem.commitLimitGb > 0 && Number.isFinite(mem.commitPct) ? mem.commitPct.toFixed(1) + '%' : '—';
+        const available = !isNarrowMem && mem.physicalTotalGb > 0 && Number.isFinite(mem.physicalAvailableGb)
+          ? ` · 可用 ${mem.physicalAvailableGb.toFixed(1)} GiB` : '';
+        setText('kpiMemSub', `提交 ${commit}${available}`);
+        setText('kpiMemAvailable', mem.physicalTotalGb > 0 && Number.isFinite(mem.physicalAvailableGb)
+          ? mem.physicalAvailableGb.toFixed(1) + ' GiB' : '—');
+        setText('kpiMemRemaining', mem.commitLimitGb > 0 && Number.isFinite(mem.commitChargeGb)
+          ? Math.max(0, mem.commitLimitGb - mem.commitChargeGb).toFixed(1) + ' GiB' : '—');
+        setText('collapsedMemVal', physical);
+        const label = `物理内存 ${physical}，虚拟提交 ${commit}。查看内存详情`;
+        if (uiRefs.memChamberWrap?.getAttribute('aria-label') !== label)
+          uiRefs.memChamberWrap?.setAttribute('aria-label', label);
+        const tip = document.getElementById('memoryTipTitle')?.parentElement;
+        if (tip?.style.display === 'block') {
+          const { html } = memoryTooltip();
+          if (tip.innerHTML !== html) {
+            tip.innerHTML = html;
+            Portal.placeFloatingRect(tip, uiRefs.memChamberWrap.getBoundingClientRect(), { preferY:'bottom' });
           }
         }
+
+        const high = mem.inversionCount > 0 ? ` (${mem.inversionCount})` : '';
+        setText('btnFilterInversion', isNarrowMem ? '高虚拟提交' : '高虚拟提交' + high);
       }
     }
 
     if (disk) {
-      const diskRate = (disk.totalReadMbSec || 0) + (disk.totalWriteMbSec || 0);
-      quantizeMeter(uiRefs.collapsedDiskFill || document.getElementById('collapsedDiskFill'), logScaleDiskMb(diskRate), '_qMeter');
-      if (updateText) {
+      const diskRate = newer ? sumRates(newer.diskReadMbSec, newer.diskWriteMbSec)
+        : sumRates(disk.totalReadMbSec, disk.totalWriteMbSec);
+      setRateMeter(uiRefs.collapsedDiskFill, diskRate, logScaleDiskMb, '_qMeter');
+      if (updateText || newer) {
         const diskStr = fmtDiskRate(diskRate);
         const effMode = getEffectiveHeaderMode();
         const conciseDiskMini = effMode === 'compact' || layoutCache.diskCardConciseMini;
-        setText('kpiDiskMini', conciseDiskMini ? diskStr : `${diskStr} · ${(disk.maxLatencyMs || 0).toFixed(1)}ms`);
+        const sameDisk = !newer || newer.diskTimestampMs === (disk.rateTimestampMs ?? snap.timestampMs);
+        const latency = sameDisk && Number.isFinite(disk.maxLatencyMs) ? disk.maxLatencyMs.toFixed(1) + 'ms' : '—';
+        setText('kpiDiskMini', conciseDiskMini ? diskStr : `${diskStr} · ${latency}`);
         setText('collapsedDiskVal', diskStr);
       }
     }
 
     if (net) {
-      const physMbps = (net.physicalDownMbps || 0) + (net.physicalUpMbps || 0);
-      quantizeMeter(uiRefs.collapsedNetFill || document.getElementById('collapsedNetFill'), logScaleNetBytes((physMbps * 1_000_000) / 8), '_qMeter');
-      if (updateText) {
+      const physMbps = newer ? sumRates(newer.netDownMbps, newer.netUpMbps)
+        : sumRates(net.physicalDownMbps, net.physicalUpMbps);
+      setRateMeter(uiRefs.collapsedNetFill, physMbps, netRateScale, '_qMeter');
+      if (updateText || newer) {
         const physStr = fmtNetRateMbps(physMbps, state.settings.netRateUnit);
-        const loopStr = fmtNetRateMbps((net.loopbackDownMbps || 0) + (net.loopbackUpMbps || 0), state.settings.netRateUnit);
+        const loopStr = fmtNetRateMbps(newer ? newer.netLoopbackMbps : sumRates(net.loopbackDownMbps, net.loopbackUpMbps), state.settings.netRateUnit);
         const effMode = getEffectiveHeaderMode();
-        setText('kpiNetMini', effMode === 'compact' ? physStr : `${physStr} · 环回 ${loopStr}`);
+        setText('kpiNetMini', effMode === 'compact' ? physStr : `${physStr} · 环回接口 ${loopStr}`);
         setText('collapsedNetVal', physStr);
       }
     }
@@ -2802,7 +3268,7 @@
 
   // ---------- Main Process Table: 27-Col Keyed DOM Patch ----------
   function buildSparklinePoints(arr) {
-    if (!arr || arr.length < 2) return '0,16 56,16';
+    if (!arr || arr.length < 2) return '';
     const maxV = Math.max(10, ...arr);
     const step = 56 / Math.max(1, arr.length - 1);
     const pts = [];
@@ -2818,7 +3284,14 @@
     const td = document.createElement('td');
     const colDef = PROCESS_COLUMNS.find(c => c.id === colId);
     if (colDef && colDef.align === 'right') td.className = 'num-col';
+    // Preserve the row and identity. Build meters, labels and sparklines
+    // on the first visible update (or when auto-fit measures this row).
+    if (colId === 'name' || colId === 'pid' || colId === 'ppid') mountProcCell(td, colId);
+    else td._deferred = true;
+    return td;
+  }
 
+  function mountProcCell(td, colId) {
     if (colId === 'name') {
       const wrap = document.createElement('div');
       wrap.className = 'proc-name-cell';
@@ -2841,7 +3314,10 @@
       wrap.append(dot, nameSpan, svcSpan, badge);
       td.appendChild(wrap);
       td._refs = { dot, nameSpan, svcSpan, badge, badgeLabel, badgeVal };
-    } else if (colId === 'publisher' || colId === 'services' || colId === 'exePath' || colId === 'netConns') {
+    } else if (colId === 'pid' || colId === 'ppid') {
+      td.classList.add('instance-number');
+      td.dataset.procTipCol = colId;
+    } else if (colId === 'cpuUtil' || colId === 'publisher' || colId === 'services' || colId === 'exePath' || colId === 'netConns') {
       td.dataset.procTipCol = colId;
     } else if (colId === 'spark') {
       const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -2897,11 +3373,16 @@
       td.appendChild(m.cell);
       td._refs = m;
     }
-    return td;
+    if (td._refs?.textEl) {
+      td.classList.add('proc-meter');
+      if (td._refs.dirEl || td._refs.iconEl) td.classList.add('proc-rate');
+      td._refs.textEl.dataset.procTipCol = colId;
+    }
   }
 
   function createProcessRow(p) {
     const tr = document.createElement('tr');
+    tr.tabIndex = -1;
     tr.dataset.key = p.key;
     const cells = new Map();
     const fillerTd = document.createElement('td');
@@ -2936,6 +3417,12 @@
     preferY: 'bottom',
     delayMs: 500
   };
+  const utilityExplanation = '估算效用 = 进程 CPU 时间占比 ×（整机效用率 ÷ 整机 CPU 时间占比）。系数限制在 0.5–2，结果最高 100%。整机 CPU 时间占比不超过 1% 或缺少读数时不估算。';
+  const PROC_TIP_UTILITY = {
+    getContent: () => utilityExplanation,
+    preferY: 'bottom',
+    delayMs: 500
+  };
   const PROC_TIP_CELL = {
     getContent: (el) => (el.textContent && el.textContent !== '-' ? el.textContent : ''),
     shouldShow: Portal.isElementTruncated,
@@ -2945,13 +3432,80 @@
 
   function findProcTooltipTarget(node) {
     if (!node || node.nodeType !== 1) return null;
-    return node.closest?.('.proc-name-main, .proc-svc-inline, td[data-proc-tip-col]') || null;
+    return node.closest?.('.proc-name-main, .proc-svc-inline, [data-proc-tip-col]') || null;
   }
 
   function getProcTooltipSpec(target) {
     if (target.classList.contains('proc-name-main')) return PROC_TIP_NAME;
     if (target.classList.contains('proc-svc-inline')) return PROC_TIP_SVC;
-    return PROC_TIP_CELL;
+    return target.dataset.procTipCol === 'cpuUtil' ? PROC_TIP_UTILITY : PROC_TIP_CELL;
+  }
+
+  let processTabStop;
+  let netTabStop = null;
+
+  function setConnectionTabStop(row) {
+    if (netTabStop === row) return;
+    if (netTabStop?.hasAttribute('tabindex')) netTabStop.tabIndex = -1;
+    netTabStop = row;
+    if (row) row.tabIndex = 0;
+  }
+
+  function setProcessTabStop(row) {
+    if (row === processTabStop) return;
+    if (processTabStop) processTabStop.tabIndex = -1;
+    if (row) row.tabIndex = 0;
+    processTabStop = row;
+  }
+
+  function processRowInView(row) {
+    const rect = row.getBoundingClientRect();
+    const scroll = uiRefs.procTableScroll;
+    return rect.top >= row.closest('table').tHead.querySelector('th').getBoundingClientRect().bottom - 1 &&
+      rect.bottom <= scroll.getBoundingClientRect().top + (scroll.clientTop + scroll.clientHeight) * (scroll.currentCSSZoom || 1) + 1;
+  }
+
+  function revealProcessRow(row) {
+    visibleKeyAtScroll = row.dataset.key;
+    row.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    flushVisibleDirtyProcessRows(true);
+  }
+
+  function focusProcessRow(row) {
+    if (!row) return;
+    setProcessTabStop(row);
+    enterHoverLock();
+    row.focus({ preventScroll: true });
+    revealProcessRow(row);
+  }
+
+  function restoreProcessRow(row) {
+    if (state.activeView !== 'overview') return;
+    if (row?.parentNode === uiRefs.procTableBody && !uiRefs.procTableBody.inert) {
+      setProcessTabStop(row);
+      row.focus({ preventScroll: true });
+      if (row.matches(':focus-visible')) {
+        enterHoverLock();
+        revealProcessRow(row);
+      } else if (!uiRefs.procTableScroll.matches(':hover')) {
+        scheduleHoverUnlock();
+      }
+    } else {
+      document.getElementById('procSearch').focus({ preventScroll: true });
+    }
+  }
+
+  function updateRowLocator(pointerRow) {
+    const locator = uiRefs.procRowLocator;
+    const body = uiRefs.procTableBody;
+    const focused = body.contains(document.activeElement) && document.activeElement.closest('tr[data-key]');
+    const row = focused || (pointerRow && uiRefs.procTableScroll.scrollLeft > 0 ? pointerRow : null);
+    const p = row?._lastProc;
+    if (locator.hidden === !p && locator.dataset.key === (row?.dataset?.key || '')) return;
+    locator.hidden = !p;
+    locator.dataset.key = p ? row.dataset.key : '';
+    locator.firstElementChild.textContent = p ? 'PID ' + p.pid : '';
+    locator.lastElementChild.textContent = p?.name || '';
   }
 
   function bindProcessTableDelegation() {
@@ -2959,7 +3513,60 @@
     if (!procTbody || procTbody._delegatedBound) return;
     procTbody._delegatedBound = true;
     let activeProcTipEl = null;
+    applyTruncatedTooltip(uiRefs.procFooterSummary);
+    applyTruncatedTooltip(uiRefs.procRowLocator.lastElementChild);
 
+    const search = document.getElementById('procSearch');
+    search.addEventListener('blur', () => { processFilter.focusFirst = false; });
+    search.addEventListener('keydown', e => {
+      if (e.isComposing || e.keyCode === 229 || e.key !== 'ArrowDown' || e.altKey || e.metaKey || e.ctrlKey) return;
+      e.preventDefault();
+      if (processFilter.pending) {
+        processFilter.focusFirst = true;
+        if (!processFilter.inFlight) flushProcessFilter();
+        return;
+      }
+      focusProcessRow(procTbody.rows[0]);
+    });
+    procTbody.addEventListener('keydown', e => {
+      const row = e.target;
+      if (!row.matches('tr[data-key]') || e.altKey || e.metaKey || e.ctrlKey || e.isComposing) return;
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        if (!e.repeat) {
+          revealProcessRow(row);
+          row.click();
+        }
+        return;
+      }
+      const last = procTbody.rows.length - 1;
+      const at = row.sectionRowIndex;
+      let to;
+      switch (e.key) {
+        case 'ArrowUp':
+          if (at === 0) { e.preventDefault(); search.focus({ preventScroll: true }); return; }
+          to = at - 1;
+          break;
+        case 'ArrowDown': to = at + 1; break;
+        case 'Home': to = 0; break;
+        case 'End': to = last; break;
+        case 'PageUp': case 'PageDown': {
+          const page = Math.max(1, Math.floor(uiRefs.procTableScroll.clientHeight / Math.max(1, row.offsetHeight)) - 1);
+          to = at + (e.key === 'PageUp' ? -page : page);
+          break;
+        }
+        default: return;
+      }
+      e.preventDefault();
+      focusProcessRow(procTbody.rows[clamp(to, 0, last)]);
+    });
+    procTbody.addEventListener('focusout', e => {
+      if (!procTbody.contains(e.relatedTarget) && !procTbody.matches(':hover')) scheduleHoverUnlock();
+    });
+
+    procTbody.addEventListener('pointerdown', e => {
+      if (e.isPrimary && e.target.closest('tr[data-key]')) enterHoverLock();
+    });
     procTbody.addEventListener('click', (e) => {
       const tr = e.target?.closest?.('tr');
       if (!tr || !procTbody.contains(tr)) return;
@@ -2987,6 +3594,7 @@
     });
 
     procTbody.addEventListener('pointerover', (e) => {
+      if (uiRefs.procTableScroll.scrollLeft > 0) updateRowLocator(e.target.closest('tr[data-key]'));
       const target = findProcTooltipTarget(e.target);
       if (!target) {
         if (activeProcTipEl) {
@@ -3004,6 +3612,7 @@
     });
 
     procTbody.addEventListener('pointerout', (e) => {
+      if (!procTbody.contains(e.relatedTarget)) updateRowLocator(null);
       if (!activeProcTipEl) return;
       const nextTarget = findProcTooltipTarget(e.relatedTarget);
       if (nextTarget === activeProcTipEl) return;
@@ -3013,6 +3622,15 @@
     });
 
     procTbody.addEventListener('focusin', (e) => {
+      // Tab can enter directly from a column header, bypassing the arrow
+      // handler. Do not interpret pointer focus or a reinsert as navigation.
+      if (e.relatedTarget && !procTbody.contains(e.relatedTarget) && state.orderState !== 'HOVER_LOCKED' &&
+          e.target.matches('tr[data-key]:focus-visible')) {
+        setProcessTabStop(e.target);
+        enterHoverLock();
+        revealProcessRow(e.target);
+      }
+      updateRowLocator(null);
       const target = findProcTooltipTarget(e.target);
       if (!target || !target.matches?.(':focus-visible')) return;
       activeProcTipEl = target;
@@ -3021,6 +3639,7 @@
     });
 
     procTbody.addEventListener('focusout', (e) => {
+      updateRowLocator(procTbody.querySelector('tr[data-key]:hover'));
       const target = findProcTooltipTarget(e.target);
       if (target && (!e.relatedTarget || !target.contains(e.relatedTarget))) {
         Portal.cancelTooltip(target);
@@ -3077,7 +3696,29 @@
     if (el && el.className !== cls) el.className = cls;
   }
 
+  // Hide the fills immediately, including any transform still in transition.
+  // Keep the track in layout so missing rates never move a row under the pointer.
+  function clearProcessRateCell(td) {
+    const { textEl, fill, fillSec, iconEl, dirEl, glyphEl } = td._refs;
+    setStyleColor(td, '');
+    applyHeatAttrAndGlyph(td, glyphEl, 0);
+    setElHidden(fill, true);
+    setElHidden(fillSec, true);
+    quantizeProcessMeter(fill, 0, '_qFill');
+    if (fillSec) quantizeProcessMeter(fillSec, 0, '_qSec');
+    setElHidden(iconEl, true);
+    setElHidden(dirEl, true);
+    if (dirEl?.textContent) dirEl.textContent = '';
+    if (textEl.textContent !== '—') textEl.textContent = '—';
+    td._hasTextInit = false; // First measured value bypasses the text throttle.
+  }
+
   function updateCellContent(colId, td, p, isReplay, netActive, replayNetRecorded, nowMs = performance.now(), allowText = true) {
+    if (td._deferred) {
+      mountProcCell(td, colId);
+      td._deferred = false;
+      allowText = true;
+    }
     if (isReplay && REPLAY_UNSUPPORTED_COLS.has(colId)) {
       if (colId === 'ruleBadge') td.removeAttribute('title');
       applyHeatAttrAndGlyph(td, td._refs?.glyphEl, 0);
@@ -3087,8 +3728,8 @@
       } else if (td._refs?.textEl) {
         if (td._refs.textEl.textContent !== '-') td._refs.textEl.textContent = '-';
         setStyleColor(td, 'var(--text-muted)');
-        quantizeMeter(td._refs.fill, 0, '_qFill');
-        if (td._refs.fillSec) quantizeMeter(td._refs.fillSec, 0, '_qSec');
+        quantizeProcessMeter(td._refs.fill, 0, '_qFill');
+        if (td._refs.fillSec) quantizeProcessMeter(td._refs.fillSec, 0, '_qSec');
       } else {
         if (td.textContent !== '-') td.textContent = '-';
         setStyleColor(td, 'var(--text-muted)');
@@ -3098,7 +3739,6 @@
 
     const shouldWriteText = allowText || !td._hasTextInit;
     td._hasTextInit = true;
-    setStyleColor(td, '');
 
     switch (colId) {
       case 'name': {
@@ -3136,8 +3776,8 @@
           if (badgeVal.textContent !== '已挂起') badgeVal.textContent = '已挂起';
           if (badge.hasAttribute('title')) badge.removeAttribute('title');
         } else if (p.isCommitInversion) {
-          const ratioTxt = `${(p.commitRatio || 0).toFixed(1)}×`;
-          const fullTitle = `高提交 ${ratioTxt}`;
+          const ratioTxt = Number.isFinite(p.commitRatio) ? fmtCommitRatio(p.commitRatio, 1) : '未驻留';
+          const fullTitle = Number.isFinite(p.commitRatio) ? `高提交 ${ratioTxt}` : '高提交 · 私有工作集为零，无法计算倍率';
           setElHidden(badge, false);
           setElClassName(badge, 'tag warn');
           setElHidden(badgeLabel, false);
@@ -3160,10 +3800,12 @@
         if (td.textContent !== String(p.parentPid || '-')) td.textContent = String(p.parentPid || '-');
         break;
       case 'cpu': {
+        if (p.ratesPending) { clearProcessRateCell(td); break; }
+        setElHidden(td._refs.fill, false);
         const pct = p.cpuPct || 0;
         const heat = evalCellHeat('proc', p.key, 'cpu', 'cpu', pct, isReplay, nowMs);
         applyHeatAttrAndGlyph(td, td._refs.glyphEl, heat);
-        quantizeMeter(td._refs.fill, pct / 100, '_qFill');
+        quantizeProcessMeter(td._refs.fill, pct / 100, '_qFill');
         if (shouldWriteText) {
           const txt = `${pct.toFixed(1)}% (${(p.equivCores || 0).toFixed(1)}核)`;
           if (td._refs.textEl.textContent !== txt) td._refs.textEl.textContent = txt;
@@ -3171,14 +3813,16 @@
         break;
       }
       case 'cpuUtil': {
-        if (shouldWriteText) {
-          const txt = `${(p.cpuUtilityPct || 0).toFixed(1)}%`;
+        const valid = !p.ratesPending && Number.isFinite(p.cpuUtilityPct);
+        if (shouldWriteText || td._hasUtility !== valid) {
+          td._hasUtility = valid;
+          const txt = valid ? cpuPercent(p.cpuUtilityPct) : '—';
           if (td.textContent !== txt) td.textContent = txt;
         }
         break;
       }
       case 'spark': {
-        const pts = buildSparklinePoints(p.cpuHist);
+        const pts = p.ratesPending ? '' : buildSparklinePoints(p.cpuHist);
         if (td._cachedPoints !== pts) {
           td._cachedPoints = pts;
           td._refs.poly.setAttribute('points', pts);
@@ -3197,7 +3841,7 @@
         applyHeatAttrAndGlyph(td, td._refs.glyphEl, heat);
         const rawRatio = clamp(wsMb / hostMb, 0, 1);
         const barRatio = hostMb >= 32768 ? Math.sqrt(rawRatio) : Math.min(1, wsMb / Math.min(hostMb, 8192));
-        quantizeMeter(td._refs.fill, barRatio, '_qFill');
+        quantizeProcessMeter(td._refs.fill, barRatio, '_qFill');
         if (shouldWriteText) {
           const txt = fmtMb(wsMb);
           if (td._refs.textEl.textContent !== txt) td._refs.textEl.textContent = txt;
@@ -3214,10 +3858,10 @@
       case 'commit': {
         const wsRatio = clamp(Math.log10(1 + (p.privateWsMb || 0) / 64) / 2.6, 0, 1);
         const comRatio = clamp(Math.log10(1 + (p.commitMb || 0) / 64) / 2.6, 0, 1);
-        const heat = evalCommitInversionHeat('proc', p.key, 'commitRatio', p.commitRatio || 1, p.commitMb || 0, isReplay, nowMs);
+        const heat = evalCommitInversionHeat('proc', p.key, 'commitRatio', p.commitRatio, p.commitMb || 0, isReplay, nowMs);
         applyHeatAttrAndGlyph(td, td._refs.glyphEl, heat);
-        quantizeMeter(td._refs.fill, wsRatio, '_qFill');
-        quantizeMeter(td._refs.fillSec, Math.max(wsRatio, comRatio), '_qSec');
+        quantizeProcessMeter(td._refs.fill, wsRatio, '_qFill');
+        quantizeProcessMeter(td._refs.fillSec, Math.max(wsRatio, comRatio), '_qSec');
         if (shouldWriteText) {
           const txt = fmtMb(p.commitMb);
           if (td._refs.textEl.textContent !== txt) td._refs.textEl.textContent = txt;
@@ -3225,7 +3869,7 @@
         break;
       }
       case 'commitRatio': {
-        const txt = `${(p.commitRatio || 1).toFixed(2)}×`;
+        const txt = fmtCommitRatio(p.commitRatio);
         if (td.textContent !== txt) td.textContent = txt;
         setStyleColor(td, p.isCommitInversion ? 'var(--warning)' : '');
         break;
@@ -3233,6 +3877,9 @@
       case 'disk':
       case 'ioRead':
       case 'ioWrite': {
+        if (p.ratesPending) { clearProcessRateCell(td); break; }
+        setElHidden(td._refs.fill, false);
+        setElHidden(td._refs.fillSec, false);
         const rRate = p.ioReadMbSec || 0;
         const wRate = p.ioWriteMbSec || 0;
         const rate = colId === 'ioRead' ? rRate : (colId === 'ioWrite' ? wRate : (rRate + wRate));
@@ -3241,10 +3888,10 @@
         const totScale = logScaleDiskMb(rate);
         if (colId === 'disk' && td._refs.fillSec) {
           const rShare = rate > 0.001 ? (rRate / rate) : 0;
-          quantizeMeter(td._refs.fill, totScale * rShare, '_qFill');
-          quantizeMeter(td._refs.fillSec, totScale, '_qSec');
+          quantizeProcessMeter(td._refs.fill, totScale * rShare, '_qFill');
+          quantizeProcessMeter(td._refs.fillSec, totScale, '_qSec');
         } else {
-          quantizeMeter(td._refs.fill, totScale, '_qFill');
+          quantizeProcessMeter(td._refs.fill, totScale, '_qFill');
         }
         setElHidden(td._refs.iconEl, rate < 0.05);
         if (td._refs.dirEl) {
@@ -3266,41 +3913,45 @@
       case 'netDown':
       case 'netUp':
       case 'netLoopback': {
-        const canShowRate = isReplay ? replayNetRecorded : netActive;
+        const recorded = isReplay ? replayNetRecorded : netActive;
+        const canShowRate = recorded && normalizeCreateTime(p.createTime);
         if (!canShowRate) {
           applyHeatAttrAndGlyph(td, td._refs.glyphEl, 0);
-          quantizeMeter(td._refs.fill, 0, '_qFill');
-          if (td._refs.fillSec) quantizeMeter(td._refs.fillSec, 0, '_qSec');
+          quantizeProcessMeter(td._refs.fill, 0, '_qFill');
+          if (td._refs.fillSec) quantizeProcessMeter(td._refs.fillSec, 0, '_qSec');
           setElHidden(td._refs.iconEl, true);
           setElHidden(td._refs.dirEl, true);
-          const fallbackTxt = isReplay ? '未记录' : '—';
+          const fallbackTxt = isReplay && !recorded ? '未记录' : '—';
           if (td._refs.textEl.textContent !== fallbackTxt) td._refs.textEl.textContent = fallbackTxt;
-          if (!isReplay && td.title !== '标准权限不显示单进程网速，请点击底栏切换管理员') td.title = '标准权限不显示单进程网速，请点击底栏切换管理员';
+          const hint = recorded ? '采样未确认进程身份' : isReplay ? '该时刻没有记录单进程网速'
+            : state.isElevated ? '采集暂不可用，详见网络活动' : '标准权限不显示单进程网速，请点击底栏切换管理员';
+          if (td.title !== hint) td.title = hint;
           setStyleColor(td, 'var(--text-muted)');
           setStyleOpacity(td, '1');
         } else {
+          if (td.hasAttribute('title')) td.removeAttribute('title');
           const dVal = p.netDownBytesSec || 0;
           const uVal = p.netUpBytesSec || 0;
           const val = colId === 'netDown' ? dVal
             : (colId === 'netUp' ? uVal
               : (colId === 'netLoopback' ? (p.netLoopbackBytesSec || 0) : (p.netTotalBytesSec || 0)));
-          const mbSec = val / (1024 * 1024);
+          const mbSec = val / 1_000_000;
           const heat = evalCellHeat('proc', p.key, colId, 'netRate', mbSec, isReplay, nowMs);
           applyHeatAttrAndGlyph(td, td._refs.glyphEl, heat);
           const totScale = logScaleNetBytes(val);
           if (colId === 'netTotal' && td._refs.fillSec) {
             const du = dVal + uVal;
             const dShare = du > 0 ? (dVal / du) : 0;
-            quantizeMeter(td._refs.fill, totScale * dShare, '_qFill');
-            quantizeMeter(td._refs.fillSec, totScale, '_qSec');
+            quantizeProcessMeter(td._refs.fill, totScale * dShare, '_qFill');
+            quantizeProcessMeter(td._refs.fillSec, totScale, '_qSec');
           } else {
-            quantizeMeter(td._refs.fill, totScale, '_qFill');
+            quantizeProcessMeter(td._refs.fill, totScale, '_qFill');
           }
-          setElHidden(td._refs.iconEl, val < 1024);
+          setElHidden(td._refs.iconEl, val < 1000);
           if (td._refs.dirEl) {
             let arrow = '';
-            if (val >= 1024) {
-              arrow = dVal > uVal * 1.5 && dVal >= 1024 ? '↓' : (uVal > dVal * 1.5 && uVal >= 1024 ? '↑' : '⇅');
+            if (val >= 1000) {
+              arrow = dVal > uVal * 1.5 && dVal >= 1000 ? '↓' : (uVal > dVal * 1.5 && uVal >= 1000 ? '↑' : '⇅');
             }
             if (td._refs.dirEl.textContent !== arrow) td._refs.dirEl.textContent = arrow;
             setElHidden(td._refs.dirEl, !arrow);
@@ -3309,7 +3960,7 @@
             const txt = fmtNetRateBytes(val, state.settings.netRateUnit);
             if (td._refs.textEl.textContent !== txt) td._refs.textEl.textContent = txt;
           }
-          setStyleColor(td, (val < 1024 && heat === 0) ? 'var(--text-muted)' : '');
+          setStyleColor(td, (val < 1000 && heat === 0) ? 'var(--text-muted)' : '');
           setStyleOpacity(td, '');
         }
         break;
@@ -3367,8 +4018,8 @@
         break;
       }
       case 'priority': {
-        const bp = p.basePriority ?? 8;
-        const lbl = bp >= 13 ? '高' : (bp >= 10 ? '高于标准' : (bp <= 4 ? '低' : (bp <= 6 ? '低于标准' : '标准')));
+        const bp = p.basePriority;
+        const lbl = bp == null ? '—' : bp >= 13 ? '高' : (bp >= 10 ? '高于标准' : (bp <= 4 ? '低' : (bp <= 6 ? '低于标准' : '标准')));
         if (td.textContent !== lbl) td.textContent = lbl;
         break;
       }
@@ -3437,7 +4088,7 @@
     return { isReplay, netActive, replayNetRecorded };
   }
 
-  function flushVisibleDirtyProcessRows(forceText = true) {
+  function flushVisibleDirtyProcessRows(forceText = true, refreshAll = false) {
     if (!state.snapshot || state.activeView !== 'overview') return;
     const tbody = uiRefs.procTableBody || document.getElementById('procTableBody');
     const scrollEl = uiRefs.procTableScroll || document.getElementById('procTableScroll');
@@ -3455,7 +4106,7 @@
       const key = rows[i]?.dataset?.key;
       if (!key) continue;
       const entry = rowDomMap.get(key);
-      if (!entry || !entry._dirty || !entry.tr._lastProc) continue;
+      if (!entry || (!entry._dirty && !refreshAll) || !entry.tr._lastProc) continue;
       updateProcessRowContent(entry, entry.tr._lastProc, visCols, isReplay, netActive, replayNetRecorded, nowMs, forceText);
       entry._dirty = false;
     }
@@ -3499,7 +4150,16 @@
       if (procScrollRaf) return;
       procScrollRaf = requestAnimationFrame(() => {
         procScrollRaf = 0;
+        if (state.activeView !== 'overview') return;
+        // A resize can clamp scrollTop before ResizeObserver sees the new
+        // dimensions. Only a scroll in the existing layout changes intent.
+        const row = document.activeElement;
+        if (row.parentNode === uiRefs.procTableBody && scrollEl.clientHeight === layoutCache.procScrollClientH &&
+            getProcRowHeightPx() === layoutCache.procRowH) {
+          visibleKeyAtScroll = processRowInView(row) ? row.dataset.key : '';
+        }
         flushVisibleDirtyProcessRows(true);
+        updateRowLocator(scrollEl.scrollLeft > 0 && uiRefs.procTableBody.querySelector('tr[data-key]:hover'));
       });
     }, { passive: true });
   }
@@ -3509,9 +4169,55 @@
       syncRowVisibleColumns(entry);
       entry._dirty = true;
     }
-    if (state.snapshot) {
+    if (state.snapshot && state.activeView === 'overview') {
       patchProcessTable(state.snapshot, { updateText: true });
     }
+  }
+
+  // Preserve the longest run of rows still in relative order (LIS of old
+  // indices). A single hot process dropping to the bottom then moves once,
+  // not once for every other row. New rows have no previous position.
+  function placeProcessRows(tbody, entries, start) {
+    const tails = [], predecessor = [];
+    for (let i = 0; i < entries.length; i++) {
+      const old = entries[i]._rowIndex;
+      if (old < 0) continue;
+      let lo = 0, hi = tails.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (entries[tails[mid]]._rowIndex < old) lo = mid + 1;
+        else hi = mid;
+      }
+      predecessor[i] = tails[lo - 1];
+      tails[lo] = i;
+    }
+
+    // Walk backwards so the next row is already a valid insertion anchor.
+    let keep = tails[tails.length - 1], anchor = null;
+    const focused = document.activeElement;
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const { tr } = entries[i];
+      entries[i]._rowIndex = start + i;
+      if (i === keep) keep = predecessor[i];
+      else if (tr === focused && tbody.moveBefore) tbody.moveBefore(tr, anchor);
+      else {
+        tbody.insertBefore(tr, anchor);
+        if (tr === focused && document.activeElement === document.body) tr.focus({ preventScroll: true });
+      }
+      anchor = tr;
+    }
+  }
+
+  // Six digits fit the base column. Reserve extra space only for longer
+  // identifiers, without measuring individual cells or resizing every tick.
+  function largestPid(rows) {
+    let max = 0;
+    for (const row of rows) if (row.pid > max) max = row.pid;
+    return max;
+  }
+
+  function fitLongId(table, id, value) {
+    if (value >= 1000000) table?.reserveAutoWidth(id, 10 + 8 * String(value).length);
   }
 
   function patchProcessTable(snap, opts = {}) {
@@ -3522,22 +4228,37 @@
 
     const nowMs = performance.now();
     const allowText = opts.updateText !== false;
-    const prevScrollTop = scrollEl ? scrollEl.scrollTop : 0;
-    const rawProcs = (snap.processes || []).filter(p => !state.terminatedKeys.has(p.key));
+    const rows = snap.processes || [];
+    if (state.terminatedKeys.size && !snap.isReplay && state.streamState === 'LIVE') {
+      for (const [key, since] of state.terminatedKeys) {
+        if (nowMs - since > 30000 && key !== state.selectedKey && !rows.some(row => row.key === key))
+          state.terminatedKeys.delete(key);
+      }
+    }
+    const rawProcs = rows.filter(p => snap.isReplay || !state.terminatedKeys.has(p.key));
     if (state.sortBy === 'ruleBadge' && !snap.isReplay) {
       const rank = new Map(rawProcs.map(p => [p, matchingRules(p).join(' / ')]));
       rawProcs.sort((a,b) => (state.sortDesc ? -1 : 1) * rank.get(a).localeCompare(rank.get(b), 'zh-CN'));
     }
-    const byKey = new Map(rawProcs.map(p => [p.key, p]));
+    const byKey = new Map();
+    let pid = 0, parent = 0;
+    for (const p of rawProcs) {
+      byKey.set(p.key, p);
+      if (p.pid > pid) pid = p.pid;
+      if (p.parentPid > parent) parent = p.parentPid;
+    }
+    fitLongId(tables.process, 'pid', pid);
+    fitLongId(tables.process, 'ppid', parent);
 
     const visCols = tables.process ? tables.process.getVisibleColumns() : PROCESS_COLUMNS.slice(0, 8);
     const { isReplay, netActive, replayNetRecorded } = getProcessReplayNetFlags(snap);
 
-    let orderedProcs;
-    const isLocked = state.orderState === 'HOVER_LOCKED' && state.lockedOrderKeys.length > 0;
+    let orderedProcs, activeKeys;
+    const isLocked = !snap.isReplay && state.orderState === 'HOVER_LOCKED' && state.lockedOrderKeys.length > 0;
 
     if (isLocked) {
       const seen = new Set();
+      activeKeys = seen;
       orderedProcs = [];
       for (const k of state.lockedOrderKeys) {
         if (state.terminatedKeys.has(k)) continue;
@@ -3545,12 +4266,6 @@
         if (p) {
           orderedProcs.push(p);
           seen.add(k);
-        } else if (rowDomMap.has(k)) {
-          const existing = rowDomMap.get(k);
-          if (existing.tr._lastProc) {
-            orderedProcs.push({ ...existing.tr._lastProc, rowState: 'grace_leaving' });
-            seen.add(k);
-          }
         }
       }
       for (const p of rawProcs) {
@@ -3561,6 +4276,7 @@
       }
     } else {
       orderedProcs = rawProcs;
+      activeKeys = byKey;
       state.lockedOrderKeys = rawProcs.map(p => p.key);
     }
 
@@ -3568,19 +4284,42 @@
     procWinStart = firstIdx;
     procWinEnd = lastIdx;
 
-    const activeKeys = new Set();
-    let prevNode = null;
+    // Lock grace entries are already present in the ordered set above.
+    // Removing expired rows leaves all surviving indices in relative order.
+    const focused = document.activeElement;
+    const pinnedFocus = isLocked && focused?.parentNode === tbody && activeKeys.has(focused.dataset.key)
+      ? rowDomMap.get(focused.dataset.key) : null;
+    let followFocus;
+    for (const [key, entry] of rowDomMap) {
+      if (activeKeys.has(key)) continue;
+      // Only measure on a deletion above a pinned row. A user who scrolled
+      // away must not be pulled back on the next projection.
+      if (pinnedFocus && followFocus === undefined && entry._rowIndex < pinnedFocus._rowIndex) {
+        followFocus = focused.matches(':focus-visible') && processRowInView(focused);
+      }
+      if (focused === entry.tr) document.getElementById('procSearch').focus({ preventScroll: true });
+      if (state.drawerReturnFocusEl === entry.tr) state.drawerReturnFocusEl = document.getElementById('procSearch');
+      if (entry.tr.parentNode === tbody) tbody.removeChild(entry.tr);
+      rowDomMap.delete(key);
+      if (uiRefs.procRowLocator.dataset.key === key) updateRowLocator(null);
+      deleteHeatRow('proc', key);
+    }
 
+    let changedTail = null;
     for (let idx = 0; idx < orderedProcs.length; idx++) {
       const p = orderedProcs[idx];
-      activeKeys.add(p.key);
       let entry = rowDomMap.get(p.key);
       const isNew = !entry;
       if (isNew) {
         entry = createProcessRow(p);
         rowDomMap.set(p.key, entry);
       }
-      entry._rowIndex = idx;
+      // Stable order, including hover lock, needs no reorder buffer.
+      if (changedTail || entry._rowIndex !== idx) (changedTail ??= []).push(entry);
+      if (p.ratesPending && !entry.tr._lastProc?.ratesPending) {
+        const heat = heatStateMap.get('proc')?.get(String(p.key));
+        if (heat) for (const id of ['cpu', 'disk', 'ioRead', 'ioWrite']) heat.delete(id);
+      }
 
       if (idx >= firstIdx && idx <= lastIdx) {
         const rowAllowText = allowText || Boolean(entry._dirty);
@@ -3600,29 +4339,14 @@
           }
         }
       }
-
-      const expectedNext = prevNode ? prevNode.nextSibling : tbody.firstChild;
-      if (entry.tr !== expectedNext) {
-        tbody.insertBefore(entry.tr, expectedNext);
-      }
-      prevNode = entry.tr;
     }
+    if (changedTail) placeProcessRows(tbody, changedTail, orderedProcs.length - changedTail.length);
+    if (followFocus && focused === document.activeElement) revealProcessRow(focused);
 
-    for (const [k, entry] of rowDomMap.entries()) {
-      if (isLocked && state.lockedOrderKeys.includes(k) && !state.terminatedKeys.has(k)) {
-        continue;
-      }
-      if (!activeKeys.has(k)) {
-        if (entry.tr.parentNode === tbody) tbody.removeChild(entry.tr);
-        rowDomMap.delete(k);
-        deleteHeatRow('proc', k);
-      }
-    }
+    if (processTabStop?.parentNode !== tbody) setProcessTabStop(tbody.rows[0]);
 
-    if (!isLocked && scrollEl && scrollEl.scrollTop !== prevScrollTop) {
-      scrollEl.scrollTop = prevScrollTop;
-    }
-
+    // The scrollport opts out of CSS scroll anchoring. Reading scrollTop
+    // again after moving cells would force layout and undo keyboard reveal.
     if (emptyEl) {
       setElHidden(emptyEl, orderedProcs.length > 0);
       if (orderedProcs.length === 0) {
@@ -3639,14 +4363,14 @@
     }
 
     const tail = snap.tail || {};
-    const shown = rawProcs.length;
-    const matched = typeof tail.filteredMatchedCount === 'number' && tail.filteredMatchedCount >= shown
+    const shown = orderedProcs.length;
+    const matched = Number.isInteger(tail.filteredMatchedCount) && tail.filteredMatchedCount >= 0
       ? tail.filteredMatchedCount
       : shown + (tail.processCount || 0);
 
-    let summary = `已显示 ${shown} / 共 ${matched} 项匹配（整机 ${snap.totalProcessCount || 0} 进程）`;
+    let summary = `列表 ${shown} · 匹配 ${matched} · 整机 ${snap.totalProcessCount || 0}`;
     if ((tail.processCount || 0) > 0) {
-      summary += ` · 其余 ${tail.processCount} 项合计：CPU ${(tail.cpuPct || 0).toFixed(1)}% · 内存 ${fmtMb(tail.privateWsMb || 0)}`;
+      summary += ` · 未列出 ${tail.processCount} 项合计：CPU ${tail.ratesPending ? '—' : cpuPercent(tail.cpuPct)} · 内存 ${fmtMb(tail.privateWsMb || 0)}`;
       if (netActive) {
         summary += ` · 网速 ${fmtNetRateBytes((tail.netDownBytesSec || 0) + (tail.netUpBytesSec || 0), state.settings.netRateUnit)}`;
       }
@@ -3693,7 +4417,7 @@
     btnConnSort.className = 'tool-btn';
     btnConnSort.textContent = isNetView ? '暂按 PID 排序' : '暂按连接数排序';
     btnConnSort.addEventListener('click', () => {
-      Portal.closeAllPopups({ restoreFocus: false });
+      Portal.closeAllPopups({ restoreFocus: true });
       if (isNetView) {
         tables.networkConn?.sortByColumn('pid', null, false);
       } else {
@@ -3735,53 +4459,240 @@
   function priorityNameMatchesLevel(priorityName, lv) {
     if (!priorityName) return false;
     switch (lv) {
-      case 'idle': return priorityName.startsWith('低') && priorityName !== '低于标准';
-      case 'below_normal': return priorityName === '低于标准';
-      case 'normal': return priorityName === '标准';
-      case 'above_normal': return priorityName === '高于标准';
+      case 'idle': return priorityName === '低' || priorityName === '低 / 效率';
+      case 'below_normal': return priorityName === '低于标准' || priorityName === '低于正常';
+      case 'normal': return priorityName === '标准' || priorityName === '正常';
+      case 'above_normal': return priorityName === '高于标准' || priorityName === '高于正常';
       case 'high': return priorityName === '高';
       default: return false;
     }
   }
 
+  // The draft belongs to this drawer session, not to the current tab or its DOM.
+  // Null selection means "follow the reading"; [] explicitly clears CPU Sets.
+  let affinityDraft = null;
+  const sameCpuSets = (a, b) => a === b || (a && b && a.length === b.length && a.every(id => b.includes(id)));
+
+  function ownsAffinityDraft(draft) {
+    const p = state.selectedProc;
+    return draft && draft === affinityDraft && draft.key === state.selectedKey &&
+      p?.pid === draft.pid && normalizeCreateTime(p.createTime) === draft.createTime;
+  }
+
+  function hasAffinityDraftEdits() {
+    const draft = affinityDraft;
+    const pending = draft?.saving;
+    return Boolean(ownsAffinityDraft(draft) &&
+      (state.affinityDraftMask !== draft.mask || !sameCpuSets(draft.ids, draft.appliedIds) ||
+        (pending && (pending.soft ? !sameCpuSets(draft.ids, pending.sent) : state.affinityDraftMask !== pending.sent))));
+  }
+
+  function readCpuSets(detail) {
+    if (Array.isArray(detail.defaultCpuSetIds)) return detail.defaultCpuSetIds;
+    if (detail.readReason || detail.readFailures?.defaultCpuSetIds) return null;
+    const indices = detail.defaultCpuSetLogicalIndices;
+    const cores = state.topology?.cores || [];
+    if (!Array.isArray(indices) || cores.some(c => c.group) ||
+        new Set(cores.map(c => c.logicalIndex)).size !== cores.length) return null;
+    const ids = indices.map(index => cores.find(c => c.logicalIndex === index)?.cpuSetId);
+    return ids.every(id => id > 0) ? ids : null;
+  }
+
+  function singleMaskGroup(topo, mask) {
+    if (!window.CoreSpecCorePicker.selectionSupport(state.topology, topo).mapped || topo.some(c => c.group !== 0))
+      return false;
+    const available = topo.reduce((bits, c) => bits | (1n << BigInt(c.logicalProcessorIndex)), 0n);
+    return (mask & ~available) === 0n;
+  }
+
+  function canMapCpuSets(topo, ...selections) {
+    const { canUseSets, ids } = window.CoreSpecCorePicker.selectionSupport(state.topology, topo);
+    return canUseSets && selections.every(selection => !selection || selection.every(id => ids.has(id)));
+  }
+
+  function acceptAffinityDetail(detail, priorVersion) {
+    const draft = affinityDraft;
+    if (!ownsAffinityDraft(draft)) {
+      state.affinityDraftMask = parseBigIntSafe(detail.affinityMask);
+      return detail;
+    }
+    // A refresh requested before a write completed cannot undo that reply.
+    if (draft.version !== priorVersion && state.selectedDetail) {
+      const { affinityMask, systemAffinityMask, defaultCpuSetIds, defaultCpuSetLogicalIndices } = state.selectedDetail;
+      return { ...detail, affinityMask, systemAffinityMask, defaultCpuSetIds, defaultCpuSetLogicalIndices };
+    }
+    const mask = parseBigIntSafe(detail.affinityMask);
+    if (mask && !draft.saving) {
+      if (!draft.maskUnverified && state.affinityDraftMask === draft.mask) state.affinityDraftMask = mask;
+      draft.mask = mask;
+      draft.maskUnverified = false;
+    }
+    const ids = readCpuSets(detail);
+    if (ids && !draft.saving) {
+      if (!draft.setsUnverified && sameCpuSets(draft.ids, draft.appliedIds) && !sameCpuSets(ids, draft.appliedIds)) {
+        draft.ids = ids;
+        draft.mode = 'custom';
+      }
+      draft.appliedIds = ids;
+      draft.setsUnverified = false;
+    }
+    return detail;
+  }
+
+  function syncAffinityAction(button, draft, soft, unavailable = button.disabled) {
+    const pending = Boolean(draft?.saving && draft.saving.soft === soft);
+    // Native disabling the focused submitter drops focus on the next frame.
+    // Leave that one focusable; the shared draft prevents duplicate writes.
+    button.disabled = Boolean(unavailable || (draft?.saving && !pending));
+    if (!pending || unavailable || button.hasAttribute('aria-busy')) return;
+    button.setAttribute('aria-busy', 'true');
+    button.setAttribute('aria-disabled', 'true');
+    button.setAttribute('aria-label', button.textContent + '，应用中');
+    button.dataset.applying = '应用中…';
+  }
+
+  async function applyAffinitySelection(p, draft, soft, onOutcome) {
+    if (!ownsAffinityDraft(draft) || draft.saving || procGuard(state.selectedProc, state.selectedDetail)) return;
+    const sent = soft ? draft.ids : state.affinityDraftMask;
+    if (soft ? !sent : !sent || sent <= 0n) return;
+    draft.saving = { soft, sent };
+    syncAffinityAction(govEl('affApply'), draft, false);
+    syncAffinityAction(govEl('applySets'), draft, true);
+    const res = await Bridge.invoke(soft ? 'process.setCpuSets' : 'process.setAffinity', {
+      pid: draft.pid, createTime: draft.createTime, name: p.name,
+      ...(soft ? { cpuSetIds: sent } : { mask: sent.toString(), affinityGroup: 0 })
+    });
+    draft.saving = false;
+    const current = ownsAffinityDraft(draft) && !state.terminatedKeys.has(state.selectedKey);
+    if (!res.ok && acknowledgeExit(p, res.errorCode)) {
+      if (current) showToast(res.message || reasonText(inspectionIssue), 'err');
+      return;
+    }
+    if (!current) return;
+    const data = res.data;
+    const valid = res.ok && data?.pid === draft.pid &&
+      (data.createTime == null || normalizeCreateTime(data.createTime) === draft.createTime);
+    if (valid && soft && Array.isArray(data.cpuSetIds)) {
+      draft.appliedIds = data.cpuSetIds;
+      draft.setsUnverified = !data.readbackVerified;
+      if (state.selectedDetail) {
+        state.selectedDetail.defaultCpuSetIds = data.cpuSetIds;
+        state.selectedDetail.defaultCpuSetLogicalIndices = state.topology.cores
+          .filter(c => data.cpuSetIds.includes(c.cpuSetId)).map(c => c.logicalIndex);
+      }
+      draft.version++;
+    } else if (valid && !soft && parseBigIntSafe(data.affinityMask)) {
+      draft.mask = parseBigIntSafe(data.affinityMask);
+      draft.maskUnverified = !data.readbackVerified;
+      if (state.selectedDetail) {
+        state.selectedDetail.affinityMask = data.affinityMask;
+        state.selectedDetail.systemAffinityMask = data.systemAffinityMask ?? state.selectedDetail.systemAffinityMask;
+      }
+      draft.version++;
+    }
+    showToast(res.message || res.errorCode, res.ok ? 'ok' : 'err');
+    if (govReplay()) return;
+    onOutcome(res);
+    if (state.drawerTab === 'affinity') renderDrawerTabContent();
+  }
+
+  // Only an explicit instance verdict retires the old (PID, creation time)
+  // pair. Permission errors and timeouts are not proof of exit.
+  function acknowledgeExit(proc, code) {
+    if (code !== 'PROCESS_NOT_FOUND' && code !== 'PID_REUSED') return false;
+    const key = makeProcessKey(proc.pid, proc.createTime);
+    if (!instanceTime(proc.createTime)) return false;
+    const releaseNetwork = sameProcess(proc, state.selectedProc) && currentNetworkFocus();
+    state.terminatedKeys.set(key, performance.now());
+    inspectedRestrictions.delete(key);
+    if (govReplay() || !sameProcess(state.selectedProc, proc)) return true;
+    state.selectedKey = key;
+    inspectRequestSeq++;
+    priorityWrites.clear();
+    state.detailLoading = false;
+    inspectionIssue = code === 'PID_REUSED' ? 'pid_reused' : 'not_found';
+    inspectionLock = reasonText(inspectionIssue);
+    // Keep the last trusted readings for copying. Ignore any projections
+    // already in flight, including rows with the same PID but a new owner.
+    state.selectedProc = { ...state.selectedProc, key, rowState: 'grace_exited' };
+    state.gpuPrevPriority = state.drawerRecovery = null;
+    drawerNetwork.retire();
+    updateDrawerHeader(state.selectedProc);
+    renderDrawerTabContent();
+    if (releaseNetwork) syncHostViewState();
+    return true;
+  }
+
   function fetchInspectorDetail(proc, { openNotice = true } = {}) {
-    if (!proc || !proc.pid) return Promise.resolve();
+    if (!proc?.pid || govReplay() || proc.rowState === 'grace_exited' || state.terminatedKeys.has(proc.key))
+      return Promise.resolve();
     const curKey = proc.key;
     const reqSeq = ++inspectRequestSeq;
+    const affinityVersion = affinityDraft?.version ?? 0;
     state.detailLoading = true;
     renderDrawerTabContent();
 
+    const current = () => reqSeq === inspectRequestSeq && state.selectedKey === curKey &&
+      sameProcess(proc, state.selectedProc) && !govReplay();
+    const failed = reason => {
+      if (!current()) return;
+      inspectionIssue = String(reason || 'unknown').toLowerCase();
+      if (sameProcess(proc, state.selectedDetail) && inspectionIssue !== 'detail_mismatch') {
+        // These are last known values of this exact instance, not permission
+        // to write. A failed refresh must not discard unrelated readings.
+        inspectionLock = reasonText(inspectionIssue) + ' · 保留上次读数，请刷新重试';
+        return;
+      }
+      state.selectedDetail = null;
+      if (['pid_reused', 'unverified', 'access_denied', 'exited', 'not_found'].includes(inspectionIssue))
+        inspectionLock = reasonText(inspectionIssue);
+      else if (inspectionIssue === 'detail_mismatch') inspectionLock ||= reasonText(inspectionIssue);
+    };
     const promise = Bridge.invoke('process.inspect', {
       pid: proc.pid,
-      createTime: normalizeCreateTime(proc.createTime)
+      createTime: instanceTime(proc.createTime)
     }).then(res => {
-      if (reqSeq !== inspectRequestSeq) return;
-      if (state.selectedKey !== curKey && (!state.selectedProc || state.selectedProc.pid !== proc.pid)) return;
-      if (res && res.ok && res.data) {
-        const prevKey = state.selectedKey;
-        if (!proc.createTime && res.data.createTime) {
-          proc.createTime = res.data.createTime;
-          proc.key = makeProcessKey(proc.pid, res.data.createTime);
-          if (state.selectedKey === prevKey) {
-            state.selectedKey = proc.key;
-            syncHostViewState();
-          }
-        }
-        state.selectedDetail = res.data;
-        state.affinityDraftMask = parseBigIntSafe(res.data.affinityMask);
-      } else if (res && res.errorCode === 'NOT_FOUND') {
-        proc.rowState = 'grace_exited';
-        updateDrawerHeader(proc);
-        if (openNotice) {
-          showToast(`进程「${proc.name}」已退出，仅展示保留摘要。`, 'warn');
-        }
+      // A stale reading cannot update the drawer, but a definitive end
+      // belongs to the original lifetime even after its panel was closed.
+      const selected = current();
+      const detail = res?.ok ? res.data : null;
+      if (!res?.ok && acknowledgeExit(proc, res?.errorCode === 'NOT_FOUND' ? 'PROCESS_NOT_FOUND' : res?.errorCode)) {
+        if (selected && openNotice) showToast(`进程「${proc.name}」已退出，仅展示保留摘要。`, 'warn');
+        return;
       }
-    }).catch(() => {}).finally(() => {
-      if (reqSeq === inspectRequestSeq) {
+      if (detail && sameProcess(proc, detail) &&
+          (detail.readReason === 'exited' || detail.commandLineDenyReason === 'exited' || detail.readReason === 'pid_reused')) {
+        acknowledgeExit(proc, detail.readReason === 'pid_reused' ? 'PID_REUSED' : 'PROCESS_NOT_FOUND');
+        return;
+      }
+      if (!selected) return;
+      if (detail) {
+        if (!sameProcess(proc, detail)) {
+          failed(detail.pid === proc.pid && instanceTime(detail.createTime) ? 'detail_mismatch' : 'unverified');
+          return;
+        }
+        if (detail.readReason && detail.readReason !== 'ok' && sameProcess(proc, state.selectedDetail)) {
+          recordRestrictions(detail, false);
+          failed(detail.readReason);
+          return;
+        }
+        const restore = state.gpuPrevPriority;
+        if (restore?.key === curKey && detail.gpuPrioritySupported &&
+            Number.isInteger(detail.gpuPriority) && detail.gpuPriority !== restore.applied)
+          state.gpuPrevPriority = null;
+        priorityRechecks.clear();
+        inspectionIssue = '';
+        recordRestrictions(detail);
+        inspectionLock = detailLock(detail);
+        state.selectedDetail = acceptAffinityDetail(detail, affinityVersion);
+      } else failed(res?.errorCode);
+    }).catch(() => failed('unknown')).finally(() => {
+      if (current()) {
         state.detailLoading = false;
         if (state.selectedProc && state.selectedProc.pid === proc.pid) {
           updateDrawerHeader(state.selectedProc);
           renderDrawerTabContent();
+          if (state.activeView === 'hardware' && gpuCtrl) renderHardwareGpuSection(state.snapshot);
         }
       }
     });
@@ -3792,61 +4703,88 @@
 
   function refreshSelectedDrawerDetail() {
     if (!state.selectedProc) return Promise.resolve();
+    state.drawerFocusGpu = false;
+    if (state.selectedProc.projectionPending) requestDrawerProjection(state.selectedProc);
     return fetchInspectorDetail(state.selectedProc, { openNotice: false });
   }
 
-  function openProcessByPid(pid, createTime = '', fallbackName = '', triggerEl = null) {
+  function requestDrawerProjection(proc) {
+    // view.state also carries the selected instance, drawer tab and network focus.
+    // Unlike an inspection it includes the real control flags and live readings.
+    if (proc.projectionPending) proc.projectionMissing = false;
+    syncHostViewState().then(() => {
+      if (!proc.projectionPending || state.selectedProc !== proc || govReplay()) return;
+      proc.projectionMissing = true;
+      renderDrawerTabContent();
+    });
+  }
+
+  function inspectCapturedOwner(item, trigger) {
+    if (govReplay()) return showToast('回放中不读取实时进程，请先返回现场。', 'info');
+    const ct = instanceTime(item.createTime);
+    if (!ct) return showToast('暂未取得进程的创建时间，无法确认是否为同一实例。请稍后刷新。', 'info');
+    openProcessByPid(item.pid, ct, item.processName, trigger);
+  }
+
+  function inspectSpike(spike, trigger) {
+    const ct = normalizeCreateTime(spike.culpritCreateTime);
+    if (!ct || ct === '0') {
+      showToast('未记录该进程的创建时间，无法核实是否为同一实例。', 'info');
+      return;
+    }
+    openProcessByPid(spike.culpritPid, ct, spike.culpritName, trigger);
+  }
+
+  function openProcessByPid(pid, createTime = '', fallbackName = '', triggerEl = null, options) {
     const numPid = Number(pid || 0);
     if (!Number.isFinite(numPid) || numPid <= 0) {
       showToast('System Idle (PID 0) 为内核空闲占位进程，无独立控制上下文。', 'info');
       return false;
     }
-    const targetCt = normalizeCreateTime(createTime);
-    const list = state.snapshot?.processes || [];
-    let found = list.find(p => p.pid === numPid && (!targetCt || normalizeCreateTime(p.createTime) === targetCt));
-    if (!found && state.snapshot?.selectedProcess && state.snapshot.selectedProcess.pid === numPid) {
-      found = state.snapshot.selectedProcess;
+    const targetCt = instanceTime(createTime);
+    if (!targetCt) {
+      showToast('尚未核实进程创建时间，无法定位实例。', 'info');
+      return false;
     }
-    if (found) {
-      openInspectorDrawer(found, triggerEl);
-      return true;
-    }
-    openInspectorDrawer({
+    const found = projectedProcess({ pid: numPid, createTime: targetCt });
+    if (found) return openInspectorDrawer(found, triggerEl, options);
+    // Search, GPU and tray results can be outside the current page. A name
+    // and a PID are not an L0 decision or zero-usage telemetry.
+    return openInspectorDrawer({
       key: makeProcessKey(numPid, targetCt),
       pid: numPid,
-      parentPid: 0,
       createTime: targetCt,
       name: fallbackName || (numPid === 4 ? 'System' : `PID ${numPid}`),
-      riskLevel: numPid === 4 ? 'L3' : 'L0',
-      isSelfOrOwned: false,
-      isCritical: numPid === 4,
-      isSuspended: false,
-      isEcoMode: false,
-      cpuPct: 0,
-      equivCores: 0,
-      privateWsMb: 0,
-      workingSetMb: 0,
-      commitMb: 0,
-      commitRatio: 1,
-      ioReadMbSec: 0,
-      ioWriteMbSec: 0,
-      netDownBytesSec: 0,
-      netUpBytesSec: 0,
-      netTotalBytesSec: 0,
-      threads: 0,
-      handles: 0,
-      rowState: 'active'
-    }, triggerEl);
-    return true;
+      projectionPending: true
+    }, triggerEl, options);
   }
 
-  function openInspectorDrawer(proc, triggerEl = null) {
-    if (!proc) return;
-    if (proc.rowState === 'grace_exited') {
+  function setDrawerVisibility(visible) {
+    document.getElementById('drawerBackdrop').classList.toggle('open', visible);
+    const panel = document.getElementById('inspectorDrawer');
+    // Logical closure is immediate even while the same surface is sliding out.
+    panel.inert = !visible;
+    panel.classList.toggle('open', visible);
+    for (const id of ['mainArea', 'navRail']) document.getElementById(id).inert = visible;
+    if (visible) {
+      document.getElementById('drawerBody').scrollTop = 0;
+      panel.focus({ preventScroll: true });
+    }
+  }
+
+  function openInspectorDrawer(proc, triggerEl = null, { tab, readOnly = false, focusGpuPriority = false } = {}) {
+    if (!proc) return false;
+    if (!govReplay() && (!Number.isInteger(proc.pid) || proc.pid <= 0 || !instanceTime(proc.createTime))) {
+      showToast('缺少可靠的进程身份，当前仅能查看列表读数。', 'info');
+      return false;
+    }
+    if (proc.rowState === 'grace_exited' || (!govReplay() && state.terminatedKeys.has(proc.key))) {
       showToast(`进程「${proc.name}」已退出，无法打开操作面板。`, 'warn');
-      return;
+      return false;
     }
 
+    // A rejected target must not disturb another drawer or its subscription.
+    if (tab) state.drawerTab = tab;
     Portal.closeAllPopups({ restoreFocus: false });
     if (triggerEl && !state.selectedKey) {
       state.drawerReturnFocusEl = triggerEl;
@@ -3855,87 +4793,151 @@
     }
 
     if (state.selectedKey !== proc.key) {
+      priorityWrites.clear();
+      priorityRechecks.clear();
       state.drawerRecovery = null;
+      affinityDraft = null;
       state.affinityDraftMask = 0n;
-      state.drawerNetHistory = [];
-      state.drawerNetKey = proc.key;
+      drawerNetwork.retire();
       state.gpuPrevPriority = null;
     }
+    if (state.selectedKey !== proc.key) inspectionLock = '';
+    inspectionIssue = '';
+    readOnlyOrigin = readOnly;
+    state.drawerFocusGpu = focusGpuPriority && !govReplay();
     state.selectedKey = proc.key;
     state.selectedProc = proc;
     state.selectedDetail = null;
+    state.drawerFromHistory = govReplay();
 
-    document.getElementById('drawerBackdrop')?.classList.add('open');
-    document.getElementById('inspectorDrawer')?.classList.add('open');
-    tabCtrls.drawer?.setValue('dtab-' + state.drawerTab);
+    setDrawerVisibility(true);
+    syncTab(tabCtrls.drawer, 'dtab-' + state.drawerTab);
     document.querySelectorAll('.drawer-tab[data-dtab]').forEach(t => {
       t.setAttribute('aria-selected', String(t.dataset.dtab === state.drawerTab));
     });
     updateDrawerHeader(proc);
 
-    Bridge.invoke('process.select', {
-      pid: proc.pid,
-      createTime: normalizeCreateTime(proc.createTime),
-      key: proc.key,
-      networkFocus: currentNetworkFocus()
-    }).catch(() => {});
-
+    if (govReplay()) {
+      renderDrawerTabContent();
+      syncHostViewState();
+      return true;
+    }
     fetchInspectorDetail(proc, { openNotice: true });
     saveWorkspacePatch({ drawerTab: state.drawerTab });
-    syncHostViewState();
+    requestDrawerProjection(proc);
+    return true;
   }
 
   function switchDrawerTab(tab, opts = {}) {
     const norm = ['overview', 'affinity', 'net', 'svc', 'files', 'diag'].includes(tab) ? tab : 'overview';
     const prev = state.drawerTab;
+    if (prev !== norm) document.getElementById('drawerBody').scrollTop = 0;
+    if (norm !== 'overview') state.drawerFocusGpu = false;
     state.drawerTab = norm;
-    tabCtrls.drawer?.setValue('dtab-' + norm);
+    syncTab(tabCtrls.drawer, 'dtab-' + norm);
     document.querySelectorAll('.drawer-tab[data-dtab]').forEach(t => t.setAttribute('aria-selected', String(t.dataset.dtab === norm)));
-    if (norm !== 'net') state.drawerNetHistory = [];
+    if (prev === 'net' && norm !== 'net') drawerNetwork.retire();
     renderDrawerTabContent();
+    if (prev !== norm) {
+      const panel = document.getElementById('drawerBody');
+      // Only deliberate tab changes play this cue. Detail replies, fast
+      // samples and rerendered controls do not own the panel transition.
+      panel.classList.add('pane-arrival');
+      const cue = panel.getAnimations().find(a => a.animationName === 'detail-arrive');
+      if (!cue) panel.classList.remove('pane-arrival');
+      else {
+        cue.currentTime = 0;
+        cue.oncancel = cue.onfinish = () => panel.classList.remove('pane-arrival');
+      }
+    }
     if (!opts.skipSave) saveWorkspacePatch({ drawerTab: norm });
     if (prev !== norm && (prev === 'net' || norm === 'net')) syncHostViewState();
   }
 
-  function closeInspectorDrawer(restoreFocus = false) {
-    const returnEl = state.drawerReturnFocusEl;
+  function closeInspectorDrawer(restoreFocus = false, viewChange = false) {
+    priorityWrites.clear();
+    priorityRechecks.clear();
     const wasNet = state.drawerTab === 'net';
     inspectRequestSeq++;
+    inspectionIssue = inspectionLock = '';
+    readOnlyOrigin = false;
     destroyDrawerSegs();
     state.selectedKey = null;
     state.selectedProc = null;
     state.selectedDetail = null;
+    state.drawerFromHistory = false;
     state.drawerRecovery = null;
     state.drawerFocusGpu = false;
-    state.drawerNetHistory = [];
-    state.drawerNetKey = '';
+    drawerNetwork.retire();
     state.gpuPrevPriority = null;
+    affinityDraft = null;
     state.affinityDraftMask = 0n;
     state.detailLoading = false;
+    setDrawerVisibility(false);
+    if (!viewChange && state.activeView === 'hardware' && gpuCtrl) renderHardwareGpuSection(state.snapshot);
+    // Clearing the live detail may itself replace the GPU action. Resolve its
+    // current same-device/same-lifetime successor before restoring focus.
+    const returnEl = state.drawerReturnFocusEl;
     state.drawerReturnFocusEl = null;
-    document.getElementById('drawerBackdrop')?.classList.remove('open');
-    document.getElementById('inspectorDrawer')?.classList.remove('open');
 
-    Bridge.invoke('process.select', {
-      pid: null,
-      createTime: '',
-      key: null,
-      networkFocus: null
-    }).catch(() => {});
-    if (wasNet || Bridge.hasHost()) syncHostViewState();
-
-    if (restoreFocus && returnEl && typeof returnEl.focus === 'function' && document.contains(returnEl)) {
-      try { returnEl.focus({ preventScroll: true }); } catch (_) {}
+    const syncBeforeReturn = viewSyncSeq;
+    if (restoreFocus && returnEl?._lastProc && state.activeView === 'overview') {
+      restoreProcessRow(returnEl);
+    } else if (restoreFocus && returnEl?._serviceOwner && state.activeView === 'startup') {
+      const owner = returnEl._serviceOwner;
+      const link = Array.from(document.querySelectorAll('#serviceTableBody .service-owner')).find(el =>
+        el._serviceOwner.name === owner.name && sameProcess(el._serviceOwner, owner) && el.getClientRects().length);
+      const available = link && !state.terminatedKeys.has(makeProcessKey(owner.pid, owner.createTime));
+      const target = available ? link : document.getElementById('serviceSearch');
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+    } else if (restoreFocus) {
+      const target = returnEl?.isConnected && returnEl !== document.body &&
+        !returnEl.closest('.view-section:not(.active)') && returnEl.getClientRects().length
+        ? returnEl : document.querySelector('.nav-item[aria-current="page"]');
+      target?.focus({ preventScroll: true });
+      if (document.activeElement !== target) document.getElementById('btnCmdPalette').focus({ preventScroll: true });
     }
+    // Entering a row lock already requested the projection without the drawer.
+    if (!viewChange && syncBeforeReturn === viewSyncSeq && (wasNet || Bridge.hasHost())) syncHostViewState();
   }
 
-  function updateDrawerHeader(p) {
-    const dot = document.getElementById('drawerRiskDot');
-    if (dot) dot.className = `risk-dot risk-${p.riskLevel || 'L0'}`;
+  function inspectedRisk(p, d) {
+    if (p.isSelfOrOwned || d?.isSelfOrOwned || p.isCritical || d?.isCritical ||
+        p.riskLevel === 'L3' || d?.riskLevel === 'L3') return 'L3';
+    // An older host can attach L0 to a placeholder even though no row matched.
+    if (p.projectionPending && (!d?.riskLevel || d.riskLevel === 'L0')) return '未核实';
+    return p.riskLevel || d?.riskLevel || '未核实';
+  }
+
+  function inspectedName(p, d) {
+    return d?.readReason === 'ok' && sameProcess(p, d) && d.name && d.name !== 'PID ' + p.pid ? d.name : '';
+  }
+
+  // The tray sends only PID + creation time. Never replace the selection
+  // object awaited by view.state, or treat a partial read as a live row.
+  function drawerPresentation(p) {
+    const d = state.selectedDetail;
+    if (!p?.projectionPending || !sameProcess(p, d) || govReplay()) return p;
+    return { ...p, name: inspectedName(p, d) || p.name, isSuspended: d.isSuspended === true };
+  }
+
+  function updateDrawerHeader(proc) {
+    const p = drawerPresentation(proc);
     setText('drawerProcName', p.name);
+    const name = document.getElementById('drawerProcName');
+    if (name.title !== p.name) name.title = p.name;
+    if (p.projectionPending) {
+      const exited = p.rowState === 'grace_exited' || state.selectedDetail?.readReason === 'exited';
+      setText('drawerProcSub', 'PID ' + p.pid + (exited ? ' · 已退出' : p.isSuspended ? ' · 已挂起' : ''));
+      return;
+    }
+    const detail = sameProcess(p, state.selectedDetail) ? state.selectedDetail : null;
+    const lv = inspectedRisk(p, detail);
+    const dot = document.getElementById('drawerRiskDot');
+    if (dot) dot.className = `risk-dot risk-${lv}`;
     const tag = document.getElementById('drawerRiskTag');
     if (tag) {
-      const lv = p.riskLevel || 'L0';
       tag.textContent = lv;
       tag.className = `tag mono ${lv === 'L3' ? 'danger' : (lv === 'L2' ? 'warn' : (lv === 'L1' ? 'info' : 'ok'))}`;
     }
@@ -3943,89 +4945,136 @@
     if (!state.snapshot?.isReplay || p.parentPid > 0) subParts.push(`PPID ${p.parentPid}`);
     if (!state.snapshot?.isReplay || p.threads > 0) subParts.push(`${p.threads} 线程`);
     if (!state.snapshot?.isReplay || p.handles > 0) subParts.push(`${p.handles} 句柄`);
-    if (p.isSuspended) subParts.push('已挂起');
+    if (p.rowState === 'grace_exited' || detail?.readReason === 'exited' || detail?.commandLineDenyReason === 'exited') subParts.push('已退出');
+    else if (p.isSuspended) subParts.push('已挂起');
     setText('drawerProcSub', subParts.join(' · '));
   }
 
   function drawerNetReady(snap) {
-    return Boolean(state.isElevated || state.perProcessNetStatus === 'active' || snap?.network?.focus?.etwAvailable);
+    return !govReplay() && snap?.network?.perProcessNetStatus === 'active' &&
+      Boolean(instanceTime(state.selectedProc?.createTime));
+  }
+
+  const drawerNetwork = window.CoreSpecInspectorNet({
+    sameProcess, instanceTime, setText, format: fmtNetRateBytes, labels: NET_DOMAIN_LABELS
+  });
+
+  // Switching the observer's privileges is not a write to the process.
+  // It does restart the observer, so its own instances cannot be handed off.
+  function readSwitchLimit(p) {
+    if (state.elevationCapability === 'standard_user_no_auto_elevate')
+      return '标准账户无法在当前窗口切换为管理员。';
+    const d = protectionDetail(p, state.selectedDetail);
+    if (p.isSelfOrOwned || d?.isSelfOrOwned)
+      return '切换权限会重启核鉴，无法继续跟踪自身进程。';
+    if (p.projectionPending) {
+      // A denied OpenProcess may only echo the identity. Even a successful
+      // inspection doesn't establish the browser tree after a tray trim.
+      if (!sameProcess(p, d) || d.readReason !== 'ok')
+        return '尚未核实这个进程实例，请刷新后重试。';
+      const name = inspectedName(p, d);
+      if (d.isSelfOrOwned == null && (!name || /^(corespec|msedgewebview2)\.exe$/i.test(name)))
+        return '进程归属待确认，取得下一次采样后可再试。';
+    }
+    return '';
+  }
+
+  function commandReason(detail) {
+    return detail?.commandLineDenyReason || (detail?.commandLineAccessDenied ? 'access_denied' : 'none');
+  }
+
+  function commandRetryTarget(p, d) {
+    if (govReplay() || state.detailLoading || !sameProcess(p, d) || p.pid <= 4 ||
+        p.rowState === 'grace_exited' || state.terminatedKeys.has(state.selectedKey)) return false;
+    // A failed refresh retains the last trusted fields. Only the latest
+    // failure can authorize offering a retry, never a stale denial.
+    if (inspectionIssue) return inspectionIssue === 'access_denied';
+    return (!d.readReason || d.readReason === 'ok' || d.readReason === 'access_denied') &&
+      commandReason(d) === 'access_denied';
+  }
+
+  function switchForRead(p, tab) {
+    if (state.elevationInFlight) return;
+    const current = () => {
+      const target = state.selectedProc;
+      if (state.drawerTab !== tab || !sameProcess(p, target)) return false;
+      return tab === 'files' ? commandRetryTarget(target, state.selectedDetail) && !readSwitchLimit(target)
+        : !drawerNetNotice(target, state.snapshot) && !drawerNetReady(state.snapshot);
+    };
+    if (!current()) return;
+    triggerElevatedRelaunch({
+      selectedPid:p.pid, selectedCreateTime:instanceTime(p.createTime), drawerTab:tab,
+      highlightTarget:tab === 'files' ? {kind:'process', id:String(p.pid), label:p.name} : null
+    }, current);
+  }
+
+  function drawerNetNotice(p, snap) {
+    if (govReplay()) return '回放不查询实时连接和网速。';
+    if (!currentNetworkFocus()) return '采样未确认进程身份，无法核对网速。';
+    if (state.isElevated)
+      return snap?.network?.perProcessNetError || '单进程网速尚未就绪，仍可查看连接。';
+    const limit = readSwitchLimit(p);
+    return limit ? '当前可查看连接。' + limit : '';
+  }
+
+  function patchReadSwitch(button) {
+    const busy = state.elevationInFlight;
+    if (button.getAttribute('aria-busy') !== String(busy)) {
+      // Preserve keyboard focus while the native authorization UI is away.
+      button.setAttribute('aria-busy', String(busy));
+      button.setAttribute('aria-disabled', String(busy));
+    }
+    setText(button.id, busy ? '正在授权…' : '切换管理员');
   }
 
   function patchDrawerNetLive(p, snap, allowText = true) {
-    if (!p || state.drawerTab !== 'net') return;
-    const ct = normalizeCreateTime(p.createTime);
-    const focus = snap?.network?.focus;
-    const focusMatch = Boolean(focus && focus.pid === p.pid && (!focus.createTime || !ct || normalizeCreateTime(focus.createTime) === ct));
-    const etwOk = drawerNetReady(snap) && !govReplay();
-    const down = focusMatch && typeof focus.downBytesSec === 'number' ? focus.downBytesSec : (p.netDownBytesSec ?? null);
-    const up = focusMatch && typeof focus.upBytesSec === 'number' ? focus.upBytesSec : (p.netUpBytesSec ?? null);
-    const loop = p.netLoopbackBytesSec ?? null;
-    const total = (typeof down === 'number' && typeof up === 'number') ? (down + up) : (p.netTotalBytesSec ?? null);
-    const unit = state.settings.netRateUnit;
-    const fmt = v => (etwOk && typeof v === 'number' && Number.isFinite(v)) ? fmtNetRateBytes(v, unit) : '—';
-    if (allowText !== false) {
-      setText('dNetTot', fmt(total));
-      setText('dNetDown', fmt(down));
-      setText('dNetUp', fmt(up));
-      setText('dNetLoop', fmt(loop));
+    if (!p || state.drawerTab !== 'net' || !document.getElementById('dNetChartBox')) return;
+    const ended = p.rowState === 'grace_exited';
+    const etwOk = !ended && drawerNetReady(snap);
+    const button = document.getElementById('btnDrawerNetElev');
+    const notice = ended || etwOk ? '' : drawerNetNotice(p, snap);
+    if ((ended || etwOk || notice) && document.activeElement === button)
+      document.getElementById('dtabNet').focus({preventScroll:true});
+    setElHidden(document.getElementById('drawerNetNotice'), ended || etwOk);
+    if (!ended && !etwOk) {
+      setText('drawerNetReason', notice || '当前可查看连接。切换为管理员后可采集单进程网速。');
+      setElHidden(button, Boolean(notice));
+      if (!notice) patchReadSwitch(button);
     }
-    const chartBox = document.getElementById('dNetChartBox');
-    if (chartBox) {
-      chartBox.hidden = !etwOk;
-      if (etwOk) {
-        if (state.drawerNetKey !== p.key) { state.drawerNetKey = p.key; state.drawerNetHistory = []; }
-        const now = snap?.network?.sampledAtMs || Date.now();
-        const lastT = state.drawerNetHistory.at(-1)?.t || 0;
-        if (now > lastT) {
-          state.drawerNetHistory.push({ t: now, d: Number.isFinite(down) ? down : null, u: Number.isFinite(up) ? up : null });
-          while (state.drawerNetHistory.length && now - state.drawerNetHistory[0].t > 65000) state.drawerNetHistory.shift();
-        }
-        const maxY = Math.max(1024, ...state.drawerNetHistory.flatMap(x => [x.d || 0, x.u || 0]));
-        const sp = window.LixingComponents?.sparklinePath;
-        if (sp) {
-          const opts = { width: 360, height: 56, min: 0, max: maxY, from: now - 60000, to: now, maxGapMs: 3500 };
-          document.getElementById('dNetSparkDown')?.setAttribute('d', sp(state.drawerNetHistory.map(x => ({ t: x.t, v: x.d })), opts));
-          document.getElementById('dNetSparkUp')?.setAttribute('d', sp(state.drawerNetHistory.map(x => ({ t: x.t, v: x.u })), opts));
-        }
-        setText('dNetPeakLbl', `峰值 ${fmtNetRateBytes(maxY, unit)} · 实线下行 / 虚线上行`);
-      }
+    drawerNetwork.patch(p, snap, state.selectedDetail, etwOk, state.settings.netRateUnit, allowText, state.backendPaused);
+  }
+
+  function patchDrawerRates(p, allowText) {
+    const cpu = document.getElementById('dLiveCpuBar');
+    const io = document.getElementById('dLiveIoBar');
+    if (!cpu || !io) return;
+    const pending = p.ratesPending === true;
+    if (allowText) {
+      setText('dLiveCpu', pending ? '—' : `${(p.cpuPct || 0).toFixed(2)}% (${(p.equivCores || 0).toFixed(2)} 核)`);
+      setText('dLiveCpuUtil', pending ? '—' : cpuPercent(p.cpuUtilityPct));
+      setText('dLiveIo', pending ? '读 — / 写 —' : `读 ${(p.ioReadMbSec || 0).toFixed(2)} / 写 ${(p.ioWriteMbSec || 0).toFixed(2)} MiB/s`);
     }
-    const tbody = document.getElementById('dNetConnBody');
-    if (!tbody) return;
-    const liveConns = (snap?.network?.connections || []).filter(c => c.pid === p.pid);
-    const conns = liveConns.length || focusMatch ? liveConns : (state.selectedDetail?.connections || []);
-    setText('dNetConnCount', `活跃网络连接 (${conns.length})`);
-    if (!conns.length) {
-      tbody.innerHTML = '<tr><td colspan="6" class="lx-table__empty">当前无活跃网络连接</td></tr>';
-      return;
-    }
-    tbody.innerHTML = conns.slice(0, 80).map(c => `<tr>
-      <td class="mono">${esc(c.protocol || '-')}</td>
-      <td><span class="tag ${c.domain === 'WAN' ? 'warn' : 'info'}">${esc(NET_DOMAIN_LABELS[c.domain] || c.domain || '-')}</span></td>
-      <td class="mono">${esc(c.state || '-')}</td>
-      <td class="lx-table__num mono">${etwOk && typeof c.downBytesSec === 'number' ? esc(fmtNetRateBytes(c.downBytesSec, unit)) : '—'}</td>
-      <td class="lx-table__num mono">${etwOk && typeof c.upBytesSec === 'number' ? esc(fmtNetRateBytes(c.upBytesSec, unit)) : '—'}</td>
-      <td class="mono">${esc(c.localAddress || '')}:${c.localPort || 0} → ${esc(c.remoteAddress || '*')}${c.remotePort ? ':' + c.remotePort : ''}</td>
-    </tr>`).join('');
+    setElHidden(cpu, pending);
+    setElHidden(io, pending);
+    quantizeMeter(cpu, pending ? 0 : (p.cpuPct || 0) / 100, '_qMeter');
+    quantizeMeter(io, pending ? 0 : logScaleDiskMb((p.ioReadMbSec || 0) + (p.ioWriteMbSec || 0)), '_qMeter');
   }
 
   function patchOpenDrawerLiveNumbers(p, allowText = true, snap = state.snapshot) {
     if (!p) return;
+    if (state.drawerTab === 'net') patchDrawerNetLive(p, snap, allowText);
+    if (p.projectionPending) return;
     if (allowText !== false) {
       updateDrawerHeader(p);
-      setText('dLiveCpu', `${(p.cpuPct || 0).toFixed(2)}% (${(p.equivCores || 0).toFixed(2)} 核)`);
       setText('dLiveWs', `${fmtMb(p.privateWsMb)} · 提交 ${fmtMb(p.commitMb)}`);
-      setText('dLiveIo', `读 ${(p.ioReadMbSec || 0).toFixed(2)} / 写 ${(p.ioWriteMbSec || 0).toFixed(2)} MB/s`);
-      const netOk = drawerNetReady(snap) && !govReplay();
+      const netOk = drawerNetReady(snap);
       const totNet = (p.netDownBytesSec || 0) + (p.netUpBytesSec || 0);
       setText('dLiveNet', netOk ? `${fmtNetRateBytes(totNet, state.settings.netRateUnit)} · 详情 →` : '— · 查看连接 →');
     }
-    quantizeMeter(document.getElementById('dLiveCpuBar'), (p.cpuPct || 0) / 100, '_qMeter');
+    patchDrawerRates(p, allowText);
     const hostMb = Math.max(1024, (snap?.memory?.physicalTotalGb || 16) * 1024);
     quantizeMeter(document.getElementById('dLiveWsBar'), Math.min(1, (p.privateWsMb || 0) / Math.min(hostMb, 8192)), '_qMeter');
-    quantizeMeter(document.getElementById('dLiveIoBar'), logScaleDiskMb((p.ioReadMbSec || 0) + (p.ioWriteMbSec || 0)), '_qMeter');
     quantizeMeter(document.getElementById('dLiveNetBar'), drawerNetReady(snap) ? logScaleNetBytes((p.netDownBytesSec || 0) + (p.netUpBytesSec || 0)) : 0, '_qMeter');
-    if (state.drawerTab === 'net') patchDrawerNetLive(p, snap, allowText);
   }
 
   function bindHoldButton(btn, holdMs, onComplete) {
@@ -4033,23 +5082,29 @@
     let raf = 0;
     let start = 0;
     const bar = btn.querySelector('.hold-progress');
+    const owner = state.selectedKey;
 
     const cancel = () => {
       if (raf) cancelAnimationFrame(raf);
       raf = 0;
-      if (bar) bar.style.width = '0%';
+      window.removeEventListener('blur', cancel);
+      document.removeEventListener('visibilitychange', cancel);
+      if (bar) bar.style.transform = 'scaleX(0)';
     };
 
     const startHold = () => {
-      if (btn.disabled || raf) return;
+      if (btn.disabled || btn.hasAttribute('aria-busy') || raf || !owner) return;
+      window.addEventListener('blur', cancel);
+      document.addEventListener('visibilitychange', cancel);
       start = performance.now();
       const tick = (now) => {
-        if (btn.disabled) {
+        if (btn.disabled || btn.hasAttribute('aria-busy') || !btn.isConnected || state.selectedKey !== owner ||
+            state.drawerTab !== 'overview' || govReplay() || document.hidden) {
           cancel();
           return;
         }
         const pct = Math.min(1, (now - start) / holdMs);
-        if (bar) bar.style.width = `${(pct * 100).toFixed(1)}%`;
+        if (bar) bar.style.transform = 'scaleX(' + pct.toFixed(3) + ')';
         if (pct >= 1) {
           cancel();
           onComplete();
@@ -4089,45 +5144,143 @@
     `;
   }
 
+  function renderHistoryDrawer(body, proc) {
+    state.drawerFromHistory = true;
+    const frame = state.snapshot;
+    const ready = frame?.isReplay && (!state.replayTimestampMs || frame.timestampMs === state.replayTimestampMs);
+    const row = ready && (frame.selectedProcess?.key === proc.key
+      ? frame.selectedProcess : frame.processes?.find(p => p.key === proc.key));
+    setText('drawerProcName', proc.name);
+    setText('drawerProcSub', 'PID ' + proc.pid + ' · ' + (ready ? window.CoreSpecHistory.timeLabel(frame) : '正在定位历史采样'));
+    if (!row) {
+      body.innerHTML = '<div class="inline-guide-bar">' +
+        (ready ? '这次采样没有记录该进程。历史仅保留部分进程，不能据此判定它已退出。' : '正在读取历史采样…') + '</div>';
+      return;
+    }
+    const items = [
+      ['CPU 时间', row.ratesPending ? '—' : row.cpuPct.toFixed(2) + '%'],
+      ['等效核心', row.ratesPending ? '—' : row.equivCores.toFixed(2)],
+      ['估算效用', row.ratesPending ? '—' : cpuPercent(row.cpuUtilityPct), utilityExplanation],
+      ['专用工作集', fmtMb(row.privateWsMb)],
+      ['虚拟提交', fmtMb(row.commitMb)],
+      ['提交倍率', fmtCommitRatio(row.commitRatio)],
+      ['非环回收发', getProcessReplayNetFlags(frame).replayNetRecorded && normalizeCreateTime(row.createTime)
+        ? fmtNetRateBytes(row.netDownBytesSec + row.netUpBytesSec) : '未记录'],
+      ['读取', row.ratesPending ? '—' : row.ioReadMbSec.toFixed(2) + ' MiB/s'],
+      ['写入', row.ratesPending ? '—' : row.ioWriteMbSec.toFixed(2) + ' MiB/s'],
+      ['线程', row.threads], ['句柄', row.handles]
+    ];
+    body.innerHTML = '<div class="inline-guide-bar">历史快照 · 只读，返回现场后可查看详情和操作。</div>' +
+      '<div class="kv-grid">' + items.map(([label, value, hint]) =>
+        '<div class="kv-box"' + (hint ? ' title="' + esc(hint) + '"' : '') +
+        '><div class="kv-label">' + label + '</div><div class="kv-val mono">' +
+        esc(String(value)) + '</div></div>').join('') + '</div>' +
+      (row.description ? '<p class="mono">' + esc(row.description) + '</p>' : '');
+  }
+
   function renderDrawerTabContent() {
+    const body = document.getElementById('drawerBody');
+    const active = document.activeElement;
+    const sameOwner = body?.dataset.ownerKey === state.selectedKey;
+    const inside = sameOwner && body?.contains(active);
+    const group = inside && active.closest('#drawerPriorityCard .prio-group')?.id;
+    const grid = inside && active.closest('#softSets, #affGrid')?.id;
+    const cell = grid && (active.dataset.coreKey ? '[data-core-key="' + CSS.escape(active.dataset.coreKey) + '"]' :
+      active.dataset.preset ? '[data-preset="' + CSS.escape(active.dataset.preset) + '"]' : '');
+    if (body) body.dataset.ownerKey = state.selectedKey || '';
+    renderDrawerBody(sameOwner);
+    // Keep keyboard navigation in the inspector if the focused control was
+    // rebuilt, disabled or removed. Never pull focus back from another view.
+    if (!inside || document.activeElement !== document.body || !state.selectedKey) return;
+    const host = group && document.getElementById(group);
+    const candidates = [
+      host && host.querySelector('[data-pending], [aria-checked="true"]'),
+      host && host.querySelector('[tabindex="0"], button:enabled'),
+      cell && document.getElementById(grid)?.querySelector(cell),
+      active.id && document.getElementById(active.id),
+      active.id === 'btnDrawerCmdElev' && document.getElementById('dtabFiles'),
+      document.getElementById('copyScheduling'), document.getElementById('copyAffinity'),
+      document.getElementById('btnRefreshDrawer'),
+      document.getElementById('btnCloseDrawer'), document.getElementById('inspectorDrawer')
+    ];
+    for (const el of candidates) {
+      if (!el || el.disabled || !el.getClientRects().length) continue;
+      el.focus({ preventScroll: true });
+      if (document.activeElement !== el) continue;
+      if (body.contains(el)) el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+      break;
+    }
+  }
+
+  function renderDrawerBody(sameOwner) {
     destroyDrawerSegs();
     const body = document.getElementById('drawerBody');
-    const p = state.selectedProc;
+    const p = drawerPresentation(state.selectedProc);
     const d = state.selectedDetail;
     if (!body || !p) return;
 
-    const isExited = p.rowState === 'grace_exited' || d?.commandLineDenyReason === 'exited';
     const isReplay = govReplay();
-    const isL3 = !isReplay && Boolean(procGuard(p, d));
-    const ctrlDisabled = isL3 || isReplay;
-    const needHold = !ctrlDisabled && (p.riskLevel === 'L1' || p.riskLevel === 'L2');
-
-    const replayGuardHtml = isReplay
-      ? `<div class="inline-guide-bar" style="border-left-color:var(--warning);">
-           <span>当前展示为 ${state.replayOffsetSec} 秒前历史回放态，实时进程控制按钮已禁用；返回实时后再操作</span>
-         </div>`
-      : '';
+    const detailOnly = p.projectionPending && p.projectionMissing && sameProcess(p, d);
+    for (const id of ['drawerTabs', 'drawerRiskTag', 'drawerRiskDot']) {
+      document.getElementById(id).hidden = isReplay || Boolean(p.projectionPending && !(detailOnly && id === 'drawerTabs'));
+    }
+    body.setAttribute('aria-busy', String(!isReplay && state.detailLoading));
+    const refresh = document.getElementById('btnRefreshDrawer');
+    const retired = p.rowState === 'grace_exited' || state.terminatedKeys.has(p.key);
+    if ((isReplay || retired) && document.activeElement === refresh)
+      document.getElementById('btnCloseDrawer').focus({ preventScroll:true });
+    refresh.hidden = isReplay;
+    refresh.disabled = retired;
+    // The last confirmed detail can survive a failed refresh. Never make it
+    // look current on another tab, even if no privilege switch is possible.
+    const stale = !retired && !isReplay && inspectionIssue && sameProcess(p, d);
+    const reason = inspectionIssue === 'access_denied' ? '系统拒绝本次读取' : reasonText(inspectionIssue);
+    const staleNotice = stale ? reason + '，进程详情保留上次读数。' : '';
+    setText('drawerReadStatus', staleNotice);
+    setElHidden(document.getElementById('drawerReadStatus'), !stale);
+    if (isReplay) {
+      renderHistoryDrawer(body, p);
+      return;
+    }
+    if (p.projectionPending && !detailOnly) {
+      const message = p.rowState === 'grace_exited' ? '该进程实例已退出。' :
+        p.projectionMissing && !state.detailLoading ? (inspectionIssue ? reasonText(inspectionIssue) + '。' : '') +
+          '当前采样没有匹配的进程实例。可点右上角刷新，再次核对。' : '';
+      body.innerHTML = message ? `<div class="inline-guide-bar" role="status">${message}</div>` :
+        renderDrawerLoadingSkeleton('正在核对进程实例、占用和保护状态…');
+      return;
+    }
+    const isExited = p.rowState === 'grace_exited' || d?.readReason === 'exited' || d?.commandLineDenyReason === 'exited';
+    const guard = procGuard(p, d);
+    const ctrlDisabled = Boolean(guard) || !d;
+    const permanentBlocked = window.CoreSpecRuleEditor.isProtectedName(p.name);
+    const permanentNote = permanentBlocked ? '<div class="card-sub">该名称受保护，不能保存永久规则。</div>' : '';
+    // A mismatched reply cannot supply a path. Only an empty editor remains
+    // available, and only for a previously verified ordinary row.
+    const blankDraft = inspectionIssue === 'detail_mismatch' && inspectionLock === reasonText(inspectionIssue) && !readOnlyOrigin &&
+      p.riskLevel === 'L0' && !p.isCritical && !p.isSelfOrOwned && !p.projectionPending &&
+      !isExited && !state.terminatedKeys.has(p.key) && p.pid > 4;
+    const eco = d?.isEcoMode;
+    const ecoText = typeof eco === 'boolean' ? (eco ? '已开启' : '已关闭') : missingRead(d, 'isEcoMode');
+    const boostText = readSwitch(d, 'priorityBoostDisabled', true);
+    const readNotice = guard
+      ? `<div class="inspect-readonly-note"><b>只读</b><span>${esc(guard)}${detailOnly ? ' · 缺少占用快照' : ''}</span></div>`
+      : inspectionIssue ? `<div class="inspect-readonly-note"><span>详情${esc(reasonText(inspectionIssue))}，可刷新重试。</span></div>` : '';
+    const needHold = !ctrlDisabled && [p.riskLevel, d?.riskLevel].some(level => level === 'L1' || level === 'L2');
     const drawerRecSlotHtml = '<div class="lx-status elev-recovery-bar" id="drawerRecoveryBar" role="alert" hidden></div>';
     const loadingBoxHtml = (state.detailLoading && !d)
       ? renderDrawerLoadingSkeleton('正在读取进程权限、线程、连接与命令行详情...')
       : '';
 
     if (state.drawerTab === 'overview') {
-      const l3Notice = isExited
-        ? '该进程已退出，操作按钮已禁用。'
-        : (p.isSelfOrOwned
-          ? '核鉴自身及界面子进程，已锁定禁止挂起或结束。'
-          : '系统核心进程，已锁定禁止挂起或结束，避免系统失稳。');
-
       body.innerHTML = `
-        ${replayGuardHtml}
         ${drawerRecSlotHtml}
         ${loadingBoxHtml}
         <div class="kv-grid">
           <div class="kv-box drawer-kpi-box">
-            <div class="drawer-kpi-head">${METER_SVG_CPU}<span>处理器占用与等效核</span></div>
-            <div class="kv-val mono" id="dLiveCpu">${(p.cpuPct || 0).toFixed(2)}% (${(p.equivCores || 0).toFixed(2)} 核)</div>
-            <div class="lx-meter-track"><div class="lx-meter-fill" id="dLiveCpuBar" style="--lx-meter-fill-color:var(--viz-cpu-p);transform:scaleX(${clamp((p.cpuPct || 0) / 100, 0, 1).toFixed(3)})"></div></div>
+            <div class="drawer-kpi-head">${METER_SVG_CPU}<span title="${utilityExplanation}">CPU 时间 · 估算效用 <span id="dLiveCpuUtil"></span></span></div>
+            <div class="kv-val mono" id="dLiveCpu"></div>
+            <div class="lx-meter-track"><div class="lx-meter-fill" id="dLiveCpuBar" style="--lx-meter-fill-color:var(--viz-cpu-p)"></div></div>
           </div>
           <div class="kv-box drawer-kpi-box">
             <div class="drawer-kpi-head">${METER_SVG_MEM}<span>物理内存 · 虚拟提交</span></div>
@@ -4136,24 +5289,24 @@
           </div>
           <div class="kv-box drawer-kpi-box">
             <div class="drawer-kpi-head">${METER_SVG_DISK}<span>磁盘 / 文件读写</span></div>
-            <div class="kv-val mono" id="dLiveIo">读 ${(p.ioReadMbSec || 0).toFixed(2)} / 写 ${(p.ioWriteMbSec || 0).toFixed(2)} MB/s</div>
-            <div class="lx-meter-track"><div class="lx-meter-fill" id="dLiveIoBar" style="--lx-meter-fill-color:var(--viz-disk-read);transform:scaleX(${logScaleDiskMb((p.ioReadMbSec || 0) + (p.ioWriteMbSec || 0)).toFixed(3)})"></div></div>
+            <div class="kv-val mono" id="dLiveIo"></div>
+            <div class="lx-meter-track"><div class="lx-meter-fill" id="dLiveIoBar" style="--lx-meter-fill-color:var(--viz-disk-read)"></div></div>
           </div>
           <button type="button" class="kv-box drawer-kpi-box" id="dKpiNetJump" style="text-align:left;cursor:pointer;" title="点击打开进程网络与连接详情">
             <div class="drawer-kpi-head">${METER_SVG_NET}<span>网络</span></div>
-            <div class="kv-val mono" id="dLiveNet">${drawerNetReady(state.snapshot) && !isReplay ? `${fmtNetRateBytes((p.netDownBytesSec || 0) + (p.netUpBytesSec || 0), state.settings.netRateUnit)} · 详情 →` : '— · 查看连接 →'}</div>
-            <div class="lx-meter-track"><div class="lx-meter-fill" id="dLiveNetBar" style="--lx-meter-fill-color:var(--accent);transform:scaleX(${drawerNetReady(state.snapshot) && !isReplay ? logScaleNetBytes((p.netDownBytesSec || 0) + (p.netUpBytesSec || 0)).toFixed(3) : '0'})"></div></div>
+            <div class="kv-val mono" id="dLiveNet">${drawerNetReady(state.snapshot) ? `${fmtNetRateBytes((p.netDownBytesSec || 0) + (p.netUpBytesSec || 0), state.settings.netRateUnit)} · 详情 →` : '— · 查看连接 →'}</div>
+            <div class="lx-meter-track"><div class="lx-meter-fill" id="dLiveNetBar" style="--lx-meter-fill-color:var(--accent);transform:scaleX(${drawerNetReady(state.snapshot) ? logScaleNetBytes((p.netDownBytesSec || 0) + (p.netUpBytesSec || 0)).toFixed(3) : '0'})"></div></div>
           </button>
         </div>
-        ${isL3 ? `<div class="code-box" style="border-color:var(--danger);color:var(--danger);">${esc(l3Notice)}</div>` : ''}
-        <div class="card" style="padding:10px 12px;">
+        ${readNotice}
+        <div id="drawerActions" class="card" style="padding:10px 12px;">
           <div class="card-title" style="font-size:12.5px;">进程操作</div>
           <div class="card-sub">操作前会核对进程启动时间，防止误操作同名新进程</div>
           <div class="action-grid" style="margin-top:6px;">
             <button type="button" class="tool-btn" id="actSuspend" ${ctrlDisabled ? 'disabled' : ''}>${p.isSuspended ? '▶ 恢复运行' : '❚❚ 挂起试探（可逆）'}</button>
-            <button type="button" class="tool-btn" id="actEco" ${ctrlDisabled ? 'disabled' : ''}>${p.isEcoMode ? '关闭效率模式' : '开启效率模式'}</button>
+            <button type="button" class="tool-btn" id="actEco" ${ctrlDisabled || typeof eco !== 'boolean' ? 'disabled' : ''}>${typeof eco !== 'boolean' ? '效率模式待核实' : eco ? '关闭效率模式' : '开启效率模式'}</button>
             <button type="button" class="tool-btn" id="actTrim" ${ctrlDisabled ? 'disabled' : ''}>立即修剪工作集</button>
-            ${p.riskLevel === 'L1' && !isExited ? `<button type="button" class="tool-btn primary" id="actRestartExplorer" style="grid-column:1/-1;" ${isReplay ? 'disabled' : ''}>↻ 安全重启桌面外壳 (explorer.exe)</button>` : ''}
+            ${p.riskLevel === 'L1' && !isExited ? `<button type="button" class="tool-btn primary" id="actRestartExplorer" style="grid-column:1/-1;" ${ctrlDisabled ? 'disabled' : ''}>↻ 安全重启桌面外壳 (explorer.exe)</button>` : ''}
             <button type="button" class="tool-btn danger ${needHold ? 'hold-btn' : ''}" id="actKill" ${ctrlDisabled ? 'disabled' : ''}>
               <span class="hold-progress"></span>
               <span>${needHold ? '长按 1.2 秒结束进程' : '结束进程'}</span>
@@ -4165,21 +5318,42 @@
           </div>
           <div class="card-sub">命中永久规则</div>
           <div class="gov-buttons gov-note" id="drawerRules"></div>
+          ${permanentNote}
           <div class="gov-buttons">
-            <button type="button" class="tool-btn" id="saveInstance" ${ctrlDisabled || !d ? 'disabled' : ''}>保存当前配置为永久规则</button>
+            <button type="button" class="tool-btn" id="saveInstance" ${permanentBlocked || ctrlDisabled || !d || state.detailLoading ? 'disabled' : ''}>保存为同名永久规则</button>
+            <button type="button" class="tool-btn" id="newPathRule" ${permanentBlocked || (ctrlDisabled && !blankDraft) ? 'disabled' : ''}>按路径新建…</button>
             <button type="button" class="tool-btn" id="manageRules">前往规则管理</button>
           </div>
         </div>
-        <div class="card" style="padding:10px 12px;display:flex;flex-direction:column;gap:10px;" id="drawerPriorityCard">
+        <div class="card inspect-priority" id="drawerPriorityCard">
+          <div class="inspect-priority-title"><strong>调度状态</strong><button type="button" id="copyScheduling" class="tool-btn">复制读数</button></div>
           <div class="prio-group" id="drawerCpuPrioGroup"></div>
           <div class="prio-group" id="drawerIoPrioGroup"></div>
           <div class="prio-group" id="drawerMemPrioGroup"></div>
           <div class="prio-group" id="drawerGpuPrioGroup"></div>
-          <div class="gov-tools"><span>动态优先级提升 · ${d?.priorityBoostDisabled == null ? '未知' : d.priorityBoostDisabled ? '已关闭' : '已开启'}</span>
+          <div class="inspect-modes"><span>效率模式 · ${esc(ecoText)}</span><span>动态优先级提升 · ${esc(boostText)}</span></div>
+          <div class="gov-tools">
           <button type="button" class="tool-btn" id="actBoost" ${ctrlDisabled || d?.priorityBoostDisabled == null ? 'disabled' : ''}>切换动态提升</button></div>
         </div>
       `;
 
+      if (detailOnly) body.querySelector('.kv-grid').remove();
+      else patchDrawerRates(p, true);
+      const priorityCard = document.getElementById('drawerPriorityCard');
+      priorityCard.dataset.key = p.key;
+      if (guard) {
+        priorityCard.classList.add('inspect-priority-readonly');
+        const actions = document.getElementById('drawerActions');
+        actions.before(priorityCard);
+        actions.classList.add('inspect-disabled-actions');
+      }
+      document.getElementById('copyScheduling').onclick = () => {
+        const lines = Array.from(priorityCard.querySelectorAll('.prio-group-head'),
+          head => head.firstElementChild.textContent + '：' + head.lastElementChild.textContent);
+        const note = staleNotice ? [staleNotice] : inspectionIssue && guard ? [guard] : [];
+        copyTextWithToast([`${p.name} · PID ${p.pid}`, ...note, ...lines, '效率模式：' + ecoText,
+          '动态优先级提升：' + boostText].join('\n'));
+      };
       populateRecoveryBar(document.getElementById('drawerRecoveryBar'), state.drawerRecovery);
 
       const handleDrawerControlOutcome = (res) => {
@@ -4221,52 +5395,60 @@
         return false;
       };
 
-      const runCtrl = (cmd, payload) => {
-        if (procGuard(p, d)) return showToast(procGuard(p, d), 'warn');
-        const isTermination = cmd === 'process.terminate' || cmd === 'process.terminateTree' || cmd === 'process.restartExplorer';
-        const ctrlPromise = Bridge.invoke(cmd, payload).then(res => {
-          showToast(res.message || (res.ok ? '操作成功' : res.errorCode), res.ok ? (res.data?.downgraded ? 'warn' : 'ok') : 'err');
+      const runCtrl = (cmd, payload, { restoringGpu = false } = {}) => {
+        if (!sameProcess(p, state.selectedProc) || d !== state.selectedDetail) return;
+        const guard = procGuard(state.selectedProc, d);
+        if (guard) return showToast(guard, 'warn');
+        if (cmd === 'process.setGpuPriority' && (d?.gpuPriorityReadOnly || !d)) return;
+        if (processActions.pending(cmd, p)) return;
+        const isTermination = processActions.terminating(cmd);
+        const request = inspectRequestSeq;
+        const group = priorityGroups[cmd];
+        const write = group && beginPriorityWrite(group, payload.level ?? payload.priority);
+        if (group && !write) return;
+        const ctrlPromise = processActions.submit(cmd, payload).then(res => {
+          const currentRequest = group ? finishPriorityWrite(group, write) : request === inspectRequestSeq;
+          const stillCurrent = currentRequest && sameProcess(p, state.selectedProc) && !govReplay();
+          // A submitted SET whose GET failed isn't a rejected SET. A bridge
+          // timeout also leaves the outcome unknown. Never retry the write.
+          const uncertain = group && ['READBACK_UNVERIFIED', 'TIMEOUT'].includes(res.errorCode);
+          if (stillCurrent && group && (res.ok || uncertain))
+            recordPriorityReadback(cmd, p, res, restoringGpu);
+          const origin = !sameProcess(p, state.selectedProc) ? `${p.name} · PID ${p.pid}：` : '';
+          const tone = uncertain || res.errorCode === 'TIMEOUT' || (res.ok && (res.data?.downgraded || res.data?.readbackVerified === false))
+            ? 'warn' : res.ok ? 'ok' : 'err';
+          showToast(origin + (res.message || (res.ok ? '操作成功' : res.errorCode)), tone);
           if (!res.ok) {
-            handleDrawerControlOutcome(res);
+            if (uncertain && stillCurrent) refreshSelectedDrawerDetail();
+            else if (!acknowledgeExit(p, res.errorCode) && stillCurrent) handleDrawerControlOutcome(res);
             return res;
           }
 
-          if (res.data?.downgraded === true) {
+          if (stillCurrent && res.data?.downgraded === true) {
             handleDrawerControlOutcome(res);
-          } else {
+          } else if (stillCurrent) {
             state.drawerRecovery = null;
             populateRecoveryBar(document.getElementById('drawerRecoveryBar'), null);
           }
 
           if (isTermination) {
-            state.terminatedKeys.add(p.key);
-            state.lockedOrderKeys = state.lockedOrderKeys.filter(k => k !== p.key);
-            const entry = rowDomMap.get(p.key);
-            if (entry && entry.tr.parentNode) entry.tr.parentNode.removeChild(entry.tr);
-            rowDomMap.delete(p.key);
-            deleteHeatRow('proc', p.key);
-            if (state.selectedKey === p.key) closeInspectorDrawer(false);
-            syncHostViewState({ resetStabilizer: true });
+            applyTermination(p);
           } else {
-            const ctKey = normalizeCreateTime(p.createTime);
             if (cmd === 'process.suspend') {
               p.isSuspended = true;
-              if (state.selectedProc && state.selectedProc.key === p.key) state.selectedProc.isSuspended = true;
+              if (!govReplay() && sameProcess(p, state.selectedProc)) state.selectedProc.isSuspended = true;
               syncLocalSuspendedLedger(p, true);
             } else if (cmd === 'process.resume') {
               p.isSuspended = false;
-              if (state.selectedProc && state.selectedProc.key === p.key) state.selectedProc.isSuspended = false;
+              if (!govReplay() && sameProcess(p, state.selectedProc)) state.selectedProc.isSuspended = false;
               syncLocalSuspendedLedger(p, false);
             } else if (cmd === 'process.setEcoMode') {
               p.isEcoMode = Boolean(payload.enable);
-              if (state.selectedProc && state.selectedProc.key === p.key) state.selectedProc.isEcoMode = p.isEcoMode;
-            } else if (cmd === 'process.setPriority' && state.selectedKey === p.key && state.selectedDetail) {
-              const priMap = { idle: '低 / 效率', below_normal: '低于标准', normal: '标准', above_normal: '高于标准', high: '高' };
-              state.selectedDetail.priorityName = priMap[payload.level] || PRIORITY_LABELS[payload.level] || state.selectedDetail.priorityName;
+              if (!govReplay() && sameProcess(p, state.selectedProc)) state.selectedProc.isEcoMode = p.isEcoMode;
             }
 
-            if (state.selectedKey === p.key) {
-              updateDrawerHeader(p);
+            if (stillCurrent) {
+              updateDrawerHeader(state.selectedProc);
               refreshSelectedDrawerDetail();
             }
             syncHostViewState();
@@ -4279,17 +5461,18 @@
 
       document.getElementById('dKpiNetJump')?.addEventListener('click', () => switchDrawerTab('net'));
       bindAdvanced(body, p, d, ctrlDisabled, runCtrl);
+      syncActionButtons();
       const ct = normalizeCreateTime(p.createTime);
       const btnSusp = document.getElementById('actSuspend');
       if (btnSusp && !ctrlDisabled) {
         btnSusp.addEventListener('click', () => runCtrl(p.isSuspended ? 'process.resume' : 'process.suspend', { pid: p.pid, createTime: ct, name: p.name }));
       }
       const btnEco = document.getElementById('actEco');
-      if (btnEco && !ctrlDisabled) {
-        btnEco.addEventListener('click', () => runCtrl('process.setEcoMode', { pid: p.pid, createTime: ct, name: p.name, enable: !p.isEcoMode }));
+      if (btnEco && !ctrlDisabled && typeof eco === 'boolean') {
+        btnEco.addEventListener('click', () => runCtrl('process.setEcoMode', { pid: p.pid, createTime: ct, name: p.name, enable: !eco }));
       }
       const btnExp = document.getElementById('actRestartExplorer');
-      if (btnExp && !isExited && !isReplay) {
+      if (btnExp && !ctrlDisabled) {
         btnExp.addEventListener('click', () => runCtrl('process.restartExplorer', { pid: p.pid, createTime: ct }));
       }
 
@@ -4305,7 +5488,6 @@
     } else if (state.drawerTab === 'affinity') {
       if (state.detailLoading && !d) {
         body.innerHTML = `
-          ${replayGuardHtml}
           ${drawerRecSlotHtml}
           ${renderDrawerLoadingSkeleton('正在读取处理器亲和性掩码...')}
         `;
@@ -4316,27 +5498,56 @@
       const topo = getNormalizedTopology();
       const cores = state.snapshot?.cpu?.cores || [];
       const coreCount = topo.length || cores.length;
-      const mask = state.affinityDraftMask || parseBigIntSafe(d?.affinityMask);
+      const validDetail = sameProcess(p, d);
+      if (validDetail && !ownsAffinityDraft(affinityDraft)) {
+        const ids = readCpuSets(d);
+        state.affinityDraftMask = parseBigIntSafe(d.affinityMask);
+        affinityDraft = { key:p.key, pid:p.pid, createTime:normalizeCreateTime(p.createTime),
+          mask:state.affinityDraftMask, ids, appliedIds:ids, mode:'custom', version:0 };
+      }
+      const draft = affinityDraft;
+      const measured = parseBigIntSafe(d?.affinityMask);
       const sysMask = parseBigIntSafe(d?.systemAffinityMask);
-      const maskUnavailable = d && mask === 0n && sysMask === 0n;
-      const affDisabled = ctrlDisabled || maskUnavailable || !d;
+      const maskUnavailable = !validDetail || !measured || !sysMask;
+      const groupUnknown = !maskUnavailable && !singleMaskGroup(topo, measured | sysMask);
+      const affDisabled = ctrlDisabled || maskUnavailable || groupUnknown;
+      const mask = affDisabled ? measured : state.affinityDraftMask || measured;
+      const displayMask = value => value > 0n ? '0x' + value.toString(16).toUpperCase() : missingRead(d, 'affinityMask');
+      const setIds = validDetail ? readCpuSets(d) : null;
 
       body.innerHTML = `
-        ${replayGuardHtml}
         ${drawerRecSlotHtml}
+        ${readNotice}
+        ${permanentNote}
         <div class="card" id="softSets"></div>
         <div class="card">
           <div class="card-title">CPU 硬亲和性 · 强制核心掩码</div>
           <div class="card-sub">硬亲和性优先级高于 CPU Sets 软亲和性。</div>
-          ${maskUnavailable ? '<div class="code-box" style="border-color:var(--warning);color:var(--warning);">受权限或系统保护限制，当前无法读取或修改此进程的处理器亲和性掩码。</div>' : ''}
-          <div class="card-sub">当前共 ${coreCount} 个逻辑核心；系统允许掩码 <span class="mono">0x${sysMask.toString(16).toUpperCase()}</span>，当前设定 <span class="mono" id="affMaskLabel">0x${mask.toString(16).toUpperCase()}</span></div>
+          ${groupUnknown ? '<div class="code-box">单个掩码无法确认处理器组，可查看 CPU Sets。</div>' : ''}
+          <div class="card-sub">共 ${coreCount} 个逻辑核心 · 系统允许 <span class="mono">${esc(displayMask(sysMask))}</span></div>
+          <div class="card-sub">${affDisabled ? '当前掩码' : '当前选择'} <span class="mono" id="affMaskLabel">${esc(displayMask(mask))}</span>${!affDisabled && draft?.maskUnverified ? ' · 提交后未核验' : ''}</div>
           <div class="cp-host" id="affGrid"></div>
           <div class="gov-buttons">
             <button type="button" class="tool-btn primary" id="affApply" ${affDisabled ? 'disabled' : ''}>应用设定</button>
-            <button type="button" class="tool-btn" id="saveHardMask" ${affDisabled ? 'disabled' : ''}>保存硬掩码为永久规则</button>
+            <button type="button" class="tool-btn" id="saveHardMask" ${permanentBlocked || affDisabled ? 'disabled' : ''}>保存硬掩码到同名规则</button>
           </div>
         </div>
       `;
+
+      const note = body.querySelector('.inspect-readonly-note');
+      if (note && ctrlDisabled && validDetail) {
+        const copy = document.createElement('button');
+        copy.type = 'button';
+        copy.id = 'copyAffinity';
+        copy.className = 'tool-btn';
+        copy.textContent = '复制读数';
+        copy.onclick = () => copyTextWithToast([
+          p.name + ' · PID ' + p.pid, ...(staleNotice ? [staleNotice] : []),
+          'CPU Sets ID：' + (setIds ? setIds.join(', ') || '未绑定' : missingRead(d, 'defaultCpuSetIds')),
+          '当前掩码：' + displayMask(measured), '系统允许：' + displayMask(sysMask)
+        ].join('\n'));
+        note.append(copy);
+      }
 
       const applyAffinityRecovery = (res, fallbackMsg) => {
         if (res.ok) {
@@ -4378,104 +5589,60 @@
         }
       };
 
-      bindSoftSets(p, d, topo, ctrlDisabled || !d, res => applyAffinityRecovery(res, `调整「${p.name}」CPU Sets 软亲和性需要管理员权限。`));
+      bindSoftSets(p, draft, topo, ctrlDisabled || !validDetail || !setIds, setIds, res => applyAffinityRecovery(res, `调整「${p.name}」CPU Sets 软亲和性需要管理员权限。`));
 
-      const hardPicker = window.CoreSpecCorePicker?.mountCoreGrid(document.getElementById('affGrid'), {
-        topology: topo,
-        selectedMask: mask,
-        allowedMask: sysMask,
-        disabled: affDisabled,
-        minSelected: 1,
-        showPresets: true,
-        showClear: false,
-        presetIds: { all: 'affAll', p: 'affOnlyP', e: 'affOnlyE' },
-        showSummary: true,
-        showMaskInSummary: true,
-        onMinSelectedReject: () => showToast('至少保留 1 颗核心，不能全部取消勾选', 'warn'),
-        onChange: st => {
-          if (st.mask != null && st.mask > 0n) {
-            state.affinityDraftMask = st.mask;
-            setText('affMaskLabel', st.hexMask);
+      if (!maskUnavailable && !groupUnknown) {
+        window.CoreSpecCorePicker?.mountCoreGrid(document.getElementById('affGrid'), {
+          topology: topo,
+          selectedMask: mask,
+          allowedMask: sysMask,
+          disabled: affDisabled, readOnly: affDisabled,
+          minSelected: 1,
+          showPresets: true,
+          showClear: false,
+          presetIds: { all: 'affAll', p: 'affOnlyP', e: 'affOnlyE' },
+          showSummary: true,
+          showMaskInSummary: true,
+          onMinSelectedReject: () => showToast('至少保留 1 颗核心，不能全部取消勾选', 'warn'),
+          onChange: st => {
+            if (ownsAffinityDraft(draft) && st.mask != null && st.mask > 0n) {
+              state.affinityDraftMask = st.mask;
+              setText('affMaskLabel', st.hexMask);
+            }
           }
-        }
-      });
+        });
+      }
 
-      govEl('saveHardMask').onclick = () => {
+      if (!permanentBlocked && !affDisabled) govEl('saveHardMask').onclick = () => {
         const curMask = state.affinityDraftMask || mask;
         saveInstanceRule(p, { affinityMask: '0x' + curMask.toString(16).toUpperCase(), affinityGroup: 0 });
       };
       populateRecoveryBar(document.getElementById('drawerRecoveryBar'), state.drawerRecovery);
 
+      syncAffinityAction(govEl('affApply'), draft, false, affDisabled);
       if (!affDisabled) {
-        document.getElementById('affApply')?.addEventListener('click', () => {
-          const draft = state.affinityDraftMask || mask;
-          if (draft === 0n) { showToast('亲和性掩码不能为空', 'warn'); return; }
-          const ct = normalizeCreateTime(p.createTime);
-          Bridge.invoke('process.setAffinity', {
-            pid: p.pid, createTime: ct, name: p.name, mask: draft.toString()
-          }).then(res => {
-            showToast(res.message || res.errorCode, res.ok ? 'ok' : 'err');
-            if (res.ok && res.data) {
-              const applied = parseBigIntSafe(res.data.affinityMask);
-              state.affinityDraftMask = applied;
-              setText('affMaskLabel', '0x' + applied.toString(16).toUpperCase());
-              hardPicker?.setSelectedMask(applied, 0, { silent: true });
-            }
-            applyAffinityRecovery(res, `调整「${p.name}」核心亲和性需要管理员权限。`);
-          });
-        });
+        govEl('affApply').onclick = () => applyAffinitySelection(p, draft, false,
+          res => applyAffinityRecovery(res, `调整「${p.name}」核心亲和性需要管理员权限。`));
       }
     } else if (state.drawerTab === 'net') {
-      const etwOk = drawerNetReady(state.snapshot) && !isReplay;
-      body.innerHTML = `
-        ${replayGuardHtml}
-        <div class="drawer-net-pane lx-panel-enter">
-          <div class="drawer-net-kpis">
-            <div class="kv-box"><div class="kv-label">总速率</div><div class="kv-val mono" id="dNetTot">—</div></div>
-            <div class="kv-box"><div class="kv-label">下行 ↓</div><div class="kv-val mono" id="dNetDown">—</div></div>
-            <div class="kv-box"><div class="kv-label">上行 ↑</div><div class="kv-val mono" id="dNetUp">—</div></div>
-            <div class="kv-box"><div class="kv-label">环回</div><div class="kv-val mono" id="dNetLoop">—</div></div>
-          </div>
-          ${!etwOk && !isReplay ? `<div class="lx-status elev-recovery-bar" data-tone="info" role="status">
-            <span class="elev-recovery-msg">标准权限仅展示活跃连接，切换管理员后可实时追踪该进程上下行速率曲线。</span>
-            <button type="button" class="tool-btn" id="btnDrawerNetElev">切换管理员</button>
-          </div>` : ''}
-          <div class="drawer-net-chart" id="dNetChartBox" ${etwOk ? '' : 'hidden'}>
-            <div class="prio-group-head"><span>60s 实时网速（共用动态纵轴）</span><span class="mono" id="dNetPeakLbl">—</span></div>
-            <svg class="lx-sparkline" viewBox="0 0 360 56" aria-hidden="true">
-              <path id="dNetSparkDown"></path>
-              <path id="dNetSparkUp" class="lx-sparkline__secondary"></path>
-            </svg>
-          </div>
-          <div class="prio-group-head"><strong style="color:var(--text);" id="dNetConnCount">活跃网络连接</strong><span class="card-sub">按焦点 1s 实时刷新</span></div>
-          <div class="lx-table-scroll drawer-net-scroll">
-            <table class="lx-table lx-table--sticky lx-table--compact">
-              <thead><tr>
-                <th><span class="lx-th-label">协议</span></th>
-                <th><span class="lx-th-label">网络域</span></th>
-                <th><span class="lx-th-label">状态</span></th>
-                <th class="lx-table__num"><span class="lx-th-label">下行</span></th>
-                <th class="lx-table__num"><span class="lx-th-label">上行</span></th>
-                <th><span class="lx-th-label">本地 → 远端</span></th>
-              </tr></thead>
-              <tbody id="dNetConnBody"></tbody>
-            </table>
-          </div>
-        </div>
-      `;
-      document.getElementById('btnDrawerNetElev')?.addEventListener('click', () => triggerElevatedRelaunch({
-        selectedPid: p.pid, selectedCreateTime: normalizeCreateTime(p.createTime), drawerTab: 'net'
-      }));
+      // A late inspection or a pause must not replace the focused scroller.
+      if (!sameOwner || !body.querySelector('.drawer-net-pane')) {
+        body.innerHTML = drawerNetwork.pane;
+        document.getElementById('btnDrawerNetElev').addEventListener('click', () => switchForRead(p, 'net'));
+      }
       patchDrawerNetLive(p, state.snapshot, true);
     } else if (state.drawerTab === 'svc') {
       if (state.detailLoading && !d) {
-        body.innerHTML = `${replayGuardHtml}${renderDrawerLoadingSkeleton('正在读取进程承载的系统服务...')}`;
+        body.innerHTML = `${renderDrawerLoadingSkeleton('正在读取进程承载的系统服务...')}`;
         return;
       }
-      const svcs = d?.services || [];
+      if (!Array.isArray(d?.services) || d.readReason === 'exited' || d.readReason === 'unverified') {
+        body.innerHTML = '<div class="code-box">系统服务 ' + esc(missingRead(d, 'services')) + '</div>';
+        return;
+      }
+      const svcs = d.services;
       body.innerHTML = `
-        ${replayGuardHtml}
-        <div class="card lx-panel-enter" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;">
+        <div class="card" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;">
           <div class="card-title" style="font-size:12.5px;">承载的系统服务 (${svcs.length})</div>
           ${svcs.length ? svcs.map(name => `<div class="gov-tools" style="padding:4px 0;border-top:1px solid var(--border);">
             <span class="mono">${esc(name)}</span>
@@ -4491,38 +5658,39 @@
         if (se) se.value = sName;
         switchView('startup');
         setStartupSubTab('services');
+        se?.focus({ preventScroll: true });
+        se?.select();
       }));
     } else if (state.drawerTab === 'files') {
       if (state.detailLoading && !d) {
         body.innerHTML = `
-          ${replayGuardHtml}
           ${renderDrawerLoadingSkeleton('正在读取可执行文件路径与命令行参数...')}
         `;
         return;
       }
       const exePath = d?.exePath || p.exePath || '';
-      const denyReason = d?.commandLineDenyReason || (d?.commandLineAccessDenied ? 'access_denied' : 'none');
-      let cmdLine = d ? d.commandLine : '正在读取命令行...';
+      const denyReason = commandReason(d);
+      let cmdLine = d?.commandLine || (d?.commandLine === '' && denyReason === 'none' && d.readReason === 'ok'
+        ? '此进程的启动命令行为空。' : missingRead(d, 'commandLine'));
       if (denyReason === 'kernel_pseudo') cmdLine = '系统内核进程，无磁盘启动命令行';
       else if (denyReason === 'exited') cmdLine = '进程已退出，命令行已不可读取';
       else if (denyReason === 'access_denied') {
         cmdLine = state.isElevated
-          ? '当前已为管理员权限，该进程受系统内核级保护，无法读取启动命令行'
-          : '当前为标准权限，受权限限制无法读取该进程的完整启动命令行';
+          ? '已使用管理员权限，系统仍拒绝读取启动命令行。'
+          : '当前权限无法读取启动命令行。';
       }
 
       body.innerHTML = `
-        ${replayGuardHtml}
         <div class="card" style="padding:10px 12px;">
           <div class="card-title" style="font-size:12.5px;">发布者与文件描述</div>
           <div class="kv-grid" style="margin-top:6px;">
-            <div class="kv-box"><div class="kv-label">发布者</div><div class="kv-val" style="font-size:12.5px;">${esc(d?.publisher || p.publisher || '未知 / 未签名')}</div></div>
+            <div class="kv-box"><div class="kv-label">发布者</div><div class="kv-val" style="font-size:12.5px;">${esc(d?.publisher || p.publisher || '未知')}</div></div>
             <div class="kv-box"><div class="kv-label">文件描述</div><div class="kv-val" style="font-size:12.5px;">${esc(d?.description || p.description || '-')}</div></div>
           </div>
         </div>
         <div class="card" style="padding:10px 12px;">
           <div class="card-title" style="font-size:12.5px;">可执行文件完整路径</div>
-          <div class="code-box">${esc(exePath || '权限受限或系统核心进程无磁盘路径')}</div>
+          <div class="code-box">${esc(exePath || missingRead(d, 'exePath'))}</div>
           <div style="display:flex;gap:8px;margin-top:6px;">
             <button type="button" class="tool-btn" id="btnOpenLoc" ${!exePath ? 'disabled' : ''}>在文件资源管理器中打开</button>
             <button type="button" class="tool-btn" id="btnCopyCmd" ${!d?.commandLine || denyReason !== 'none' ? 'disabled' : ''}>复制命令行</button>
@@ -4536,26 +5704,17 @@
       `;
 
       const cmdBar = document.getElementById('drawerCmdElevateBar');
-      if (denyReason === 'access_denied') {
-        if (!state.isElevated) {
-          populateRecoveryBar(cmdBar, {
-            tone: 'info',
-            message: '切换为管理员身份后可查看该进程的完整启动参数。',
-            ctaLabel: '以管理员身份查看',
-            showElevate: true,
-            handoffOverrides: {
-              selectedPid: p.pid,
-              selectedCreateTime: normalizeCreateTime(p.createTime),
-              drawerTab: 'files',
-              highlightTarget: { kind: 'process', id: String(p.pid), label: p.name }
-            }
-          });
-        } else {
-          populateRecoveryBar(cmdBar, {
-            tone: 'info',
-            message: '当前已为管理员权限，该对象受系统内核级保护，无法读取启动参数。',
-            showElevate: false
-          });
+      if (!state.isElevated && commandRetryTarget(p, d)) {
+        const limit = readSwitchLimit(p);
+        populateRecoveryBar(cmdBar, {
+          tone:'info', role:'status', showElevate:!limit,
+          message:limit || '切换后会重启核鉴并重试，系统仍可能拒绝。',
+          onElevate:() => switchForRead(p, 'files')
+        });
+        if (!limit) {
+          const button = cmdBar.querySelector('button');
+          button.id = 'btnDrawerCmdElev';
+          patchReadSwitch(button);
         }
       }
 
@@ -4568,17 +5727,18 @@
         }
       });
     } else {
-      const isCrit = Boolean(d?.isCritical || p.isCritical);
+      const critical = d?.isCritical;
+      const critText = typeof critical === 'boolean' ? (critical ? '是' : '否') : missingRead(d, 'isCritical');
       body.innerHTML = `
-        ${replayGuardHtml}
         ${loadingBoxHtml}
         <div class="kv-grid">
           <div class="kv-box"><div class="kv-label">进程标识</div><div class="kv-val mono" style="font-size:12px;">PID ${p.pid} · 启动 ${fmtFileTime(p.createTime)}</div></div>
-          <div class="kv-box"><div class="kv-label">系统关键进程</div><div class="kv-val">${esc(p.riskLevel || 'L0')} · ${isCrit ? '是' : '否'}</div></div>
-          <div class="kv-box"><div class="kv-label">物理内存 / 总工作集</div><div class="kv-val mono">${fmtMb(p.privateWsMb)} / ${fmtMb(p.workingSetMb)}</div></div>
-          <div class="kv-box"><div class="kv-label">虚拟提交 / 提交倍率</div><div class="kv-val mono">${fmtMb(p.commitMb)} (${(p.commitRatio || 1).toFixed(2)}×)</div></div>
-          <div class="kv-box"><div class="kv-label">线程 / 句柄 / 基础优先级</div><div class="kv-val mono">${p.threads || '-'} / ${p.handles || '-'} / ${p.basePriority || '-'}</div></div>
-          <div class="kv-box"><div class="kv-label">当前运行状态</div><div class="kv-val">${isExited ? '已退出' : (p.isSuspended ? '已挂起' : (p.isEcoMode ? '效率模式运行中' : '正常运行'))}</div></div>
+          <div class="kv-box"><div class="kv-label">风险等级 / 系统关键进程</div><div class="kv-val">${esc(inspectedRisk(p,d))} · ${esc(critText)}</div></div>
+          <div class="kv-box"><div class="kv-label">Windows 进程保护</div><div class="kv-val">${esc(readSwitch(d,'isWindowsProtected'))}</div></div>
+          <div class="kv-box"><div class="kv-label">物理内存 / 总工作集</div><div class="kv-val mono">${detailOnly ? '—' : fmtMb(p.privateWsMb) + ' / ' + fmtMb(p.workingSetMb)}</div></div>
+          <div class="kv-box"><div class="kv-label">虚拟提交 / 提交倍率</div><div class="kv-val mono">${detailOnly ? '—' : fmtMb(p.commitMb) + ' (' + fmtCommitRatio(p.commitRatio) + ')'}</div></div>
+          <div class="kv-box"><div class="kv-label">线程 / 句柄 / 基础优先级</div><div class="kv-val mono">${p.threads ?? '—'} / ${p.handles ?? '—'} / ${p.basePriority ?? '—'}</div></div>
+          <div class="kv-box"><div class="kv-label">当前运行状态</div><div class="kv-val">${isExited ? '已退出' : p.isSuspended ? '已挂起' : '效率模式 · ' + esc(ecoText)}</div></div>
         </div>
       `;
     }
@@ -4688,6 +5848,7 @@
     return items.slice().sort((a, b) => {
       const va = getter(a);
       const vb = getter(b);
+      if (va == null || vb == null) return Number(va == null) - Number(vb == null);
       if (typeof va === 'number' && typeof vb === 'number') {
         return (va - vb) * dir;
       }
@@ -4746,7 +5907,7 @@
     const gpuTemps = gpus.map(g => g.sensors?.tempC ?? g.tempC).filter(v => v != null && Number.isFinite(v));
     const maxGpuTemp = gpuTemps.length ? Math.max(...gpuTemps) : null;
     if (gpuEl) {
-      const txt = maxGpuTemp != null ? `${Math.round(maxGpuTemp)} °C` : '--';
+      const txt = maxGpuTemp != null ? `${Math.round(maxGpuTemp)} °C` : '—';
       if (gpuEl.textContent !== txt) gpuEl.textContent = txt;
       gpuEl.style.color = maxGpuTemp == null ? 'var(--text-muted)'
         : (maxGpuTemp >= 85 ? 'var(--danger)' : (maxGpuTemp >= 75 ? 'var(--warning)' : ''));
@@ -4755,9 +5916,9 @@
     const drives = snap.disk?.drives || [];
     const diskTemps = drives.filter(d => d.tempC != null && Number.isFinite(d.tempC));
     const maxDisk = diskTemps.length ? diskTemps.reduce((a, b) => (b.tempC > a.tempC ? b : a), diskTemps[0]) : null;
-    const hasDiskElevReq = drives.some(d => d.tempStatus === 'elevation_required');
+    const hasDiskElevReq = canOfferDiskElevation(snap) && drives.some(diskNeedsElevation);
     if (diskEl) {
-      const txt = maxDisk ? `${Math.round(maxDisk.tempC)} °C` : (hasDiskElevReq ? '需提权' : '--');
+      const txt = maxDisk ? `${Math.round(maxDisk.tempC)} °C` : (hasDiskElevReq ? '需提权' : '—');
       if (diskEl.textContent !== txt) diskEl.textContent = txt;
       if (maxDisk) {
         const crit = maxDisk.tempCriticalC || 70;
@@ -4773,7 +5934,7 @@
     const maxCpuTemp = coreTemps.length ? Math.max(...coreTemps)
       : (cpu?.packageTempC != null && Number.isFinite(cpu.packageTempC) ? cpu.packageTempC : null);
     if (cpuEl) {
-      const txt = maxCpuTemp != null ? `${Math.round(maxCpuTemp)} °C` : '--';
+      const txt = maxCpuTemp != null ? `${Math.round(maxCpuTemp)} °C` : '—';
       if (cpuEl.textContent !== txt) cpuEl.textContent = txt;
       cpuEl.style.color = maxCpuTemp == null ? 'var(--text-muted)'
         : (maxCpuTemp >= 90 ? 'var(--danger)' : (maxCpuTemp >= 78 ? 'var(--warning)' : ''));
@@ -4783,7 +5944,7 @@
       const parts = [];
       const hasNvml = gpus.some(g => g.sensors?.source === 'nvml' || g.tempSource === 'nvml' || (g.tempC != null && /nvml/i.test(g.source || '')));
       if (gpuTemps.length) parts.push(hasNvml ? 'NVML' : 'GPU 只读');
-      if (diskTemps.length) parts.push('SMART 盘温');
+      if (diskTemps.length) parts.push('Windows 盘温');
       else if (hasDiskElevReq) parts.push('盘温需提权');
       if (cpu?.tempSource === 'hwinfo') parts.push('HWiNFO 共享内存');
       else if (cpu?.tempSource === 'acpi_zone') parts.push('ACPI 热区');
@@ -4793,26 +5954,36 @@
     }
   }
 
+  function canOfferDiskElevation(snap) {
+    return !state.isElevated && !snap?.isReplay && state.streamState !== 'REPLAY';
+  }
+
+  function diskNeedsElevation(drive) {
+    return drive.tempStatus === 'elevation_required' && !Number.isFinite(drive.tempC);
+  }
+
   function openHwThermalHelpPopover(anchorEl) {
     if (!anchorEl) return;
     const drives = state.snapshot?.disk?.drives || [];
-    const hasDiskElevReq = !state.isElevated && drives.some(d => d.tempStatus === 'elevation_required');
+    const hasDiskElevReq = canOfferDiskElevation(state.snapshot) && drives.some(diskNeedsElevation);
     const cpuSrc = state.snapshot?.cpu?.tempSource || 'unavailable';
     const wrap = document.createElement('div');
     wrap.style.cssText = 'width:348px;display:flex;flex-direction:column;gap:8px;font-size:12px;line-height:1.55;';
     wrap.innerHTML = `
-      <div style="font-weight:600;color:var(--text);">零内核驱动温度探测说明</div>
-      <div style="color:var(--text-secondary);">
-        核鉴坚持<strong>零内核驱动</strong>策略，不安装或加载 WinRing0 等高风险内核驱动，从源头避免与游戏反作弊冲突及蓝屏隐患。
+      <div style="font-weight:600;color:var(--text);">温度读数从哪里来？</div>
+      <div style="color:var(--text-muted);">
+        核鉴不安装额外的内核驱动。读数取决于设备、驱动和权限；回放只显示当时采到的数据。
       </div>
       <div class="code-box" style="font-size:11.5px;line-height:1.55;">
-        <div><strong>· 处理器温度</strong>：优先只读读取 HWiNFO 共享内存（当前来源：<span class="mono">${esc(cpuSrc)}</span>），其次回退 Windows ACPI 热区；若均不可用，则诚实显示 <span class="mono">--</span> 并自动收起空白温度列。</div>
-        <div style="margin-top:4px;"><strong>· 物理磁盘温度</strong>：通过 Windows 原生存储 IOCTL 查询 SMART/NVMe 健康页；标准用户权限下部分控制器拒绝访问会标为「需提权」。</div>
-        <div style="margin-top:4px;"><strong>· 独立显卡温度</strong>：通过只读 NVML / 显卡引擎接口获取。</div>
+        <div><strong>处理器</strong>：优先使用 HWiNFO 共享读数，其次显示 Windows ACPI 热区。热区不是单个核心温度。当前来源：<span class="mono">${esc(cpuSrc)}</span>。</div>
+        <div style="margin-top:4px;"><strong>磁盘</strong>：通过 Windows 读取设备或控制器报告的温度。部分设备需要管理员权限，也有设备不提供读数。</div>
+        <div style="margin-top:4px;"><strong>显卡</strong>：仅显示能匹配到当前显卡的传感器读数。没有温度时，利用率仍可单独显示。</div>
       </div>
       ${hasDiskElevReq ? `<div style="display:flex;justify-content:flex-end;"><button type="button" class="tool-btn primary" id="popBtnElevTemp">切换为管理员读取盘温</button></div>` : ''}
     `;
     wrap.querySelector('#popBtnElevTemp')?.addEventListener('click', () => {
+      if (!canOfferDiskElevation(state.snapshot) ||
+          !state.snapshot?.disk?.drives?.some(diskNeedsElevation)) return;
       Portal.closeAllPopups({ restoreFocus: false });
       triggerElevatedRelaunch({ activeView: 'hardware' });
     });
@@ -4824,7 +5995,8 @@
       preferX: 'right',
       offset: 8,
       pad: 12,
-      ariaLabel: '零内核驱动温度探测说明',
+      readFirst: true,
+      ariaLabel: '温度读数来源',
       content: wrap
     });
   }
@@ -4859,14 +6031,15 @@
   function renderHardwareCpuSection(snap, allowDigitalText = true) {
     const cpu = snap.cpu;
     if (!cpu) return;
-    syncHwCoreTempColumnVisibility(cpu);
     if (allowDigitalText) {
-      setText('hwCpuSummary', `基准 ${cpu.baseClockGhz.toFixed(2)} GHz · 当前均值 ${cpu.currentFreqGhz.toFixed(2)} GHz · 效用 ${cpu.utilityPct.toFixed(0)}%`);
+      setText('hwCpuSummary', `基准 ${cpuGhz(cpu.baseClockGhz)} · 估算均值 ${cpuGhz(cpu.currentFreqGhz)} · 效用 ${cpuPercent(cpu.utilityPct, 0)}`);
     }
 
     const nowMs = performance.now();
     const isReplay = Boolean(snap.isReplay);
-    const maxTurboGhz = Math.max(4.5, (cpu.baseClockGhz || 3.2) * 1.45);
+    if (state.hwSubTab === 'all') return;
+    syncHwCoreTempColumnVisibility(cpu);
+    const maxTurboGhz = Math.max(4.5, cpu.baseClockGhz > 0 ? cpu.baseClockGhz * 1.45 : 0);
     const coreCtrl = tables.hwCores;
     const sortedCores = coreCtrl ? sortItems(cpu.cores || [], coreCtrl.sortBy, coreCtrl.sortDesc, {
       label: c => c.index,
@@ -4973,11 +6146,12 @@
           break;
         }
         case 'freqMhz': {
-          const ghz = c.freqGhz || 0;
-          quantizeMeter(td._refs.fill, ghz / maxTurboGhz, '_qFill');
-          if (canSetText) {
+          const valid = Number.isFinite(c.freqGhz) && c.freqGhz > 0;
+          quantizeMeter(td._refs.fill, valid ? c.freqGhz / maxTurboGhz : 0, '_qFill');
+          if (canSetText || td._freqValid !== valid) {
+            td._freqValid = valid;
             td._hasText = true;
-            const txt = `${ghz.toFixed(2)} GHz`;
+            const txt = cpuGhz(c.freqGhz);
             if (td._refs.textEl.textContent !== txt) td._refs.textEl.textContent = txt;
           }
           break;
@@ -5040,19 +6214,21 @@
         return { val, fill };
       };
       barsEl._tot = makeCard('总负载 / 等效核数', 'tot', 'var(--viz-cpu-p)');
-      barsEl._util = makeCard('效用率 / 实时主频', 'util', 'var(--accent)');
+      barsEl._util = makeCard('效用率 / 估算主频', 'util', 'var(--accent)');
     }
 
-    const timePct = clamp(cpu.timePct || 0, 0, 100);
+    const available = hasCpuTime(cpu);
+    const timePct = available ? clamp(cpu.timePct, 0, 100) : 0;
     const utilPct = clamp(cpu.utilityPct || 0, 0, 100);
     quantizeMeter(barsEl._tot.fill, timePct / 100, '_qFill');
     barsEl._tot.fill.style.setProperty('--lx-meter-fill-color', timePct >= 85 ? 'var(--danger)' : (timePct >= 65 ? 'var(--warning)' : 'var(--viz-cpu-p)'));
     quantizeMeter(barsEl._util.fill, utilPct / 100, '_qFill');
     if (allowDigitalText || !barsEl._hasText) {
       barsEl._hasText = true;
-      const totTxt = `${timePct.toFixed(1)}% (${(cpu.equivCores || 0).toFixed(2)}/${cpu.logicalCores || 0}核)`;
+      const totTxt = !available ? '暂无读数' : Number.isFinite(cpu.equivCores)
+        ? `${cpuPercent(timePct)} (${cpu.equivCores.toFixed(2)}/${cpu.logicalCores}核)` : cpuPercent(timePct);
       if (barsEl._tot.val.textContent !== totTxt) barsEl._tot.val.textContent = totTxt;
-      const utilTxt = `${utilPct.toFixed(0)}% · ${(cpu.currentFreqGhz || 0).toFixed(2)} GHz`;
+      const utilTxt = `${cpuPercent(cpu.utilityPct, 0)} · ${cpuGhz(cpu.currentFreqGhz)}`;
       if (barsEl._util.val.textContent !== utilTxt) barsEl._util.val.textContent = utilTxt;
     }
 
@@ -5124,26 +6300,45 @@
     if (!tbody || !allowDigitalText) return;
     const drives = snap?.disk?.drives || [];
     if (!drives.length) {
-      tbody.innerHTML = '<tr><td colspan="6" class="lx-table__empty">暂无活动盘符采样数据</td></tr>';
+      if (!tbody.querySelector('.lx-table__empty')) {
+        tbody.innerHTML = '<tr><td colspan="6" class="lx-table__empty">暂无活动盘符采样数据</td></tr>';
+      }
       return;
     }
-    tbody.innerHTML = drives.map(d => {
-      const act = clamp(d.activePct || 0, 0, 100);
+    if (tbody.querySelector('.lx-table__empty')) tbody.replaceChildren();
+    while (tbody.rows.length > drives.length) tbody.deleteRow(-1);
+    drives.forEach((d, i) => {
+      const act = Number.isFinite(d.activePct) ? clamp(d.activePct, 0, 100) : null;
       const drv = d.label ? `${d.name} ${d.label}` : d.name;
-      const tempTxt = d.tempC != null && Number.isFinite(d.tempC) ? `${Math.round(d.tempC)}°C` : (d.tempStatus === 'elevation_required' ? '需提权' : '—');
+      const tempTxt = d.tempC != null && Number.isFinite(d.tempC) ? `${Math.round(d.tempC)}°C` : (d.tempStatus === 'elevation_required' && canOfferDiskElevation(snap) ? '需提权' : '—');
       const tempColor = d.tempC != null && d.tempC >= (d.tempCriticalC || 70) ? 'var(--danger)' : (d.tempC != null && d.tempC >= (d.tempWarningC || 55) ? 'var(--warning)' : '');
-      const rawIops = Number.isFinite(d.iops) ? d.iops : ((d.readIops || 0) + (d.writeIops || 0));
+      const rawIops = driveIops(d);
       const iops = Number.isFinite(rawIops) ? Math.round(rawIops) : '—';
-      const resp = `${(d.avgLatencyMs || 0).toFixed(1)} ms / ${(d.queueDepth ?? 0).toFixed(1)}`;
-      return `<tr>
-        <td data-col="drive" class="mono"><strong>${esc(drv)}</strong> <span class="tag ${act >= 85 ? 'danger' : (act >= 60 ? 'warn' : '')}">${act.toFixed(0)}%</span></td>
-        <td data-col="read" class="lx-table__num mono">${(d.readMbSec || 0).toFixed(1)} MB/s</td>
-        <td data-col="write" class="lx-table__num mono">${(d.writeMbSec || 0).toFixed(1)} MB/s</td>
-        <td data-col="temp" class="lx-table__num mono"${tempColor ? ` style="color:${tempColor};"` : ''}>${esc(tempTxt)}</td>
-        <td data-col="iops" class="lx-table__num mono">${iops}</td>
-        <td data-col="resp" class="lx-table__num mono">${esc(resp)}</td>
-      </tr>`;
-    }).join('');
+      const latency = Number.isFinite(d.avgLatencyMs) ? d.avgLatencyMs.toFixed(1) + ' ms' : '—';
+      const resp = latency + ' / ' + (Number.isFinite(d.queueDepth) ? d.queueDepth.toFixed(1) : '—');
+      let row = tbody.rows[i];
+      if (!row) {
+        row = tbody.insertRow();
+        for (const col of ['drive', 'read', 'write', 'temp', 'iops', 'resp']) {
+          const td = row.insertCell();
+          td.dataset.col = col;
+          td.className = col === 'drive' ? 'mono' : 'lx-table__num mono';
+        }
+        row.cells[0].append(document.createElement('strong'), ' ', document.createElement('span'));
+      }
+      const cells = row.cells;
+      const badge = cells[0].lastElementChild;
+      const put = (node, text) => { if (node.textContent !== text) node.textContent = text; };
+      put(cells[0].firstElementChild, drv);
+      setElClassName(badge, 'tag ' + (act >= 85 ? 'danger' : act >= 60 ? 'warn' : ''));
+      put(badge, act === null ? '—' : act.toFixed(0) + '%');
+      put(cells[1], fmtDiskRate(d.readMbSec));
+      put(cells[2], fmtDiskRate(d.writeMbSec));
+      setStyleColor(cells[3], tempColor);
+      put(cells[3], tempTxt);
+      put(cells[4], String(iops));
+      put(cells[5], resp);
+    });
   }
 
   function syncGpuHostVisibility() {
@@ -5159,7 +6354,7 @@
     state.hwSubTab = norm;
     const sec = document.getElementById('view-hardware');
     if (sec) sec.setAttribute('data-hw-tab', norm);
-    tabCtrls.hw?.setValue('hw-tab-' + norm);
+    syncTab(tabCtrls.hw, 'hw-tab-' + norm);
     document.querySelectorAll('#hwSubTabSeg [data-hw-tab]').forEach(btn => {
       const active = btn.dataset.hwTab === norm;
       btn.setAttribute('aria-pressed', String(active));
@@ -5170,14 +6365,14 @@
       all: '四大硬件同屏全景 · 点击右上「详表」查看全列表',
       cpu: '处理器全核专注视图 · 单层自适应展全',
       memory: '内存分配比例与虚拟提交账本',
-      gpu: '900px 单屏显卡驾驶舱 · 物理卡去重、引擎趋势与活跃 GPU 进程调度',
+      gpu: '按物理显卡查看引擎负载、显存和活跃进程',
       disk: '磁盘吞吐、活动时间与延迟全盘符视图'
     };
     setText('hwSubnavHint', hints[norm] || hints.all);
     if (!opts.skipSave) {
       saveWorkspacePatch({ hardwareSubTab: norm });
     }
-    if (state.snapshot && state.activeView === 'hardware') renderHardwareGpuSection(state.snapshot, true);
+    if (state.snapshot && state.activeView === 'hardware') renderHardwareView(state.snapshot);
     requestAnimationFrame(() => {
       if (norm === 'cpu') tables.hwCores?.applyColWidths?.();
       if (norm === 'disk') tables.hwDisks?.applyColWidths?.();
@@ -5192,73 +6387,126 @@
     gpuCtrl = window.CoreSpecGpu.createController({
       overviewHost,
       detailHost,
-      onSelectProcess: ({ pid, createTime, name, focusGpuPriority }) => {
-        state.drawerFocusGpu = Boolean(focusGpuPriority);
-        state.drawerTab = 'overview';
-        openProcessByPid(pid, createTime, name);
+      sourceTag: document.getElementById('hwGpuSourceTag'),
+      onSelectProcess: ({ pid, createTime, name, focusGpuPriority, readOnly }, trigger) => {
+        openProcessByPid(pid, createTime, name, trigger, { tab:'overview', readOnly, focusGpuPriority });
       },
       onJumpDetail: (devId) => {
         if (devId) gpuCtrl?.setSelectedDevice(devId);
         setHardwareSubTab('gpu');
       },
-      isProtectedProcess: p => Boolean(window.CoreSpecRuleEditor?.isProcessProtected(p, true))
+      onTargetReplaced: (previous, next) => {
+        if (state.drawerReturnFocusEl === previous) state.drawerReturnFocusEl = next;
+      },
+      getProtectionScope: p => {
+        // GPU samples may predate changes to critical/ownership flags.
+        const row = projectedProcess(p) || p;
+        return gpuScope(row, sameProcess(p, state.selectedDetail) ? state.selectedDetail : null);
+      }
     });
     return gpuCtrl;
   }
 
   function renderHardwareGpuSection(snap) {
-    const gpuTag = document.getElementById('hwGpuSourceTag');
-    const gpu = snap?.gpu || null;
-    const devices = gpu?.devices || [];
-    if (gpuTag) {
-      const nvml = devices.some(d => d.sensors?.source === 'nvml');
-      const tagTxt = devices.length ? `${devices.length} 张物理卡 · ${nvml ? 'DXGI+PDH+NVML' : 'DXGI+PDH'}` : '按需采集中';
-      if (gpuTag.textContent !== tagTxt) gpuTag.textContent = tagTxt;
-    }
-    syncGpuHostVisibility();
     const ctrl = ensureGpuController();
     if (ctrl) {
-      ctrl.update(gpu, { mode: state.hwSubTab === 'gpu' ? 'detail' : 'overview', active: state.activeView === 'hardware' });
+      ctrl.update(snap?.gpu || null, {
+        mode: state.hwSubTab === 'gpu' ? 'detail' : 'overview',
+        active: state.activeView === 'hardware' && ['all', 'gpu'].includes(state.hwSubTab),
+        replay: Boolean(snap?.isReplay)
+      });
     }
+  }
+
+  function memoryTooltip() {
+    const m = state.snapshot?.memory;
+    if (!m) return '正在读取内存分配信息...';
+    const gib = value => Number.isFinite(value) ? value.toFixed(1) + ' GiB' : '未采集';
+    const physical = m.physicalTotalGb > 0
+      ? `${gib(m.physicalUsedGb)} / ${gib(m.physicalTotalGb)}` : '未采集';
+    const committed = m.commitLimitGb > 0
+      ? `${gib(m.commitChargeGb)} / ${gib(m.commitLimitGb)}` : '未采集';
+    const standby = !(m.physicalTotalGb > 0) ? '可用 未采集' : m.hasDetailedStandbySplit
+      ? `备用 ${gib(m.standbyGb)} · 空闲 ${gib(m.freeGb)}` : `可用 ${gib(m.physicalAvailableGb)}`;
+    const reference = m.physicalTotalGb > 0 && m.commitLimitGb >= m.physicalTotalGb
+      ? '提交刻度上的三角标记表示物理容量，不是提交上限。<br>' : '';
+    const top = m.topInversionRatio > 0 ? `（最高 ${fmtCommitRatio(m.topInversionRatio, 1)}）` : '';
+    const inv = m.inversionCount == null ? '未采集高提交进程数' : m.inversionCount > 0
+      ? `▲ ${m.inversionCount} 项高虚拟提交进程${top}` : '本次扫描未发现高提交进程';
+    return {
+      html: `<strong id="memoryTipTitle">物理内存</strong>　${physical}<br>` +
+        `${memoryActiveLabel(m)} ${gib(m.physicalTotalGb > 0 ? m.workingActiveGb : null)} · 压缩 ${gib(m.compressedGb)} · 已修改 ${gib(m.modifiedGb)}<br>` +
+        `${standby} · 内核池 ${gib(Viz.MemoryDualChamberViz.kernelPoolGb(m))}<br>` +
+        `<strong>虚拟提交</strong>　${committed}<br>` +
+        reference + inv + '<br>打开内存详情 →'
+    };
+  }
+
+  function memoryActiveLabel(m) {
+    if (m.compressedGb == null && m.modifiedGb == null) return '使用中（含压缩和已修改页）';
+    if (m.compressedGb == null) return '使用中（含压缩）';
+    return m.modifiedGb == null ? '使用中（含已修改页）' : '活跃工作集';
   }
 
   function renderHardwareMemorySection(m, allowDigitalText = true) {
     if (!m) return;
+    const active = memoryActiveLabel(m);
+    const measured = m.physicalTotalGb > 0;
+    const standby = !measured ? null : m.hasDetailedStandbySplit ? m.standbyGb : m.physicalAvailableGb;
     if (allowDigitalText) {
-      setText('hwMemSplitNote', m.hasDetailedStandbySplit ? '精细内存分区已就绪' : '可用与备用缓存合并展示');
+      setText('hwMemSplitNote', !measured ? '物理内存分区未采集'
+        : m.hasDetailedStandbySplit ? '备用与空闲分别展示' : '可用与备用缓存合并展示');
     }
 
     const barEl = document.getElementById('hwMemStackedBar');
     const legendEl = document.getElementById('hwMemLegend');
     if (barEl && legendEl) {
-      const segs = [
-        { label: '活跃工作集', gb: m.workingActiveGb || 0, color: 'var(--accent)' },
-        { label: '内存压缩', gb: m.compressedGb || 0, color: 'var(--viz-cpu-kernel)' },
-        { label: '已修改页', gb: m.modifiedGb || 0, color: 'var(--warning)' },
-        { label: m.hasDetailedStandbySplit ? '备用缓存' : '可用/缓存', gb: m.standbyGb || 0, color: 'var(--info)' },
-        { label: '空闲零页', gb: m.hasDetailedStandbySplit ? (m.freeGb || 0) : 0, color: 'var(--success)' }
+      const segs = !measured ? [] : [
+        { label: active, gb: m.workingActiveGb, color: 'var(--accent)' },
+        { label: '内存压缩', gb: m.compressedGb, color: 'var(--viz-cpu-kernel)' },
+        { label: '已修改页', gb: m.modifiedGb, color: 'var(--warning)' },
+        { label: m.hasDetailedStandbySplit ? '备用缓存' : '可用/缓存', gb: standby, color: 'var(--info)' },
+        { label: '空闲零页', gb: m.hasDetailedStandbySplit ? m.freeGb : null, color: 'var(--success)' }
       ].filter(s => s.gb > 0.005);
       const total = Math.max(0.1, segs.reduce((acc, s) => acc + s.gb, 0));
-      const sig = segs.map(s => `${s.label}:${((s.gb / total) * 100).toFixed(1)}`).join('|');
-      if (barEl._lastSig !== sig) {
-        barEl._lastSig = sig;
-        barEl.innerHTML = segs.map(s => `<span class="hw-mem-seg" style="width:${((s.gb / total) * 100).toFixed(2)}%;background:${s.color};" title="${esc(s.label)} ${s.gb.toFixed(2)} GB"></span>`).join('');
-        legendEl.innerHTML = segs.map(s => `<span class="hw-mem-legend-item"><span class="hw-mem-dot" style="background:${s.color};"></span>${esc(s.label)} ${s.gb.toFixed(1)}G</span>`).join('');
+      const layout = segs.map(s => s.label).join('|');
+      if (barEl._layout !== layout) {
+        barEl._layout = layout;
+        barEl.innerHTML = segs.map(s => `<span class="hw-mem-seg" style="background:${s.color};"></span>`).join('');
+        legendEl.innerHTML = segs.map(s => `<span class="hw-mem-legend-item"><span class="hw-mem-dot" style="background:${s.color};"></span><span></span></span>`).join('');
       }
+      // Position from the original fractions so rounding errors cannot accumulate.
+      let offset = 0;
+      segs.forEach((s, i) => {
+        const ratio = s.gb / total;
+        const part = barEl.children[i];
+        const transform = `translateX(${(offset * 100).toFixed(2)}%) scaleX(${ratio.toFixed(4)})`;
+        if (part._transform !== transform) part.style.transform = part._transform = transform;
+        offset += ratio;
+        if (!allowDigitalText && part.title) return;
+        const title = s.label + ' ' + s.gb.toFixed(2) + ' GiB';
+        if (part.title !== title) part.title = title;
+        const label = legendEl.children[i].lastElementChild;
+        const value = s.label + ' ' + s.gb.toFixed(1) + 'G';
+        if (label.textContent !== value) label.textContent = value;
+      });
     }
 
     const memGrid = document.getElementById('hwMemLedgerGrid');
     if (!memGrid) return;
 
+    const gib = n => Number.isFinite(n) ? n.toFixed(2) + ' GiB' : '未采集';
+    const pair = (a, b) => Number.isFinite(a) && Number.isFinite(b)
+      ? a.toFixed(2) + ' / ' + gib(b) : gib(a) + ' / ' + gib(b);
     const kvs = [
-      ['active', '活跃工作集', `${m.workingActiveGb.toFixed(2)} GB`],
-      ['compressed', '系统内存压缩', `${m.compressedGb.toFixed(2)} GB`],
-      ['modified', '已修改页', `${m.modifiedGb.toFixed(2)} GB`],
-      ['standby', m.hasDetailedStandbySplit ? '备用缓存' : '系统可用与缓存', `${m.standbyGb.toFixed(2)} GB`],
-      ['free', '空闲与零页', m.hasDetailedStandbySplit ? `${m.freeGb.toFixed(2)} GB` : '已合并至可用'],
-      ['kernelPool', '内核分页 / 非分页池', `${m.kernelPagedGb.toFixed(2)} / ${m.kernelNonPagedGb.toFixed(2)} GB`],
-      ['commit', '虚拟提交 / 上限', `${m.commitChargeGb.toFixed(2)} / ${m.commitLimitGb.toFixed(2)} GB`],
-      ['peak', '历史提交峰值 / 分页上限', `${m.commitPeakGb.toFixed(2)} / ${m.pagefileLimitGb.toFixed(2)} GB`]
+      ['active', active, gib(measured ? m.workingActiveGb : null)],
+      ['compressed', '系统内存压缩', gib(m.compressedGb)],
+      ['modified', '已修改页', gib(m.modifiedGb)],
+      ['standby', m.hasDetailedStandbySplit ? '备用缓存' : '系统可用与缓存', gib(standby)],
+      ['free', '空闲与零页', !measured ? '未采集' : m.hasDetailedStandbySplit ? gib(m.freeGb) : '已合并至可用'],
+      ['kernelPool', '内核分页 / 非分页池', pair(m.kernelPagedGb, m.kernelNonPagedGb)],
+      ['commit', '虚拟提交 / 上限', pair(m.commitChargeGb, m.commitLimitGb > 0 ? m.commitLimitGb : null)],
+      ['peak', '提交峰值 / 上限超出物理容量', pair(m.commitPeakGb, m.pagefileLimitGb)]
     ];
 
     let prevNode = null;
@@ -5289,28 +6537,30 @@
   function renderHardwareDisksSection(snap, allowDigitalText = true) {
     const drives = snap.disk?.drives || [];
     if (allowDigitalText) {
-      const totR = snap.disk?.totalReadMbSec || 0;
-      const totW = snap.disk?.totalWriteMbSec || 0;
-      const totIops = snap.disk?.totalIops || 0;
-      setText('hwDiskCount', `${drives.length} 个活动盘符 · 读 ${totR.toFixed(1)} / 写 ${totW.toFixed(1)} MB/s · ${Math.round(totIops)} IOPS`);
+      const disk = snap.disk;
+      const rates = fmtDiskPair(disk?.totalReadMbSec, disk?.totalWriteMbSec);
+      const iops = Number.isFinite(disk?.totalIops) ? Math.round(disk.totalIops) + ' IOPS' : 'IOPS —';
+      setText('hwDiskCount', `${drives.length} 个活动盘符 · ${rates} · ${iops}`);
     }
     const nowMs = performance.now();
     const isReplay = Boolean(snap.isReplay);
+    if (state.hwSubTab === 'all') return;
     const diskCtrl = tables.hwDisks;
     const sortedDrives = diskCtrl ? sortItems(drives, diskCtrl.sortBy, diskCtrl.sortDesc, {
       drive: d => d.name,
       readMbSec: d => d.readMbSec,
       writeMbSec: d => d.writeMbSec,
-      iops: d => d.readIops + d.writeIops,
+      iops: driveIops,
       latencyMs: d => d.avgLatencyMs,
       queueDepth: d => d.queueDepth,
-      activePct: d => d.activePct ?? 0,
+      activePct: d => d.activePct,
       tempC: d => (d.tempC != null ? d.tempC : -999),
       capacity: d => (d.totalGb > 0 ? clamp((1 - d.freeGb / d.totalGb) * 100, 0, 100) : -1)
     }) : drives;
 
     patchKeyedTableBody('hwDiskTableBody', diskCtrl, sortedDrives, d => d.name, (col) => {
       const td = document.createElement('td');
+      td.dataset.diskCol = col.id;
       if (col.id === 'drive') {
         td.className = 'mono';
       } else if (col.id === 'readMbSec' || col.id === 'writeMbSec') {
@@ -5327,17 +6577,13 @@
         td._refs = mtr;
       } else if (col.id === 'tempC') {
         td.className = 'num-col mono';
-        td.addEventListener('click', () => {
-          if (td.dataset.elevPrompt === '1') {
-            triggerElevatedRelaunch({ activeView: 'hardware' });
-          }
-        });
       } else if (col.id === 'capacity') {
         const mtr = createMeterCellDom({ iconHtml: METER_SVG_VOL, fillColor: 'var(--accent)' });
         mtr.track.style.height = '4px';
         td.appendChild(mtr.cell);
         td._refs = mtr;
       }
+      applyTruncatedTooltip(td._refs?.textEl || td);
       return td;
     }, (colId, td, d) => {
       const canSetText = allowDigitalText || !td._hasText;
@@ -5346,74 +6592,52 @@
           const txt = `${d.name} ${d.label || ''}`;
           if (td._cachedTxt !== txt) {
             td._cachedTxt = txt;
-            td.innerHTML = `<strong>${esc(d.name)}</strong> ${esc(d.label)}`;
+            td.innerHTML = `<strong>${esc(d.name)}</strong> <span>${esc(d.label)}</span>`;
+            applyTruncatedTooltip(td.lastElementChild, () => txt);
           }
           break;
         }
-        case 'readMbSec': {
-          const v = d.readMbSec || 0;
-          const heat = evalCellHeat('disk', d.name, 'r', 'diskBw', v, isReplay, nowMs);
-          applyHeatAttrAndGlyph(td, td._refs.glyphEl, heat);
-          quantizeMeter(td._refs.fill, logScaleDiskMb(v), '_qFill');
-          if (canSetText) {
-            td._hasText = true;
-            const txt = `${v.toFixed(2)} MB/s`;
-            if (td._refs.textEl.textContent !== txt) td._refs.textEl.textContent = txt;
-          }
-          break;
-        }
-        case 'writeMbSec': {
-          const v = d.writeMbSec || 0;
-          const heat = evalCellHeat('disk', d.name, 'w', 'diskBw', v, isReplay, nowMs);
-          applyHeatAttrAndGlyph(td, td._refs.glyphEl, heat);
-          quantizeMeter(td._refs.fill, logScaleDiskMb(v), '_qFill');
-          if (canSetText) {
-            td._hasText = true;
-            const txt = `${v.toFixed(2)} MB/s`;
-            if (td._refs.textEl.textContent !== txt) td._refs.textEl.textContent = txt;
-          }
-          break;
-        }
-        case 'iops': {
-          if (canSetText) {
-            td._hasText = true;
-            const txt = String(Math.round(d.readIops + d.writeIops));
-            if (td.textContent !== txt) td.textContent = txt;
-          }
-          break;
-        }
-        case 'latencyMs': {
-          const ms = d.avgLatencyMs || 0;
-          const heat = evalCellHeat('disk', d.name, 'lat', 'diskLat', ms, isReplay, nowMs);
-          applyHeatAttrAndGlyph(td, td._refs.glyphEl, heat);
-          quantizeMeter(td._refs.fill, Math.min(1, ms / 60), '_qFill');
-          if (canSetText) {
-            td._hasText = true;
-            const txt = `${ms.toFixed(2)} ms`;
-            if (td._refs.textEl.textContent !== txt) td._refs.textEl.textContent = txt;
-          }
-          break;
-        }
-        case 'queueDepth': {
-          const qHeat = evalCellHeat('disk', d.name, 'q', 'diskQueue', d.queueDepth || 0, isReplay, nowMs);
-          applyHeatAttrAndGlyph(td, null, qHeat);
-          if (canSetText) {
-            td._hasText = true;
-            const txt = d.queueDepth.toFixed(2);
-            if (td.textContent !== txt) td.textContent = txt;
-          }
-          break;
-        }
+        case 'readMbSec':
+        case 'writeMbSec':
+        case 'latencyMs':
+        case 'queueDepth':
+        case 'iops':
         case 'activePct': {
-          const pct = clamp(d.activePct || 0, 0, 100);
-          const heat = pct >= 90 ? 2 : (pct >= 70 ? 1 : 0);
-          applyHeatAttrAndGlyph(td, td._refs.glyphEl, heat);
-          quantizeMeter(td._refs.fill, pct / 100, '_qFill');
-          td._refs.fill.style.setProperty('--lx-meter-fill-color', heat === 2 ? 'var(--danger)' : (heat === 1 ? 'var(--warning)' : 'var(--accent)'));
+          const value = colId === 'latencyMs' ? d.avgLatencyMs : colId === 'iops' ? driveIops(d) : d[colId];
+          const target = td._refs?.textEl || td;
+          const fill = td._refs?.fill;
+          if (!Number.isFinite(value)) {
+            heatStateMap.get('disk')?.get(d.name)?.delete(colId);
+            applyHeatAttrAndGlyph(td, td._refs?.glyphEl, 0);
+            setElHidden(fill, true);
+            quantizeMeter(fill, 0, '_qFill');
+            if (target.textContent !== '—') target.textContent = '—';
+            td._hasText = false;
+            break;
+          }
+          setElHidden(fill, false);
+          let txt;
+          if (colId === 'iops') {
+            if (canSetText) txt = String(Math.round(value));
+          } else if (colId === 'activePct') {
+            const pct = clamp(value, 0, 100);
+            const heat = pct >= 90 ? 2 : (pct >= 70 ? 1 : 0);
+            applyHeatAttrAndGlyph(td, td._refs.glyphEl, heat);
+            quantizeMeter(fill, pct / 100, '_qFill');
+            fill.style.setProperty('--lx-meter-fill-color', heat === 2 ? 'var(--danger)' : (heat === 1 ? 'var(--warning)' : 'var(--accent)'));
+            if (canSetText) txt = pct.toFixed(0) + '%';
+          } else {
+            const latency = colId === 'latencyMs', queue = colId === 'queueDepth';
+            const rule = latency ? 'diskLat' : queue ? 'diskQueue' : 'diskBw';
+            const heat = evalCellHeat('disk', d.name, colId, rule, value, isReplay, nowMs);
+            applyHeatAttrAndGlyph(td, td._refs?.glyphEl, heat);
+            if (fill) quantizeMeter(fill, latency ? value / 60 : logScaleDiskMb(value), '_qFill');
+            if (canSetText) txt = latency || queue
+              ? value.toFixed(2) + (latency ? ' ms' : '') : fmtDiskRate(value, 2);
+          }
           if (canSetText) {
             td._hasText = true;
-            const txt = `${pct.toFixed(0)}%`;
-            if (td._refs.textEl.textContent !== txt) td._refs.textEl.textContent = txt;
+            if (target.textContent !== txt) target.textContent = txt;
           }
           break;
         }
@@ -5423,8 +6647,6 @@
             const warn = d.tempWarningC || 55;
             const heat = d.tempC >= crit ? 2 : (d.tempC >= warn ? 1 : 0);
             applyHeatAttrAndGlyph(td, null, heat);
-            td.dataset.elevPrompt = '0';
-            td.style.cursor = '';
             td.style.color = heat === 2 ? 'var(--danger)' : (heat === 1 ? 'var(--warning)' : '');
             td.title = d.tempWarningC ? `告警阈值 ${warn}°C / 危险阈值 ${crit}°C` : '';
             if (canSetText) {
@@ -5432,26 +6654,36 @@
               const txt = `${Math.round(d.tempC)} °C`;
               if (td.textContent !== txt) td.textContent = txt;
             }
-          } else if (d.tempStatus === 'elevation_required') {
+          } else if (diskNeedsElevation(d) && canOfferDiskElevation(snap)) {
             applyHeatAttrAndGlyph(td, null, 0);
-            td.dataset.elevPrompt = '1';
-            td.style.cursor = 'pointer';
             td.style.color = 'var(--warning)';
-            td.title = '读取磁盘 SMART 温度需要管理员权限，点击切换为管理员';
-            if (canSetText) {
-              td._hasText = true;
-              if (td.textContent !== '需提权') td.textContent = '需提权';
+            td.title = '当前权限无法读取盘温，切换为管理员后重试';
+            if (!td.firstElementChild) {
+              const button = document.createElement('button');
+              button.type = 'button';
+              button.className = 'hw-temp-permission';
+              button.textContent = '需提权';
+              button.setAttribute('aria-label', `${d.name} 盘温，切换为管理员后重试`);
+              button.addEventListener('click', () => {
+                if (!button.isConnected || state.activeView !== 'hardware' || state.hwSubTab !== 'disk') return;
+                const current = state.snapshot;
+                if (!canOfferDiskElevation(current) ||
+                    !current?.disk?.drives?.some(row => row.name === d.name && diskNeedsElevation(row))) {
+                  if (current) renderHardwareDisksSection(current);
+                  return;
+                }
+                triggerElevatedRelaunch({ activeView: 'hardware' });
+              });
+              td.replaceChildren(button);
             }
+            td._hasText = false;
           } else {
             applyHeatAttrAndGlyph(td, null, 0);
-            td.dataset.elevPrompt = '0';
-            td.style.cursor = '';
             td.style.color = 'var(--text-muted)';
-            td.title = '当前磁盘控制器或虚拟卷不支持只读温度读取';
-            if (canSetText) {
-              td._hasText = true;
-              if (td.textContent !== '--') td.textContent = '--';
-            }
+            td.title = isReplay ? '该时刻没有盘温读数' : (d.tempStatus === 'elevation_required'
+              ? '系统仍拒绝读取盘温' : '未获取到盘温，设备或控制器可能不提供读数');
+            if (td.textContent !== '—') td.textContent = '—';
+            td._hasText = true;
           }
           break;
         }
@@ -5462,7 +6694,7 @@
             applyHeatAttrAndGlyph(td, td._refs.glyphEl, heat);
             quantizeMeter(td._refs.fill, usedPct / 100, '_qFill');
             td.style.color = '';
-            td.title = `已用 ${usedPct.toFixed(1)}% · 可用 ${d.freeGb.toFixed(1)} GB / 总计 ${d.totalGb.toFixed(1)} GB`;
+            td.title = `已用 ${usedPct.toFixed(1)}% · 可用 ${d.freeGb.toFixed(1)} GiB / 总计 ${d.totalGb.toFixed(1)} GiB`;
             if (canSetText) {
               td._hasText = true;
               const txt = `${usedPct.toFixed(0)}% · ${d.freeGb.toFixed(0)}/${d.totalGb.toFixed(0)}G`;
@@ -5472,11 +6704,9 @@
             applyHeatAttrAndGlyph(td, td._refs.glyphEl, 0);
             quantizeMeter(td._refs.fill, 0, '_qFill');
             td.style.color = 'var(--text-muted)';
-            if (canSetText) {
-              td._hasText = true;
-              if (td._refs.textEl.textContent !== '-') td._refs.textEl.textContent = '-';
-            }
-            td.title = '未读取到卷容量信息';
+            if (td._refs.textEl.textContent !== '—') td._refs.textEl.textContent = '—';
+            td._hasText = false;
+            td.title = isReplay ? '该时刻没有卷容量读数' : '未读取到卷容量信息';
           }
           break;
         }
@@ -5484,29 +6714,26 @@
     }, { emptyText: '暂无磁盘数据', heatPrefix: 'disk' });
   }
 
-  function patchHardwareFromFast(snap, allowDigitalText = false) {
+  function patchHardwareFromFast(snap, allowDigitalText = false, memoryChanged = false) {
     if (!snap || state.activeView !== 'hardware') return;
+    const tab = state.hwSubTab;
     if (allowDigitalText) updateHardwareThermalSummary(snap);
-    if (state.hwSubTab === 'all') {
-      renderHardwareCpuMatrix(snap.cpu, allowDigitalText);
-    } else {
-      renderHardwareCpuSection(snap, allowDigitalText);
-    }
-    if (allowDigitalText) {
-      renderHardwareGpuSection(snap, true);
-      renderHardwareMemorySection(snap.memory, true);
-    }
+    if (tab === 'all') renderHardwareCpuMatrix(snap.cpu, allowDigitalText);
+    if (tab === 'cpu' || (tab === 'all' && allowDigitalText)) renderHardwareCpuSection(snap, allowDigitalText);
+    if ((allowDigitalText || memoryChanged) && (tab === 'all' || tab === 'memory')) renderHardwareMemorySection(snap.memory, true);
   }
 
   function renderHardwareView(snap) {
-    if (!snap) return;
-    updateHardwareThermalSummary(snap);
-    renderHardwareCpuMatrix(snap.cpu, true);
-    renderHardwareCpuSection(snap, true);
-    renderHardwareGpuSection(snap, true);
-    renderHardwareMemorySection(snap.memory, true);
-    renderHardwareDiskQuickList(snap, true);
-    renderHardwareDisksSection(snap, true);
+    if (!snap || state.activeView !== 'hardware') return;
+    patchHardwareFromFast(snap, true);
+    // Controller retains sampled trends without patching hidden device rows.
+    renderHardwareGpuSection(snap);
+    renderVisibleDiskRows(snap);
+  }
+
+  function renderVisibleDiskRows(snap) {
+    if (state.hwSubTab === 'all') renderHardwareDiskQuickList(snap);
+    if (state.hwSubTab === 'all' || state.hwSubTab === 'disk') renderHardwareDisksSection(snap);
   }
 
   function renderNetworkView(snap) {
@@ -5515,12 +6742,21 @@
     const unit = state.settings.netRateUnit;
     const nowMs = performance.now();
     const isReplay = Boolean(snap.isReplay);
-    setText('netAdapterSummary',
-      `物理 ↓${fmtNetRateMbps(net.physicalDownMbps, unit)} ↑${fmtNetRateMbps(net.physicalUpMbps, unit)} · 环回 ${fmtNetRateMbps((net.loopbackDownMbps || 0) + (net.loopbackUpMbps || 0), unit)} · TCP ${net.activeTcpCount} / UDP ${net.activeUdpCount}`);
+    const loop = Number.isFinite(net.loopbackDownMbps) !== Number.isFinite(net.loopbackUpMbps)
+      ? `↓${fmtNetRateMbps(net.loopbackDownMbps, unit)} ↑${fmtNetRateMbps(net.loopbackUpMbps, unit)}`
+      : fmtNetRateMbps(sumRates(net.loopbackDownMbps, net.loopbackUpMbps), unit);
+    setText('netSummaryPhysical', `物理 ↓${fmtNetRateMbps(net.physicalDownMbps, unit)} ↑${fmtNetRateMbps(net.physicalUpMbps, unit)}`);
+    setText('netSummaryLoop', `环回接口 ${loop}`);
+    setText('netSummaryPeers', `TCP ${net.activeTcpCount} / UDP ${net.activeUdpCount}`);
 
     const elevBanner = document.getElementById('netElevationBanner');
     const netActive = net.perProcessNetStatus === 'active';
     if (elevBanner) elevBanner.hidden = state.isElevated || netActive;
+    const failure = document.getElementById('netTraceFailure');
+    const reason = !isReplay && !netActive && state.isElevated && net.perProcessNetStatus === 'error'
+      ? (net.perProcessNetError || '单进程网速采集失败，仍可查看网卡总速率。') : '';
+    failure.hidden = !reason;
+    setText('netTraceFailure', reason);
 
     const grid = document.getElementById('netAdaptersGrid');
     const toggleBtn = document.getElementById('btnToggleNetAdapters');
@@ -5529,7 +6765,8 @@
       const primaryAdapters = allAdapters.filter(a => {
         const isLoop = Boolean(a.isLoopback);
         const isVirt = !isLoop && Boolean(a.isVirtual ?? a.isVirtualAdapter);
-        const activeTraffic = ((a.downMbps || 0) + (a.upMbps || 0)) >= 0.01;
+        const total = sumRates(a.downMbps, a.upMbps);
+        const activeTraffic = total === null ? a.isUp || a.downMbps > 0 || a.upMbps > 0 : total >= 0.01;
         return (!isLoop && !isVirt) || activeTraffic;
       });
       if (primaryAdapters.length === 0) {
@@ -5541,13 +6778,15 @@
         if (loop) primaryAdapters.push(loop);
       }
       const hiddenCount = Math.max(0, allAdapters.length - primaryAdapters.length);
+      if (hiddenCount === 0) cancelNetAdapterScroll();
       if (toggleBtn) {
         toggleBtn.hidden = hiddenCount === 0;
         if (hiddenCount > 0) {
           const nextLbl = state.netShowAllAdapters
-            ? `收起空闲虚拟 (${hiddenCount}) ▴`
-            : `展开全部 (${allAdapters.length}) ▾`;
-          if (toggleBtn.textContent !== nextLbl) toggleBtn.textContent = nextLbl;
+            ? `收起空闲虚拟 (${hiddenCount})`
+            : `展开全部 (${allAdapters.length})`;
+          const label = toggleBtn.firstElementChild;
+          if (label.textContent !== nextLbl) label.textContent = nextLbl;
           toggleBtn.setAttribute('aria-expanded', String(state.netShowAllAdapters));
         }
       }
@@ -5632,17 +6871,15 @@
         if (entry.nameEl.textContent !== (a.name || '')) entry.nameEl.textContent = a.name || '';
         if (entry.descEl.textContent !== (a.description || '')) entry.descEl.textContent = a.description || '';
 
-        const downScale = logScaleNetBytes(((a.downMbps || 0) * 1_000_000) / 8);
-        const upScale = logScaleNetBytes(((a.upMbps || 0) * 1_000_000) / 8);
-        quantizeMeter(entry.downFill, downScale, '_qFill');
-        quantizeMeter(entry.upFill, upScale, '_qFill');
+        setRateMeter(entry.downFill, a.downMbps, netRateScale);
+        setRateMeter(entry.upFill, a.upMbps, netRateScale);
 
         const downTxt = fmtNetRateMbps(a.downMbps, unit);
         if (entry.downValEl.textContent !== downTxt) entry.downValEl.textContent = downTxt;
         const upTxt = fmtNetRateMbps(a.upMbps, unit);
         if (entry.upValEl.textContent !== upTxt) entry.upValEl.textContent = upTxt;
 
-        const footTxt = `累计 ↓${(a.totalDownMb || 0).toFixed(1)} MB · ↑${(a.totalUpMb || 0).toFixed(1)} MB${a.linkSpeedMbps > 0 ? ` · ${a.linkSpeedMbps} Mbps 链路` : ''}`;
+        const footTxt = `累计 ↓${(a.totalDownMb || 0).toFixed(1)} MiB · ↑${(a.totalUpMb || 0).toFixed(1)} MiB${a.linkSpeedMbps > 0 ? ` · ${a.linkSpeedMbps} Mbps 链路` : ''}`;
         if (entry.footEl.textContent !== footTxt) entry.footEl.textContent = footTxt;
 
         const expectedNext = prevCard ? prevCard.nextSibling : grid.firstChild;
@@ -5700,9 +6937,10 @@
     const filteredCount = typeof net.filteredConnectionCount === 'number' ? net.filteredConnectionCount : list.length;
     setText('netFooterSummary', `已显示 ${shownList.length} / 共 ${filteredCount} 条匹配（总计 ${totalCount} 条连接）`);
 
+    fitLongId(netCtrl, 'pid', largestPid(shownList));
     const connOccMap = new Map();
     const keyedShownList = shownList.map(c => {
-      const base = `${c.protocol}:${c.pid}:${c.localAddress}:${c.localPort}:${c.remoteAddress}:${c.remotePort}`;
+      const base = `${c.protocol}:${c.pid}:${c.createTime || '0'}:${c.localAddress}:${c.localPort}:${c.remoteAddress}:${c.remotePort}`;
       const occ = connOccMap.get(base) || 0;
       connOccMap.set(base, occ + 1);
       return { item: c, stableKey: `${base}#${occ}` };
@@ -5713,27 +6951,37 @@
       ? '历史回放帧未录制逐连接明细，请返回实时查看活跃网络连接'
       : (state.restoredFilters.net ? '当前显示的是上次保存的网络筛选条件，未匹配到连接' : '无匹配网络连接');
 
+    const hadFocus = netTabStop && document.activeElement === netTabStop;
+    let firstEligible = null;
     patchKeyedTableBody('netConnTableBody', netCtrl, keyedShownList,
       entry => entry.stableKey,
       (col) => {
         const td = document.createElement('td');
-        if (col.id === 'protocol' || col.id === 'state') {
+        if (col.id === 'pid') {
+          td.className = 'instance-number';
+          td.dataset.connTip = '';
+        } else if (col.id === 'protocol' || col.id === 'state') {
           td.className = 'mono';
+          td.dataset.connTip = '';
+        } else if (col.id === 'domain') {
+          td.className = 'conn-domain';
         } else if (col.id === 'localEndpoint' || col.id === 'remoteEndpoint') {
           td.className = 'mono';
           const span = document.createElement('span');
           span.style.cssText = 'display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
-          applyTruncatedTooltip(span);
+          span.dataset.connTip = '';
           td.appendChild(span);
           td._refs = { span };
         } else if (col.id === 'processName') {
           const span = document.createElement('span');
           span.style.cssText = 'display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;';
-          applyTruncatedTooltip(span);
+          span.dataset.connTip = '';
           td.appendChild(span);
           td._refs = { span };
         } else if (col.id === 'downBytesSec' || col.id === 'upBytesSec') {
           const mtr = createMeterCellDom({ fillColor: col.id === 'upBytesSec' ? 'var(--viz-net-up)' : 'var(--viz-net-down)' });
+          td.className = 'conn-rate';
+          mtr.textEl.dataset.connTip = '';
           td.appendChild(mtr.cell);
           td._refs = mtr;
         }
@@ -5766,17 +7014,18 @@
           }
           case 'downBytesSec':
           case 'upBytesSec': {
-            if (!netActive) {
+            if (!netActive || !normalizeCreateTime(c.createTime)) {
               applyHeatAttrAndGlyph(td, td._refs.glyphEl, 0);
               quantizeMeter(td._refs.fill, 0, '_qFill');
               td.style.color = 'var(--text-muted)';
-              if (td._refs.textEl.textContent !== '需管理员') td._refs.textEl.textContent = '需管理员';
+              const missing = isReplay ? '未记录' : netActive || state.isElevated ? '—' : '需管理员';
+              if (td._refs.textEl.textContent !== missing) td._refs.textEl.textContent = missing;
             } else {
               const val = colId === 'upBytesSec' ? (c.upBytesSec || 0) : (c.downBytesSec || 0);
-              const heat = evalCellHeat('conn', wrap.stableKey, colId, 'connRate', val / (1024 * 1024), isReplay, nowMs);
+              const heat = evalCellHeat('conn', wrap.stableKey, colId, 'connRate', val / 1_000_000, isReplay, nowMs);
               applyHeatAttrAndGlyph(td, td._refs.glyphEl, heat);
               quantizeMeter(td._refs.fill, logScaleNetBytes(val), '_qFill');
-              td.style.color = val < 1024 && heat === 0 ? 'var(--text-muted)' : '';
+              td.style.color = val < 1000 && heat === 0 ? 'var(--text-muted)' : '';
               const txt = fmtNetRateBytes(val, unit);
               if (td._refs.textEl.textContent !== txt) td._refs.textEl.textContent = txt;
             }
@@ -5797,8 +7046,13 @@
         onRowBind(tr, wrap) {
           tr._item = wrap.item;
           tr.dataset.pid = String(wrap.item.pid || 0);
-          tr.style.cursor = wrap.item.pid > 0 ? 'pointer' : '';
-          tr.title = wrap.item.pid > 0 ? '点击打开所属进程操作抽屉' : '';
+          const canInspect = !isReplay && wrap.item.pid > 0 && instanceTime(wrap.item.createTime);
+          if (canInspect) {
+            firstEligible ||= tr;
+            if (!tr.hasAttribute('tabindex')) tr.tabIndex = -1;
+          } else if (tr.hasAttribute('tabindex')) tr.removeAttribute('tabindex');
+          tr.style.cursor = canInspect ? 'pointer' : '';
+          tr.title = canInspect ? '查看所属进程' : '';
         },
         externalEmptyEl: document.getElementById('netEmptyState'),
         emptyMsgEl: document.getElementById('netEmptyMessage'),
@@ -5807,6 +7061,13 @@
         emptyText: emptyMsg,
         heatPrefix: 'conn'
       });
+    if (!netTabStop?.isConnected || !netTabStop.hasAttribute('tabindex')) {
+      setConnectionTabStop(firstEligible);
+      // Never transfer keyboard activation to a different connection on removal.
+      if (hadFocus) document.getElementById('netConnSearch')?.focus({ preventScroll: true });
+    } else if (hadFocus && document.activeElement !== netTabStop) {
+      netTabStop.focus({ preventScroll: true });
+    }
   }
 
   function renderStartupElevationBar() {
@@ -5855,8 +7116,8 @@
       targetEl = Array.from(document.querySelectorAll('#serviceTableBody tr[data-service-name]'))
         .find(r => r.dataset.serviceName === ht.id);
     } else if (ht.kind === 'process' && ht.id) {
-      targetEl = Array.from(document.querySelectorAll('#procTableBody tr[data-key]'))
-        .find(r => r.dataset.key === ht.id || r.dataset.key.startsWith(`${ht.id}:`));
+      targetEl = rowDomMap.get(ht.id)?.tr;
+      if (!targetEl?.isConnected) return;
       if (targetEl && state.snapshot) {
         const entry = rowDomMap.get(targetEl.dataset.key);
         if (entry && entry._dirty && entry.tr._lastProc) {
@@ -5877,11 +7138,14 @@
     setTimeout(() => targetEl.classList.remove('handoff-highlight'), 2000);
   }
 
+  let startupRequest = 0;
   function loadStartupAndServices(opts = {}) {
+    const request = ++startupRequest;
+    const isCurrent = () => request === startupRequest && state.activeView === 'startup';
     renderStartupElevationBar();
     renderServiceElevationBar();
     const pStartup = Bridge.invoke('startup.list').then(res => {
-      if (state.activeView !== 'startup') return res;
+      if (!isCurrent()) return res;
       if (res.ok && Array.isArray(res.data)) {
         state.startupItems = res.data;
         setText('badgeStartup', String(res.data.length));
@@ -5891,7 +7155,7 @@
       return res;
     });
     const pService = Bridge.invoke('service.list').then(res => {
-      if (state.activeView !== 'startup') return res;
+      if (!isCurrent()) return res;
       if (res.ok && Array.isArray(res.data)) {
         state.services = res.data;
         renderServiceTable();
@@ -5901,6 +7165,7 @@
     });
     if (opts && opts.notify) {
       Promise.all([pStartup, pService]).then(([rSt, rSv]) => {
+        if (!isCurrent()) return;
         if (opts.source === 'startup') {
           showToast(
             rSt?.ok ? `已刷新开机启动项（共 ${(rSt.data || []).length} 项）` : (rSt?.message || '刷新开机启动项失败'),
@@ -5945,7 +7210,7 @@
   function setStartupSubTab(tab, opts = {}) {
     const norm = tab === 'services' ? 'services' : 'startup';
     state.startupSubTab = norm;
-    tabCtrls.startup?.setValue('startup-tab-' + norm);
+    syncTab(tabCtrls.startup, 'startup-tab-' + norm);
     const pStart = document.getElementById('startupPanelStartup');
     const pSvc = document.getElementById('startupPanelServices');
     if (pStart) { pStart.hidden = norm !== 'startup'; pStart.style.display = norm === 'startup' ? 'flex' : 'none'; }
@@ -6173,7 +7438,9 @@
             const label = STARTUP_SCOPE_LABELS[item.scope] || item.scopeLabel || item.scope;
             if (td._cachedScope !== label) {
               td._cachedScope = label;
-              td.innerHTML = `<span class="tag">${esc(label)}</span>`;
+              // Allow a break only at the folder boundary, never at the last character.
+              const content = esc(label).replace(/^(.+)(文件夹)$/, '<span>$1</span><span>$2</span>');
+              td.innerHTML = `<span class="tag startup-scope">${content}</span>`;
             }
             break;
           }
@@ -6232,13 +7499,14 @@
       ${cur.serviceDll ? `<div class="code-box">ServiceDll：${esc(cur.serviceDll)}</div>` : ''}
       <div style="display:flex;gap:8px;justify-content:flex-end;">
         <button type="button" class="tool-btn" id="popCopySvcName">复制服务名</button>
-        ${cur.pid > 0 ? '<button type="button" class="tool-btn primary" id="popInspectSvcProc">查看所属进程详情</button>' : ''}
+        ${cur.pid > 0 && instanceTime(cur.createTime) && !govReplay()
+          ? '<button type="button" class="tool-btn primary" id="popInspectSvcProc">查看所属进程详情</button>' : ''}
       </div>
     `;
     wrap.querySelector('#popCopySvcName')?.addEventListener('click', () => copyTextWithToast(cur.name, '已复制服务名'));
     wrap.querySelector('#popInspectSvcProc')?.addEventListener('click', () => {
       Portal.closeAllPopups({ restoreFocus: false });
-      openProcessByPid(cur.pid, '', cur.displayName || cur.name, anchorEl);
+      inspectCapturedOwner(cur, anchorEl);
     });
     Portal.openPopover({
       anchorEl,
@@ -6251,6 +7519,38 @@
       ariaLabel: `系统服务详情 ${cur.name}`,
       content: wrap
     });
+  }
+
+  function updateServiceOwner(td, service) {
+    const hasPid = Number.isInteger(service.pid) && service.pid > 0;
+    const canInspect = hasPid && instanceTime(service.createTime) && !govReplay();
+    const pid = hasPid ? String(service.pid) : '—';
+    td.title = canInspect ? `查看 ${service.processName || '所属进程'} (PID ${pid})`
+      : !hasPid ? '该服务当前未运行或无独立宿主进程'
+      : 'PID ' + pid + ' · ' + (govReplay() ? '回放期间不读取实时进程' : '暂未取得进程的创建时间，请稍后刷新');
+    // Rows are keyed by service name, NOT by the process hosting the service.
+    // Preserve the actual button only while it still represents that instance.
+    let button = td.firstElementChild;
+    if (!canInspect || !sameProcess(button?._serviceOwner, service)) {
+      if (button && button === document.activeElement) document.getElementById('serviceSearch')?.focus();
+      if (!canInspect) {
+        if (button || td.textContent !== pid) td.textContent = pid;
+        return;
+      }
+      button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'service-owner';
+      button.textContent = pid;
+      button._serviceOwner = { name: service.name, pid: service.pid, createTime: service.createTime };
+      button.addEventListener('click', event => {
+        event.stopPropagation();
+        const live = td.closest('tr')?._item;
+        if (button.isConnected && sameProcess(live, button._serviceOwner)) inspectCapturedOwner(live, button);
+      });
+      td.replaceChildren(button);
+    }
+    button.title = td.title;
+    button.setAttribute('aria-label', td.title);
   }
 
   function renderServiceTable() {
@@ -6272,6 +7572,7 @@
     }) : filtered;
 
     const shownList = sorted.slice(0, 150);
+    fitLongId(ctrl, 'pid', largestPid(shownList));
     setText('serviceFooterSummary', `已显示 ${shownList.length} / 共 ${filtered.length} 项匹配（总计 ${allSvcs.length} 项服务${state.hideMsSigned ? ' · 已隐藏 Microsoft 签名' : ''}）`);
 
     const handleSvcResult = (cur, res, actionLabel) => {
@@ -6350,13 +7651,7 @@
           td.append(mainRow, subEl);
           td._refs = { nameSpan, critBadge, subEl };
         } else if (col.id === 'pid') {
-          td.className = 'num-col mono';
-          td.addEventListener('click', (e) => {
-            const cur = td.closest('tr')?._item;
-            if (!cur || !cur.pid || cur.pid <= 0) return;
-            e.stopPropagation();
-            openProcessByPid(cur.pid, '', cur.displayName || cur.name, td);
-          });
+          td.className = 'num-col mono service-pid instance-number';
         } else if (col.id === 'actions') {
           const group = document.createElement('div');
           group.className = 'table-actions-group';
@@ -6454,15 +7749,9 @@
           case 'publisher':
             renderSigCellDom(td, s);
             break;
-          case 'pid': {
-            const hasPid = Boolean(s.pid && s.pid > 0);
-            const txt = hasPid ? String(s.pid) : '-';
-            if (td.textContent !== txt) td.textContent = txt;
-            td.style.cursor = hasPid ? 'pointer' : '';
-            td.style.color = hasPid ? 'var(--accent)' : 'var(--text-muted)';
-            td.title = hasPid ? `点击打开所属进程 (PID ${s.pid}) 检查器` : '该服务当前未运行或无独立宿主进程';
+          case 'pid':
+            updateServiceOwner(td, s);
             break;
-          }
           case 'status':
             if (td._cachedStatus !== s.status) {
               td._cachedStatus = s.status;
@@ -6527,6 +7816,7 @@
           td._refs = { span };
         } else if (col.id === 'process') {
           td.className = 'num-col mono';
+          applyTruncatedTooltip(td);
         }
         return td;
       }, (colId, td, s) => {
@@ -6566,7 +7856,7 @@
             ? `点击回溯此刻波动并检查 ${s.culpritName} (PID ${s.culpritPid})`
             : (inWindow ? '点击回溯至 60 秒时间轴对应时刻' : '系统级记录（无对应单一用户进程）');
         },
-        emptyText: '暂未捕获异常尖峰（处理器 ≥85% / 提交 ≥85% / 磁盘 ≥400 MB/s / 网络骤增自动记档）'
+        emptyText: '尚未记录尖峰。CPU ≥85%、提交 ≥85%（托盘 88%）、磁盘 ≥400 MiB/s 或网络骤增时记录。'
       });
   }
 
@@ -6579,7 +7869,7 @@
   const GOV_IO = ['极低', '低', '正常', '高'];
   const GOV_MEMORY = ['', '极低', '低', '中', '偏低', '正常'];
   const GOV_SETS = { none: '不指定', p_cores: '仅 P 核', e_cores: '仅 E 核', custom: '自定义' };
-  const GOV_METRICS = { cpu_pct: 'CPU 占用 %', private_ws_mb: '私有工作集 MB', commit_mb: '提交量 MB', io_mb_sec: 'I/O MB/s', instance_count: '实例数' };
+  const GOV_METRICS = { cpu_pct: 'CPU 占用 %', private_ws_mb: '私有工作集 MiB', commit_mb: '提交量 MiB', io_mb_sec: 'I/O MiB/s', instance_count: '实例数' };
   const GOV_ACTIONS = { log: '仅记录', trim_ws: '修剪工作集', lower_priority: '降低 CPU 优先级',
     lower_io: '降低 I/O 优先级', ecore_cpusets: '仅 E 核', suspend: '挂起', terminate: '结束', restart: '重启' };
   const gov = {
@@ -6678,8 +7968,8 @@
     setText('govPlanName', '当前方案：' + plan);
     setText('govPerformance', summary?.performanceModeActive ? '性能模式生效中' : '由标记为“性能模式”的进程触发，退出后按条件恢复。');
     const n = gov.rulesIndex.length;
-    setText('badgeGovActive', g ? n + '/' + count : '--');
-    govEl('badgeGovActive').title = '启用规则 ' + n + ' · 活跃抑制 ' + count;
+    setText('badgeGovActive', g ? n + '/' + count : '—');
+    govEl('badgeGovActive').title = g ? '启用规则 ' + n + ' · 活跃抑制 ' + count : '';
     setText('govEnabled', g ? String(n) : '—');
     gov.master?.setChecked(Boolean(g?.config.masterEnabled));
     govEl('govMaster').disabled = !g || gov.writing || !live;
@@ -6695,11 +7985,18 @@
     const old = state.governance;
     const changed = JSON.stringify(old?.config) !== JSON.stringify(g.config);
     state.governance = g;
+    if (old?.config.masterEnabled !== g.config.masterEnabled)
+      commandPanel?.refreshCommand(masterCommand());
     gov.revision++;
     gov.activeSummary = g.summary;
     if (changed) {
       indexGovernanceRules();
-      if (state.snapshot && tables.process?.isColumnVisible('ruleBadge')) patchProcessTable(state.snapshot);
+      if (tables.process?.isColumnVisible('ruleBadge')) {
+        // Hidden views may receive a projection with no process list. Invalidate
+        // the retained rows; never replace them with that partial projection.
+        if (state.activeView === 'overview' && state.snapshot) patchProcessTable(state.snapshot);
+        else markOffscreenProcRowsDirtyAndFlushVisible();
+      }
       renderRuleBadges();
     }
     govSummary();
@@ -6731,6 +8028,7 @@
       return false;
     }
     gov.writing = true;
+    gov.engine?.syncDirtyBar();
     govSummary();
     try {
       const res = await Bridge.invoke(cmd, payload);
@@ -6745,6 +8043,7 @@
       return true;
     } finally {
       gov.writing = false;
+      gov.engine?.syncDirtyBar();
       govSummary();
     }
   }
@@ -6772,7 +8071,7 @@
   function renderGovernance() {
     const tab = state.govSubTab;
     const editing = gov.editor?.tab === tab;
-    tabCtrls.gov?.setValue('gov-tab-' + tab);
+    syncTab(tabCtrls.gov, 'gov-tab-' + tab);
     const draftActions = govEl('govDraftActions');
     if (draftActions) draftActions.hidden = tab !== 'overview' || editing;
     for (const btn of document.querySelectorAll('[data-gov-tab]')) {
@@ -6859,8 +8158,50 @@
     return rows;
   }
 
-  function engineSignature(cfg) {
-    return JSON.stringify([cfg.proBalance, cfg.smartTrim, cfg.performanceMode]);
+  const engineGroups = { proBalance:'pb', smartTrim:'trim', performanceMode:'power' };
+
+  function savedEngineField(section, field) {
+    // Earlier snapshots can omit the foreground exemption. Match the switch
+    // and the native default instead of inventing two uncommitted changes.
+    return section?.[field] ?? (field === 'excludeForeground' ? true : null);
+  }
+
+  // Diff only real controls. A tray toggle can arrive while the editor is
+  // suspended, or while another setting on the very same card is being edited.
+  function engineEdits(engine) {
+    const patch = {};
+    let count = 0;
+    for (const [section, key] of Object.entries(engineGroups)) {
+      const panel = engine[key];
+      const pending = engine.saving?.[section];
+      for (const field of panel.controls.keys()) {
+        const value = panel.values[field] ?? null;
+        // A → B → submit → A is a new edit until B succeeds or fails. Use
+        // the same predicate for merging, closing, and the pending counter.
+        const newer = pending && field in pending && !Object.is(pending[field], value);
+        if (!newer && Object.is(savedEngineField(engine.base[section], field), value)) continue;
+        (patch[section] ??= {})[field] = value;
+        count++;
+      }
+    }
+    return { patch, count };
+  }
+
+  function mergeEngineUpdate(engine, config) {
+    const { patch } = engineEdits(engine);
+    for (const [section, key] of Object.entries(engineGroups)) {
+      const panel = engine[key];
+      for (const [field, { el, control }] of panel.controls) {
+        const value = savedEngineField(config[section], field);
+        if ((patch[section] && field in patch[section]) || Object.is(panel.values[field] ?? null, value)) continue;
+        panel.values[field] = value;
+        if (el) el.value = value ?? '';
+        else if (control.setChecked) control.setChecked(Boolean(value));
+        else control.update(control.options, value);
+        if (field === 'excludeForeground' && panel._fgWarn) panel._fgWarn.hidden = value !== false;
+      }
+    }
+    engine.base = config;
   }
 
   function planChoices() {
@@ -6886,35 +8227,24 @@
     govEl('govApplyPlan').disabled = !guid || !found || state.governance.powerPlans.some(x => x.guid === guid && x.isActive);
   }
 
-  function countEngineDiffs(cfg, pbVals, trimVals, powerVals) {
-    let n = 0;
-    for (const [base, cur] of [[cfg.proBalance, pbVals], [cfg.smartTrim, trimVals], [cfg.performanceMode, powerVals]]) {
-      for (const k of new Set([...Object.keys(base || {}), ...Object.keys(cur || {})])) {
-        if ((base?.[k] ?? null) !== (cur?.[k] ?? null)) n++;
-      }
-    }
-    return n;
-  }
-
   function renderEngine() {
     const { config, activeRestraints = [] } = state.governance;
-    const signature = engineSignature(config);
     const syncDirtyBar = () => {
       const e = gov.engine;
-      const diff = e ? countEngineDiffs(state.governance.config, e.pb.values, e.trim.values, e.power.values) : 0;
-      if (e) e.dirty = diff > 0;
+      const diff = e ? engineEdits(e).count : 0;
       const st = govEl('govDirtyStatus');
       if (st) { st.dataset.dirty = String(diff > 0); st.textContent = diff > 0 ? `已修改 ${diff} 项` : '已保存'; }
       if (govEl('govSave')) govEl('govSave').disabled = diff === 0 || gov.writing || govReplay();
       if (govEl('govReset')) govEl('govReset').disabled = diff === 0 || gov.writing;
     };
-    if (!gov.engine || (!gov.engine.dirty && signature !== gov.engine.base)) {
+    if (!gov.engine?.base) {
       gov.engine?.fields.forEach(x => x.destroy());
-      const engine = gov.engine = { base: signature, dirty: false, fields: [] };
+      const engine = gov.engine = { base: config, editRevision: 0, fields: [], syncDirtyBar };
       function panel(id, title, section) {
         const root = govEl(id);
         root.innerHTML = '<h3 class="card-title">' + title + '</h3>';
         const fields = govFields(root, { excludeForeground: true, ...section }, key => {
+          engine.editRevision++;
           if (key === 'targetPlanGuid') updatePlanChoices();
           if (key === 'excludeForeground' && fields._fgWarn) fields._fgWarn.hidden = fields.values.excludeForeground !== false;
           syncDirtyBar();
@@ -6951,7 +8281,7 @@
       const trim = engine.trim = panel('govTrim', 'SmartTrim · 智能内存修剪', config.smartTrim);
       mountExcludeFg(trim, 'govTrim');
       trim.input('ramThresholdPct', '物理内存压力 %', 1, 100, 'any');
-      trim.input('minWorkingSetMb', '最小工作集 MB', 1, 16777216);
+      trim.input('minWorkingSetMb', '最小工作集 MiB', 1, 16777216);
       trim.input('cooldownMin', '冷却分钟数', 1, 1440);
       govEl('govTrim').insertAdjacentHTML('beforeend', `
         <div class="gov-note">立即执行仍受已保存的内存压力阈值、豁免与冷却限制。</div>
@@ -6966,22 +8296,25 @@
         <div class="gov-note" id="govPerformance"></div><div class="gov-note" id="govTriggers"></div>`);
       govEl('govApplyPlan').onclick = () => govWrite('governance.setPowerPlan', { guid: engine.power.values.targetPlanGuid }, '已切换电源方案');
       govEl('govReset').onclick = () => {
-        engine.dirty = false;
-        engine.base = '';
+        engine.base = null;
         renderEngine();
       };
       govEl('govSave').onclick = async () => {
-        if (!engine.fields.every(x => x.valid())) return;
+        if (gov.writing || engine.saving || !engine.fields.every(x => x.valid())) return;
         if (pb.values.restoreTotalThresholdPct > pb.values.cpuTotalThresholdPct)
           return showToast('恢复阈值不能高于整机触发阈值', 'warn');
-        const payload = { proBalance: pb.values, smartTrim: trim.values, performanceMode: engine.power.values };
-        if (await govWrite('governance.saveConfig', payload, '已应用引擎配置更改')) {
-          engine.dirty = false;
-          engine.base = '';
-          renderEngine();
-        }
+        const revision = engine.editRevision;
+        const { patch, count } = engineEdits(engine);
+        if (!count) return;
+        engine.saving = patch;
+        let saved;
+        try { saved = await govWrite('governance.saveConfig', patch, '已应用引擎配置更改'); }
+        finally { engine.saving = null; }
+        if (engine !== gov.engine) return;
+        if (saved && engine.editRevision === revision) engine.base = null;
+        renderEngine();
       };
-    }
+    } else if (gov.engine.base !== config) mergeEngineUpdate(gov.engine, config);
     syncDirtyBar();
     govSummary();
     updatePlanChoices();
@@ -7014,7 +8347,16 @@
     return Array.from({ length: 32 }, () => Math.floor(Math.random() * 16).toString(16)).join('');
   }
 
+  function govRuleProtection(kind, rule) {
+    return window.CoreSpecRuleEditor.ruleProtectionReason(rule, kind === 'Rule' && rule.gpuPriority != null);
+  }
+
   async function saveGovRule(kind, rule, old) {
+    const protection = govRuleProtection(kind, rule);
+    if (protection) {
+      showToast(protection, 'warn');
+      return false;
+    }
     if (!sameRule(kind, old)) {
       showToast('规则已变化，请重新打开编辑器', 'warn');
       return false;
@@ -7037,9 +8379,26 @@
     parent.innerHTML = `<div class="gov-buttons">
       <button type="button" class="tool-btn" role="switch" aria-checked="${rule.enabled}" aria-label="${esc(rule.pattern)} 启用规则">${rule.enabled ? '已启用' : '已停用'}</button>
       <button type="button" class="tool-btn">编辑</button>
-      <button type="button" class="tool-btn danger">删除</button>
+      <button type="button" class="tool-btn danger">删除</button>${kind === 'Rule' ? `
+      <button type="button" class="tool-btn gov-move" data-move="-1" aria-label="${esc(rule.pattern)} 提高优先级（上移）" title="提高优先级">↑</button>
+      <button type="button" class="tool-btn gov-move" data-move="1" aria-label="${esc(rule.pattern)} 降低优先级（下移）" title="降低优先级">↓</button>` : ''}
     </div>`;
     const [toggle, edit, del] = parent.querySelectorAll('button');
+    if (kind === 'Rule') {
+      const order = governanceRules('Rule').map(r => r.id);
+      const at = order.indexOf(rule.id);
+      parent.querySelectorAll('.gov-move').forEach(btn => {
+        const to = at + Number(btn.dataset.move);
+        btn.disabled = at < 0 || to < 0 || to >= order.length;
+        btn.onclick = () => reorderGovRules(moveInOrder(order, at, to));
+      });
+    }
+    const protection = govRuleProtection(kind, rule);
+    if (protection) {
+      toggle.disabled = true;
+      toggle.title = protection;
+      toggle.setAttribute('aria-description', protection);
+    }
     toggle.onclick = () => saveGovRule(kind, { ...rule, enabled: !rule.enabled }, rule);
     edit.onclick = () => openGovEditor(kind, rule);
     del.onclick = () => confirmGovAction(del, '删除 ' + rule.pattern + ' 的' + GOV_NAMES[kind] + '？', '确认删除', () => {
@@ -7049,8 +8408,75 @@
     });
   }
 
+  function moveInOrder(order, from, to) {
+    const next = order.slice();
+    const [id] = next.splice(from, 1);
+    next.splice(to, 0, id);
+    return next;
+  }
+
+  // 规则列表顺序即优先级：靠前者优先生效。提交完整 id 序列，宿主校验与当前集合一致后整体替换顺序。
+  function reorderGovRules(ids) {
+    const current = governanceRules('Rule').map(r => r.id);
+    if (ids.length !== current.length || ids.every((id, i) => id === current[i])) return Promise.resolve(false);
+    return govWrite('governance.reorderRules', { ids },
+      state.governance?.config.masterEnabled ? '已调整规则优先级' : '已调整优先级，开启治理引擎后生效');
+  }
+
+  function govRuleDragEnabled() {
+    const ctrl = tables.govRules;
+    return !govEl('govRuleSearch').value.trim() && ctrl?.sortBy === 'rank' && !ctrl.sortDesc && !gov.writing && !govReplay();
+  }
+
+  function initGovRuleDrag() {
+    const body = govEl('govRulesBody');
+    let dragId = null;
+    const clear = () => body.querySelectorAll('.gov-drop-before,.gov-drop-after,.gov-dragging')
+      .forEach(el => el.classList.remove('gov-drop-before', 'gov-drop-after', 'gov-dragging'));
+    const target = event => {
+      const tr = event.target.closest?.('tr');
+      if (!tr || !tr._item?.rule || tr.parentNode !== body) return null;
+      const box = tr.getBoundingClientRect();
+      return { tr, id: tr._item.rule.id, after: event.clientY > box.top + box.height / 2 };
+    };
+    body.addEventListener('dragstart', event => {
+      const tr = event.target.closest?.('tr');
+      if (!govRuleDragEnabled() || !tr?._item?.rule) { event.preventDefault(); return; }
+      dragId = tr._item.rule.id;
+      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData('text/plain', dragId);
+      tr.classList.add('gov-dragging');
+    });
+    body.addEventListener('dragover', event => {
+      if (!dragId) return;
+      const t = target(event);
+      if (!t || t.id === dragId) { event.dataTransfer.dropEffect = 'none'; return; }
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'move';
+      body.querySelectorAll('.gov-drop-before,.gov-drop-after').forEach(el => el.classList.remove('gov-drop-before', 'gov-drop-after'));
+      t.tr.classList.add(t.after ? 'gov-drop-after' : 'gov-drop-before');
+    });
+    body.addEventListener('drop', event => {
+      if (!dragId) return;
+      const t = target(event);
+      const moving = dragId;
+      dragId = null;
+      clear();
+      if (!t || t.id === moving) return;
+      event.preventDefault();
+      const order = governanceRules('Rule').map(r => r.id);
+      const from = order.indexOf(moving);
+      const rest = order.filter(id => id !== moving);
+      const at = rest.indexOf(t.id);
+      if (from < 0 || at < 0) return;
+      rest.splice(at + (t.after ? 1 : 0), 0, moving);
+      reorderGovRules(rest);
+    });
+    body.addEventListener('dragend', () => { dragId = null; clear(); });
+  }
+
   function getNormalizedTopology() {
-    const raw = state.topology?.cores || state.snapshot?.cpu?.cores || [];
+    const raw = state.topology?.cores ? state.topology : state.snapshot?.cpu?.cores || [];
     const norm = window.CoreSpecCorePicker?.normalizeCores || window.CoreSpecRuleEditor?.normalizeCores;
     return norm ? norm(raw) : [];
   }
@@ -7103,7 +8529,7 @@
     renderGovernance();
   }
 
-  function openGovEditor(kind, old = null, pattern = '', matchModeOverride = null) {
+  function openGovEditor(kind, old = null, source = null) {
     if (!state.governance) return showToast('治理引擎尚未连接', 'warn');
     if (gov.editor) {
       setGovSubTab(gov.editor.tab);
@@ -7119,33 +8545,45 @@
       <div class="gov-error" id="govError" role="alert"></div>
       <div id="govTargetSlot" style="margin-bottom:8px;"></div>`;
     const defaults = {
-      Rule: { cpuSetMode: 'none', cpuSetIds: [], cpuSetIndices: [], affinityMask: null, affinityGroup: 0, gpuPriority: null, maxInstances: 0 },
+      Rule: old ? {} : { cpuSetMode: 'none', cpuSetIds: [], cpuSetIndices: [], affinityMask: null, affinityGroup: 0, gpuPriority: null, maxInstances: 0 },
       Limiter: { cpuThresholdPct: 50, triggerSeconds: 5, restrictSeconds: 15, targetMode: 'ecore', reduceCoresBy: 1, cooldownSeconds: 30 },
       Watchdog: { metric: 'cpu_pct', threshold: 80, durationSeconds: 5, action: 'log', targetIoPriority: 1, cooldownSeconds: 60, maxTriggersPerHour: 10 }
     };
-    const inferredMode = matchModeOverride || (/[*?]/.test(pattern) ? 'wildcard' : (/^[a-z]:[\\/]/i.test(pattern) ? 'path' : 'name'));
     const f = govFields(form, {
-      pattern, matchMode: inferredMode, enabled: true, ...defaults[kind], ...old
+      pattern: source?.exePath || '', matchMode: source ? 'path' : 'name', enabled: true, ...defaults[kind], ...old
     }, sync);
     const v = f.values;
     const cleanups = [];
-    gov.editor = { tab, fields: f, cleanups };
 
     const RE = window.CoreSpecRuleEditor;
+    const saveButton = govEl('govSubmit');
+    let affCtrl = null, gpuCtrlEd = null, wdIoHost = null, wdIoCtrl = null;
+    const updateProtection = reason => {
+      saveButton.disabled = Boolean(reason);
+      saveButton.title = reason;
+      gpuCtrlEd?.setProtection(reason);
+    };
     const historyPatterns = ['Rule', 'Limiter', 'Watchdog'].flatMap(k => governanceRules(k).map(r => ({ pattern: r.pattern, matchMode: r.matchMode })));
     const targetPicker = RE?.mountTargetPicker(document.getElementById('govTargetSlot'), {
-      processes: state.snapshot?.processes || [],
+      pending: true,
+      source,
       history: historyPatterns,
       value: v.pattern,
       matchMode: v.matchMode,
       forGpu: kind === 'Rule' && v.gpuPriority != null,
+      onProtectionChange: updateProtection,
       pickExecutable: () => Bridge.invoke('dialog.pickExecutable').then(r => r?.ok ? r.data : { canceled: true, path: null }),
       onChange: ({ pattern: pt, matchMode: mm }) => { v.pattern = pt; v.matchMode = mm; setText('govError', ''); }
     });
-    if (targetPicker) cleanups.push(() => targetPicker.destroy());
+    if (targetPicker) {
+      cleanups.push(() => targetPicker.destroy());
+      Bridge.invoke('process.ruleTargets').then(reply => {
+        if (gov.editor?.fields !== f) return;
+        targetPicker.updateProcesses(reply.ok && Array.isArray(reply.data) ? reply.data : null);
+      });
+    }
 
     f.toggle('enabled', '启用规则');
-    let affCtrl = null, gpuCtrlEd = null, wdIoHost = null, wdIoCtrl = null;
     if (kind === 'Rule') {
       f.select('cpuPriority', 'CPU 优先级', govOptions(PRIORITY_LABELS, true));
       f.select('ioPriority', 'I/O 优先级', govOptions(GOV_IO, true, true));
@@ -7166,24 +8604,20 @@
       gpuSlot.style.marginTop = '8px';
       form.append(gpuSlot);
       gpuCtrlEd = RE?.mountRulePriorityControls(gpuSlot, {
-        kind: 'rule', gpuPriority: v.gpuPriority, onChange: val => { v.gpuPriority = val; }
+        kind: 'rule', gpuPriority: v.gpuPriority, onChange: val => {
+          v.gpuPriority = val;
+          targetPicker?.setForGpu(val != null);
+          setText('govError', '');
+        }
       });
+      gpuCtrlEd?.setProtection(govRuleProtection(kind, v));
       if (gpuCtrlEd) cleanups.push(() => gpuCtrlEd.destroy());
 
-      const topo = getNormalizedTopology();
-      let initAffMode = v.affinityMask ? 'hard' : ((v.cpuSetIds?.length || (v.cpuSetMode && v.cpuSetMode !== 'none')) ? 'cpusets' : 'none');
-      let initSetIds = Array.isArray(v.cpuSetIds) && v.cpuSetIds.length ? v.cpuSetIds : [];
-      if (!initSetIds.length && initAffMode === 'cpusets') {
-        if (v.cpuSetMode === 'p_cores') initSetIds = topo.filter(c => c.cluster === 'P').map(c => c.cpuSetId);
-        else if (v.cpuSetMode === 'e_cores') initSetIds = topo.filter(c => c.cluster === 'E').map(c => c.cpuSetId);
-        else if (Array.isArray(v.cpuSetIndices)) initSetIds = topo.filter(c => v.cpuSetIndices.includes(c.logicalProcessorIndex)).map(c => c.cpuSetId);
-      }
       const affSlot = document.createElement('div');
       affSlot.style.marginTop = '8px';
       form.append(affSlot);
       affCtrl = RE?.mountAffinityMatrix(affSlot, {
-        topology: topo, mode: initAffMode, cpuSetIds: initSetIds,
-        affinityMask: v.affinityMask, affinityGroup: v.affinityGroup ?? 0,
+        topology: state.topology, rule: v,
         onChange: () => setText('govError', '')
       });
       if (affCtrl) cleanups.push(() => affCtrl.destroy());
@@ -7225,6 +8659,24 @@
       setText('govError', '');
     }
     sync();
+    // Read the rendered defaults: omitted switches and nullable selects
+    // need to compare equal after a round trip through their controls.
+    const watchdogPriority = () => v.action === 'lower_io' ? wdIoCtrl.getValue() : 1;
+    function draftValues() {
+      const values = [];
+      for (const { el, control } of f.controls.values()) {
+        if (el) values.push(el.type === 'number' ? (el.value === '' ? null : el.valueAsNumber) : el.value.trim());
+        else values.push(typeof control.checked === 'boolean' ? control.checked : control.value);
+      }
+      values.push(gpuCtrlEd?.getValue(), wdIoCtrl && watchdogPriority());
+      return values;
+    }
+    const initialValues = draftValues();
+    gov.editor = {
+      tab, fields: f, cleanups, label: GOV_NAMES[kind],
+      hasEdits: () => targetPicker?.hasEdits() || affCtrl?.hasEdits()
+        || draftValues().some((value, index) => value !== initialValues[index])
+    };
     govEl('govCancel').onclick = closeGovEditor;
     form.onsubmit = event => {
       event.preventDefault();
@@ -7232,12 +8684,16 @@
       const rule = { ...v, pattern: String(picked.pattern || '').trim(), matchMode: picked.matchMode || v.matchMode };
       const error = msg => setText('govError', msg);
       if (!rule.pattern) return error('请指定匹配目标');
+      if (rule.matchMode === 'path' && !RE.isLocalExePath(rule.pattern))
+        return error('请指定完整的本地 .exe 路径，或切换到「同名程序」。');
+      if (gpuCtrlEd) rule.gpuPriority = gpuCtrlEd.getValue();
+      const protection = govRuleProtection(kind, rule);
+      if (protection) return error(protection);
       if (kind === 'Rule') {
         if (rule.disallowed && rule.keepRunning) return error('禁止运行和保活不能同时启用');
         if (rule.keepRunning && !/^[a-z]:[\\/].+\.exe$/i.test(rule.keepRunningPath)) return error('请填写保活程序的绝对路径');
-        if (gpuCtrlEd) rule.gpuPriority = gpuCtrlEd.getValue();
-        if (affCtrl) {
-          const aff = affCtrl.getValue();
+        if (affCtrl?.hasEdits()) {
+          const aff = affCtrl.getValue({ report: true });
           if (!aff.valid) return error(aff.error || '请检查 CPU 亲和力配置');
           if (aff.mode === 'cpusets') {
             rule.cpuSetMode = 'custom'; rule.cpuSetIds = aff.cpuSetIds; rule.cpuSetIndices = [];
@@ -7252,7 +8708,7 @@
         }
         rule.maxInstances ||= null;
       } else if (kind === 'Watchdog' && wdIoCtrl) {
-        rule.targetIoPriority = rule.action === 'lower_io' ? wdIoCtrl.getValue() : 1;
+        rule.targetIoPriority = watchdogPriority();
       }
       const submit = async () => {
         if (gov.editor?.fields !== f || gov.writing) return;
@@ -7266,21 +8722,30 @@
       else submit();
     };
     setGovSubTab(tab);
-    form.querySelector('.re-target-input')?.focus();
+    const targetInput = form.querySelector('.re-target-input');
+    if (source) targetInput?.scrollIntoView({ block: 'center' });
+    targetInput?.focus();
   }
 
   function renderGovRules() {
     const ctrl = tables.govRules;
     const query = govEl('govRuleSearch').value.trim().toLowerCase();
-    const list = governanceRules('Rule').map(rule => ({
-      ...rule, mode: GOV_MATCH[rule.matchMode], summary: govRuleSummary('Rule', rule), rule
+    const list = governanceRules('Rule').map((rule, i) => ({
+      ...rule, rank: i + 1, mode: GOV_MATCH[rule.matchMode], summary: govRuleSummary('Rule', rule), rule
     })).filter(r => [r.pattern, r.mode, r.summary].join(' ').toLowerCase().includes(query));
-    const rows = sortItems(list, ctrl.sortBy, ctrl.sortDesc, { pattern: r => r.pattern, mode: r => r.mode, summary: r => r.summary });
+    const rows = sortItems(list, ctrl.sortBy, ctrl.sortDesc, { rank: r => r.rank, pattern: r => r.pattern, mode: r => r.mode, summary: r => r.summary });
+    const drag = govRuleDragEnabled();
+    govEl('govRulesTable').classList.toggle('gov-reorderable', drag);
     patchKeyedTableBody('govRulesBody', ctrl, rows, r => r.id, () => document.createElement('td'),
       (id, td, item) => {
         if (id === 'actions') govRuleActions(td, 'Rule', item.rule);
-        else { td.className = 'gov-text'; td.textContent = item[id]; }
-      }, { emptyText: query ? '没有匹配的规则' : '尚未添加永久规则，可从进程右键菜单快速创建。' });
+        else if (id === 'rank') {
+          td.className = 'gov-text gov-rank';
+          td.textContent = (drag ? '⠿ ' : '') + item.rank;
+          td.title = drag ? '拖动此行调整优先级' : '清空搜索并按「优先级」升序排列后可拖动排序';
+        } else { td.className = 'gov-text'; td.textContent = item[id]; }
+      }, { emptyText: query ? '没有匹配的规则' : '尚未添加永久规则，可从进程右键菜单快速创建。',
+        onRowBind: tr => { tr.draggable = drag; } });
     ctrl.applyColWidths();
   }
 
@@ -7314,18 +8779,18 @@
     function table(id, columns, render) {
       tables[id] = new DataTableController({
         tableId: id, tableEl: govEl(id + 'Table'), scrollEl: govEl(id + 'Scroll'),
-        columns: columns.map(([key, label, defaultWidth, minWidth]) => ({
-          id: key, label, defaultWidth, minWidth, sortable: key !== 'actions', locked: key === 'actions',
+        columns: columns.map(([key, label, defaultWidth, minWidth, growTo]) => ({
+          id: key, label, defaultWidth, minWidth, growTo, sortable: key !== 'actions', locked: key === 'actions',
           defaultSortDesc: key === 'timeLabel'
         })),
         defaultSortDesc: id === 'govLogs', onSortChange: render, onLayoutChange: render, onPersist: persistTablePref
       });
     }
-    table('govRules', [['pattern', '匹配目标', 220, 120], ['mode', '匹配方式', 106, 86],
-      ['summary', '规则内容', 350, 166], ['actions', '管理', 208, 196]], renderGovRules);
+    table('govRules', [['rank', '优先级', 92, 76], ['pattern', '匹配目标', 220, 120, [400, 610]], ['mode', '匹配方式', 106, 86],
+      ['summary', '规则内容', 350, 166, [480, 620]], ['actions', '管理', 280, 256]], renderGovRules);
     table('govLogs', [['timeLabel', '时间', 116, 86], ['category', '类别', 142, 102],
-      ['processName', '目标进程', 164, 98], ['action', '动作', 158, 88],
-      ['outcome', '结果', 132, 92], ['detail', '详情', 232, 120]], renderGovLogs);
+      ['processName', '目标进程', 164, 98, [220, 328]], ['action', '动作', 158, 88],
+      ['outcome', '结果', 132, 92], ['detail', '详情', 232, 120, [410, 552]]], renderGovLogs);
     gov.master = new window.LixingComponents.Switch(govEl('govMaster'), { onChange: setGovMaster });
     new window.LixingComponents.Select(govEl('govCategory'), {
       label: '日志类别', value: '',
@@ -7348,6 +8813,7 @@
       btn.onclick = () => openGovEditor(btn.dataset.newRule);
     });
     govEl('govRuleSearch').oninput = renderGovRules;
+    initGovRuleDrag();
     govEl('govLogSearch').oninput = renderGovLogs;
     govEl('govRefresh').onclick = () => govRead('governance.getActionLog', { limit: 500 });
     govEl('govCopy').onclick = async () => {
@@ -7360,74 +8826,148 @@
     Bridge.on('governance.changed', msg => acceptGovernance(msg.data));
   }
 
+  function detailLock(d) {
+    if (d?.readReason && d.readReason !== 'ok') return reasonText(d.readReason);
+    if (d?.isSelfOrOwned) return '自身进程受保护';
+    if (d?.isWindowsProtected) return 'Windows 保护的进程';
+    if (d?.isCritical || d?.riskLevel === 'L3') return '系统关键进程受保护';
+    if (d?.readReason === 'ok' && d.isCritical == null)
+      return '无法确认关键进程状态 · ' + reasonText(d.readFailures?.isCritical);
+    return '';
+  }
+
   function procGuard(p, d) {
     if (govReplay()) return '回放只读';
-    if (p.rowState === 'grace_exited' || d?.commandLineDenyReason === 'exited' || state.terminatedKeys.has(p.key)) return '进程已退出';
-    if (p.isSelfOrOwned) return '自身进程受保护';
-    if (p.riskLevel === 'L3' || d?.riskLevel === 'L3' || p.isCritical || d?.isCritical || p.pid <= 4 || /^dwm\.exe$/i.test(p.name)) return 'L3 核心进程受保护';
-    return normalizeCreateTime(p.createTime) ? '' : '进程身份不可用';
+    if (p.key === state.selectedKey && p.rowState === 'grace_exited' && state.terminatedKeys.has(p.key)) {
+      return (inspectionIssue === 'pid_reused' ? '原进程已退出，PID 已复用' : '进程已退出') + ' · 仅保留最后读数';
+    }
+    if (p.rowState === 'grace_exited' || d?.readReason === 'exited' || d?.commandLineDenyReason === 'exited' || state.terminatedKeys.has(p.key)) return '进程已退出';
+    const evidence = protectionDetail(p, d);
+    const protection = window.CoreSpecRuleEditor.instanceProtection(p, evidence);
+    if (protection === 'self') return '自身进程受保护';
+    if (protection === 'windows') return 'Windows 保护的进程';
+    if (protection) return 'L3 核心进程受保护';
+    if (p.projectionPending) return '尚未核实进程实例';
+    const name = inspectedName(p, d);
+    if (name && p.name && name.toLowerCase() !== p.name.toLowerCase() &&
+        [p.name, name].some(n => window.CoreSpecRuleEditor.isProtectedName(n, true)))
+      return '采样与检查的进程名称不一致，请刷新核实';
+    if (p.key === state.selectedKey && readOnlyOrigin &&
+        !window.CoreSpecRuleEditor.verifiedInstance(p, evidence)) return '此实例仅供查看';
+    if (p.key === state.selectedKey && inspectionLock) return inspectionLock;
+    if (!instanceTime(p.createTime)) return '进程身份不可用';
+    return detailLock(d);
   }
 
   function saveInstanceRule(p, patch) {
     const guard = procGuard(p, state.selectedKey === p.key ? state.selectedDetail : null);
     if (guard) return showToast(guard, 'warn');
-    if (/^explorer\.exe$/i.test(p.name) || /^corespec\.exe$/i.test(p.name)) return showToast('系统外壳或核鉴自身不允许设置永久治理规则', 'warn');
+    if (window.CoreSpecRuleEditor.isProtectedName(p.name)) return showToast('该名称受保护，不能保存永久规则。', 'warn');
     const matches = governanceRules('Rule').filter(r => r.matchMode === 'name' && r.pattern.toLowerCase() === p.name.toLowerCase());
     if (matches.length > 1 || matches.some(r => !r.enabled || r.disallowed || (r.keepRunning && patch.disallowed)))
       return showToast('存在重复、禁用或冲突规则，请前往规则管理编辑', 'warn');
     const [old] = matches;
-    return saveGovRule('Rule', { pattern: p.name, matchMode: 'name', enabled: true, ...old, ...patch }, old);
+    return saveGovRule('Rule', { enabled: true, ...old, ...patch, pattern: old?.pattern || p.name, matchMode: 'name' }, old);
   }
 
   function ruleDestination(kind, p) {
+    const detail = state.selectedDetail;
+    const ct = typeof p?.createTime === 'string' && /^[1-9]\d*$/.test(p.createTime) ? p.createTime : '';
+    const paths = [p?.exePath];
+    if (ct && detail?.pid === p.pid && detail.createTime === ct) paths.push(detail.exePath);
+    const source = kind && p ? {
+      pid: p.pid, createTime: ct, name: p.name,
+      exePath: paths.find(window.CoreSpecRuleEditor.isLocalExePath) || ''
+    } : null;
     if (state.selectedKey) closeInspectorDrawer(false);
     switchView('governance');
-    const prefill = p?.exePath || p?.name || '';
-    const mode = p?.exePath ? 'path' : 'name';
-    if (kind) openGovEditor(kind, null, prefill, mode);
+    if (kind) openGovEditor(kind, null, source);
     else setGovSubTab('rules');
   }
 
   function clusterIndices(cluster) {
-    return (state.snapshot?.cpu?.cores || []).filter(c => c.cluster === cluster).map(c => c.index);
+    return getNormalizedTopology().filter(c => c.cluster === cluster).map(c => c.logicalIndex);
   }
 
   function procMenu(e, tr, p) {
-    const guard = procGuard(p, state.selectedKey === p.key ? state.selectedDetail : null);
+    const detail = sameProcess(p, state.selectedDetail) ? state.selectedDetail : null;
+    const guard = procGuard(p, detail);
+    const permanentBlocked = window.CoreSpecRuleEditor.isProtectedName(p.name);
     const blocked = Boolean(guard);
     const anchorRect = { left: e.clientX, top: e.clientY, right: e.clientX, bottom: e.clientY, width: 0, height: 0 };
     function open(items) {
       const menu = Portal.openMenu({ anchorRect, mode: 'cursor', offset: 4, triggerEl: tr, className: 'portal-menu gov-menu', items });
+      if (menu) {
+        menu._actionOwner = p;
+        syncActionButtons();
+      }
+      // The generic portal skips off-screen or removed triggers. Only an
+      // explicit Escape may bring this instance back or return to search.
+      menu?.addEventListener('keydown', e => {
+        if (e.key !== 'Escape' || !e.defaultPrevented || Portal.hasOpenPopup()) return;
+        const focused = document.activeElement;
+        if (focused === tr || focused === document.body || menu.contains(focused)) restoreProcessRow(tr);
+      });
       menu?.querySelector('button:not(:disabled)')?.focus({ preventScroll: true });
     }
     const item = (label, onClick, disabled = blocked) => ({ label, onClick, disabled });
-    const choices = (label, rows, run) => item(label + '   ›', () => open([
+    const action = (label, command, onClick) => ({ label, command, disabled: blocked,
+      onClick: onClick || (() => control(command)) });
+    const choices = (label, rows, run, disabled = blocked) => item(label + '   ›', () => open([
       { info: true, label }, ...rows.map(([key, name]) => item(name, () => run(key))),
       item('‹ 返回', () => open(items), false)
-    ]));
-    const inspect = tab => { state.drawerTab = tab; openInspectorDrawer(p, tr); };
+    ]), disabled);
+    const inspect = (tab, options) => openInspectorDrawer(p, tr, { ...options, tab });
     const base = { pid: p.pid, createTime: normalizeCreateTime(p.createTime), name: p.name };
     const control = async (cmd, extra = {}) => {
-      const current = state.snapshot?.processes?.find(row => row.key === p.key);
-      if (!current || procGuard(current)) return showToast('进程已退出或不可操作，请刷新', 'warn');
-      if (cmd === 'process.setPriorityBoost') {
-        const ir = await Bridge.invoke('process.inspect', base);
-        if (!ir.ok || typeof ir.data?.priorityBoostDisabled !== 'boolean' || procGuard(current, ir.data))
-          return showToast('无法读取动态提升状态', 'warn');
-        extra.disableBoost = !ir.data.priorityBoostDisabled;
+      const current = projectedProcess(p);
+      const latest = sameProcess(current, state.selectedDetail) ? state.selectedDetail : null;
+      if (!current || procGuard(current, latest) || (cmd === 'process.setGpuPriority' && gpuScope(current, latest) !== 'none'))
+        return showToast('当前无法操作此实例，请重新选择', 'warn');
+      const res = await processActions.run(cmd, [current], async () => {
+        if (cmd === 'process.setPriorityBoost') {
+          const request = inspectRequestSeq;
+          const ir = await Bridge.invoke('process.inspect', base);
+          const live = projectedProcess(current);
+          if (!ir.ok || !live || !sameProcess(live, ir.data) || request !== inspectRequestSeq)
+            return { ok: false, message: '无法读取动态提升状态' };
+          // A late menu probe may discover, but never clear, a restriction.
+          recordRestrictions(ir.data, false);
+          const blocked = procGuard(live, ir.data);
+          if (blocked || typeof ir.data.priorityBoostDisabled !== 'boolean')
+            return { ok: false, message: blocked || '无法读取动态提升状态' };
+          extra.disableBoost = !ir.data.priorityBoostDisabled;
+        }
+        return Bridge.invoke(cmd, { ...base, ...extra });
+      });
+      showToast(res.message || res.errorCode, res.ok ? 'ok' : res.errorCode === 'TIMEOUT' ? 'warn' : 'err');
+      if (!res.ok) {
+        acknowledgeExit(current, res.errorCode);
+        return;
       }
-      const res = await Bridge.invoke(cmd, { ...base, ...extra });
-      showToast(res.message || res.errorCode, res.ok ? 'ok' : 'err');
-      if (!res.ok) return;
+      if (state.terminatedKeys.has(current.key)) return;
       if (cmd === 'process.suspend' || cmd === 'process.resume') syncLocalSuspendedLedger(current, cmd === 'process.suspend');
-      if (cmd === 'process.terminate') state.terminatedKeys.add(p.key);
+      if (processActions.terminating(cmd)) return applyTermination(current);
       if (state.selectedKey === p.key) refreshSelectedDrawerDetail();
       syncHostViewState({ resetStabilizer: true });
     };
     const cpu = Object.entries(PRIORITY_LABELS).reverse();
     const io = Object.entries(GOV_IO).reverse();
     const hybrid = Boolean(state.snapshot?.cpu?.isHeterogeneous);
-    const permanent = patch => saveInstanceRule(p, patch);
+    // A name rule has no instance check at the host. Resolve the target at
+    // the final menu click, not when opening the submenu or confirmation.
+    const withRuleTarget = action => {
+      const current = projectedProcess(p);
+      if (!current || !current.name || current.name.toLowerCase() !== p.name.toLowerCase())
+        return showToast('列表已变化，请重新选择原进程', 'warn');
+      const reason = procGuard(current, sameProcess(current, state.selectedDetail) ? state.selectedDetail : null);
+      if (reason) return showToast(reason, 'warn');
+      if (window.CoreSpecRuleEditor.isProtectedName(current.name))
+        return showToast('该名称受保护，不能创建规则。', 'warn');
+      action(current);
+    };
+    const permanent = patch => withRuleTarget(current => saveInstanceRule(current, patch));
+    const newRule = kind => withRuleTarget(current => ruleDestination(kind, current));
     const sets = [['P', '仅 P 核'], ['E', '仅 E 核']];
     const items = [
       { info: true, label: p.name + ' · ' + p.pid + (guard ? ' · ' + guard : '') },
@@ -7438,30 +8978,36 @@
         value => control('process.setMemoryPriority', { level: Number(value) })),
       choices('GPU 优先级', GPU_PRIORITY_LABELS.map((l, i) => [String(i), `${i} ${l}`]).reverse(), value => {
         const pri = Number(value);
-        if (pri === 5) { state.drawerFocusGpu = true; return inspect('overview'); }
+        if (pri === 5) return inspect('overview', { focusGpuPriority: true });
         control('process.setGpuPriority', { priority: pri });
-      }),
+      }, blocked || gpuScope(p, detail) !== 'none'),
       choices('CPU Sets 软亲和性', [...(hybrid ? sets : []), ['custom','自定义…'], ['clear','清除软亲和']], mode => {
         if (mode === 'custom') return inspect('affinity');
         const logicalIndices = clusterIndices(mode);
         if (mode !== 'clear' && !logicalIndices.length) return showToast('没有匹配的逻辑核', 'warn');
         control('process.setCpuSets', { logicalIndices });
       }),
-      item(p.isEcoMode ? '关闭效率模式' : '开启效率模式', () => control('process.setEcoMode', { enable: !p.isEcoMode })),
-      item('切换动态提升', () => control('process.setPriorityBoost')),
-      item('立即修剪工作集', () => control('process.trimWorkingSet')),
-      item(p.isSuspended ? '恢复运行' : '挂起进程', () => control(p.isSuspended ? 'process.resume' : 'process.suspend')),
-      item('结束进程', () => {
+      action(p.isEcoMode ? '关闭效率模式' : '开启效率模式', 'process.setEcoMode', () => control('process.setEcoMode', { enable: !p.isEcoMode })),
+      action('切换动态提升', 'process.setPriorityBoost'),
+      action('立即修剪工作集', 'process.trimWorkingSet'),
+      action(p.isSuspended ? '恢复运行' : '挂起进程', p.isSuspended ? 'process.resume' : 'process.suspend'),
+      action('结束进程', 'process.terminate', () => {
         if (p.riskLevel !== 'L0') {
           inspect('overview');
-          lastInspectPromise?.then(() => govEl('actKill')?.scrollIntoView({ block: 'center' }));
-        } else open([{ info: true, label: '结束 ' + p.name + '？' }, item('取消'), item('确认结束', () => control('process.terminate'))]);
+          const request = inspectRequestSeq;
+          lastInspectPromise.then(() => {
+            if (request !== inspectRequestSeq || state.drawerTab !== 'overview' ||
+                !sameProcess(p, state.selectedProc) || procGuard(state.selectedProc, state.selectedDetail)) return;
+            const target = govEl('actKill');
+            if (target && !target.disabled) target.scrollIntoView({ block: 'center' });
+          });
+        } else open([{ info: true, label: '结束 ' + p.name + '？' }, item('取消'), action('确认结束', 'process.terminate')]);
       }),
       item('打开文件位置', () => Bridge.invoke('process.openLocation', base).then(r => showToast(r.message, r.ok ? 'ok' : 'err')),
         govReplay() || p.rowState === 'grace_exited' || p.pid <= 4),
-      item('打开深度检查器', () => inspect('overview'), p.rowState === 'grace_exited'),
+      item('打开深度检查器', () => inspect('overview'), p.rowState === 'grace_exited' || !instanceTime(p.createTime)),
       item('复制进程名与 PID', () => copyTextWithToast(p.name + ' (PID ' + p.pid + ')'), false),
-      { separator: true }, { info: true, label: '永久规则（每次启动自动生效）' },
+      { separator: true }, { info: true, label: '永久规则 · 所有同名程序' },
       choices('固定 CPU 优先级', cpu, cpuPriority => permanent({ cpuPriority })),
       choices('固定 I/O 优先级', io, n => permanent({ ioPriority: Number(n) })),
       hybrid ? choices('固定 CPU Sets', sets, c => permanent({ cpuSetMode: c === 'P' ? 'p_cores' : 'e_cores', cpuSetIds: [], cpuSetIndices: [] }))
@@ -7470,12 +9016,13 @@
       item('从 ProBalance 豁免', () => permanent({ excludeFromProBalance: true })),
       item('加入高性能模式', () => permanent({ performanceMode: true })),
       item('禁止运行', () => open([{ info: true, label: '将自动结束所有匹配 ' + p.name + ' 的进程' },
-        item('取消'), item('确认禁止运行', () => permanent({ disallowed: true }))]), blocked || /^explorer\.exe$/i.test(p.name) || /^corespec\.exe$/i.test(p.name)),
-      item('新建永久规则（预填目标）…', () => ruleDestination('Rule', p)),
-      item('新建 CPU 限流规则…', () => ruleDestination('Limiter', p)),
-      item('新建 Watchdog 规则…', () => ruleDestination('Watchdog', p))
+        item('取消'), item('确认禁止运行', () => permanent({ disallowed: true }))]), blocked || permanentBlocked),
+      { separator: true }, { info: true, label: '新建规则 · 默认仅此路径' },
+      item('新建永久规则…', () => newRule('Rule')),
+      item('新建 CPU 限流规则…', () => newRule('Limiter')),
+      item('新建 Watchdog 规则…', () => newRule('Watchdog'))
     ];
-    if (/^explorer\.exe$/i.test(p.name) || /^corespec\.exe$/i.test(p.name) || !state.governance) {
+    if (permanentBlocked || !state.governance) {
       const section = items.findIndex(x => x.info && x.label.startsWith('永久规则'));
       items[section].label += !state.governance ? ' · 引擎不可用' : ' · 受保护目标';
       items.slice(section + 1).forEach(x => { x.disabled = true; });
@@ -7485,15 +9032,100 @@
 
   function renderRuleBadges() {
     const host = govEl('drawerRules');
-    const p = state.selectedProc;
+    const p = drawerPresentation(state.selectedProc);
     if (!host || !p) return;
     const matches = matchingRules(p, state.selectedDetail?.exePath || p.exePath);
     host.innerHTML = matches.map(x => '<span class="tag info">' + esc(x) + '</span>').join('') ||
       (govReplay() ? '回放不提供规则匹配' : '暂无命中规则');
   }
 
+  function recordPriorityReadback(cmd, proc, res, restoringGpu) {
+    const detail = state.selectedDetail;
+    const group = priorityGroups[cmd];
+    priorityRechecks.set(group, false);
+    if (cmd === 'process.setGpuPriority') state.gpuPrevPriority = null;
+    if (!res.ok || !res.data || !sameProcess(proc, detail)) return;
+    const data = res.data;
+    if ((data.pid != null && data.pid !== proc.pid) ||
+        (data.createTime != null && !sameProcess(proc, data))) return;
+
+    // Only actual values returned by the host count. In particular, a
+    // successful but downgraded GPU write has a different, restorable value.
+    const level = (n, min, max) => Number.isInteger(n) && n >= min && n <= max;
+    if (cmd === 'process.setGpuPriority' && data.readbackVerified !== false && level(data.priority, 0, 5)) {
+      const { previousPriority, priority } = data;
+      Object.assign(detail, { gpuPriority: priority, gpuPrioritySupported: true, gpuPriorityReason: 'ok' });
+      if (!restoringGpu && level(previousPriority, 0, 5) && previousPriority !== priority)
+        state.gpuPrevPriority = { key: proc.key, prev: previousPriority, applied: priority };
+    } else if (cmd === 'process.setPriority' &&
+        Object.keys(PRIORITY_LABELS).some(l => priorityNameMatchesLevel(data.actualPriorityLabel, l))) {
+      detail.priorityName = data.actualPriorityLabel;
+    } else if (cmd === 'process.setIoPriority' && level(data.actualIoPriority, 0, 3)) {
+      detail.ioPriority = data.actualIoPriority;
+    } else if (cmd === 'process.setMemoryPriority' && level(data.actualMemoryPriority, 1, 5)) {
+      detail.memoryPriority = data.actualMemoryPriority;
+    } else return;
+    priorityRechecks.set(group, true);
+  }
+
+  function beginPriorityWrite(id, level) {
+    if (priorityWrites.has(id) || priorityRechecks.has(id)) return null;
+    const write = { level: String(level) };
+    priorityWrites.set(id, write);
+    syncPriorityWrite(id);
+    return write;
+  }
+
+  function finishPriorityWrite(id, write) {
+    if (priorityWrites.get(id) !== write) return false;
+    priorityWrites.delete(id);
+    syncPriorityWrite(id);
+    return true;
+  }
+
+  function waitForPriority(button, waiting) {
+    if (waiting && !button.disabled) {
+      button.dataset.awaitingPriority = '';
+      button.disabled = true;
+    } else if (!waiting && button.hasAttribute('data-awaiting-priority')) {
+      delete button.dataset.awaitingPriority;
+      button.disabled = false;
+    }
+  }
+
+  function syncPriorityWrite(id) {
+    const host = document.getElementById(id);
+    if (!host) return; // The user might now be reading another tab.
+    const write = priorityWrites.get(id);
+    const recheck = priorityRechecks.has(id) && state.detailLoading;
+    const busy = Boolean(write) || recheck;
+    host.setAttribute('aria-busy', String(busy));
+    const status = host.querySelector('.prio-status');
+    if (status) status.textContent = write ? '应用中…' : recheck ? '复核中…' : '';
+    for (const button of host.querySelectorAll('button[data-segment]')) {
+      if (busy) button.setAttribute('aria-disabled', 'true');
+      else button.removeAttribute('aria-disabled');
+      button.toggleAttribute('data-pending', Boolean(write) && button.dataset.segment === write.level);
+    }
+    // Auxiliary restore buttons are native buttons, not C20 segments.
+    for (const button of host.querySelectorAll('button:not([data-segment])')) {
+      if (write && button === document.activeElement)
+        host.querySelector('[data-pending]')?.focus({ preventScroll: true });
+      waitForPriority(button, busy);
+    }
+    // A focus event during a pending re-render can remove every Tab stop.
+    // Recompute it through the controller, without moving actual focus.
+    if (!busy && host._segments) host._segments.setValue(host._segments.value);
+    const save = document.getElementById('saveInstance');
+    if (save) waitForPriority(save, priorityWrites.size > 0 || priorityRechecks.size > 0);
+  }
+
   function mountPriorityGroup(host, { title, readback, items, value, locked, disabled, onSelect, extra }) {
     if (!host) return null;
+    if (priorityRechecks.get(host.id) === false) {
+      readback = value == null ? '待核实' : '待核实 · 上次 ' + readback;
+      value = null;
+    }
     host.replaceChildren();
     const head = document.createElement('div');
     head.className = 'prio-group-head';
@@ -7503,15 +9135,14 @@
     const rb = document.createElement('span');
     rb.className = 'mono';
     rb.textContent = readback;
-    head.append(lbl, rb);
+    const status = document.createElement('span');
+    status.className = 'prio-status';
+    status.setAttribute('role', 'status');
+    head.append(lbl, status, rb);
     host.append(head);
     let inst = null;
-    if (locked) {
-      const lockEl = document.createElement('div');
-      lockEl.className = 'prio-protected-lock';
-      lockEl.textContent = '🔒 受保护，只读';
-      host.append(lockEl);
-    } else {
+    host.classList.toggle('inspect-readback', locked);
+    if (!locked) {
       const segEl = document.createElement('div');
       segEl.className = 'lx-segments--compact';
       items.forEach(([v, text]) => {
@@ -7526,26 +9157,33 @@
       if (window.LixingComponents?.Segments) {
         inst = new window.LixingComponents.Segments(segEl, {
           label: title, nullable: true, activation: 'manual', value: value ?? null,
-          onChange: v => { if (!disabled && v != null) onSelect(v, inst); }
+          onChange: v => {
+            // Checked means observed. Keep the requested target separate
+            // even on a timeout, denial or a write the OS later downgrades.
+            inst.setValue(value ?? null);
+            if (!disabled && v != null && !priorityWrites.has(host.id) && !priorityRechecks.has(host.id)) onSelect(v);
+          }
         });
         drawerSegs.push(inst);
+        host._segments = inst;
       }
     }
     if (extra) host.append(extra);
-    return inst;
+    if (priorityWrites.has(host.id) || priorityRechecks.has(host.id)) syncPriorityWrite(host.id);
   }
 
   function bindAdvanced(body, p, d, disabled, runCtrl) {
     renderRuleBadges();
     govEl('manageRules').onclick = () => ruleDestination(null, p);
+    govEl('newPathRule').onclick = () => ruleDestination('Rule', inspectionIssue === 'detail_mismatch' ? {name:p.name} : p);
     const ct = normalizeCreateTime(p.createTime);
     const base = { pid: p.pid, name: p.name, createTime: ct };
     const isProtected = !govReplay() && Boolean(procGuard(p, d));
-    const isGpuProtected = isProtected || Boolean(window.CoreSpecRuleEditor?.isProcessProtected(p, true)) || d?.gpuPriorityReason === 'protected';
+    const isGpuProtected = isProtected || !d || gpuScope(p, d) !== 'none';
 
     const cpuCur = Object.keys(PRIORITY_LABELS).find(lv => priorityNameMatchesLevel(d?.priorityName, lv)) || null;
     mountPriorityGroup(document.getElementById('drawerCpuPrioGroup'), {
-      title: 'CPU 优先级', readback: d?.priorityName || (state.detailLoading ? '读取中...' : '未知'),
+      title: 'CPU 优先级', readback: d?.priorityName && d.priorityName !== '未知' ? d.priorityName : missingRead(d, 'priorityName'),
       items: Object.entries(PRIORITY_LABELS), value: cpuCur, locked: isProtected, disabled,
       onSelect: level => runCtrl('process.setPriority', { ...base, level })
     });
@@ -7560,131 +9198,164 @@
       const btn = document.createElement('button');
       btn.type = 'button'; btn.className = 'tool-btn'; btn.textContent = '立即恢复';
       btn.disabled = disabled;
-      btn.onclick = () => govWrite('governance.restoreProBalanceNow', { owner: 'Watchdog', pid: p.pid, createTime: ct }, '已请求恢复 Watchdog I/O 优先级')
-        .then(ok => { if (ok && state.selectedKey === p.key) refreshSelectedDrawerDetail(); });
+      btn.onclick = async () => {
+        if (btn.disabled || d !== state.selectedDetail || procGuard(p, d)) return;
+        const write = beginPriorityWrite('drawerIoPrioGroup', w.originalIoPriority);
+        if (!write) return;
+        try {
+          await govWrite('governance.restoreProBalanceNow',
+            { owner: 'Watchdog', pid: p.pid, createTime: ct }, '已请求恢复 Watchdog I/O 优先级');
+        } finally {
+          // A missing lease may already have been restored by the host.
+          // It doesn't imply an exited process or confirm an I/O level.
+          if (finishPriorityWrite('drawerIoPrioGroup', write) && sameProcess(p, state.selectedProc)) {
+            priorityRechecks.set('drawerIoPrioGroup', false);
+            refreshSelectedDrawerDetail();
+          }
+        }
+      };
       ioExtra.append(msg, btn);
     }
     mountPriorityGroup(document.getElementById('drawerIoPrioGroup'), {
-      title: 'I/O 优先级', readback: d?.ioPriority != null ? `${d.ioPriority} ${GOV_IO[d.ioPriority] || ''}` : '未知',
+      title: 'I/O 优先级', readback: d?.ioPriority != null ? `${d.ioPriority} ${GOV_IO[d.ioPriority] || ''}` : missingRead(d, 'ioPriority'),
       items: GOV_IO.map((l, i) => [String(i), `${i} ${l}`]), value: d?.ioPriority != null ? String(d.ioPriority) : null,
       locked: isProtected, disabled, extra: ioExtra,
       onSelect: v => runCtrl('process.setIoPriority', { ...base, level: Number(v) })
     });
 
     mountPriorityGroup(document.getElementById('drawerMemPrioGroup'), {
-      title: '内存优先级', readback: d?.memoryPriority != null ? `${d.memoryPriority} ${GOV_MEMORY[d.memoryPriority] || ''}` : '未知',
+      title: '内存优先级', readback: d?.memoryPriority != null ? `${d.memoryPriority} ${GOV_MEMORY[d.memoryPriority] || ''}` : missingRead(d, 'memoryPriority'),
       items: GOV_MEMORY.map((l, i) => l ? [String(i), `${i} ${l}`] : null).filter(Boolean),
       value: d?.memoryPriority != null ? String(d.memoryPriority) : null, locked: isProtected, disabled,
       onSelect: v => runCtrl('process.setMemoryPriority', { ...base, level: Number(v) })
     });
 
-    const gpuCur = typeof d?.gpuPriority === 'number' ? String(d.gpuPriority) : null;
-    const gpuUnsupported = d?.gpuPrioritySupported === false || d?.gpuPriorityReason === 'unsupported';
+    const gpuCur = typeof d?.gpuPriority === 'number' && (!d.readReason || d.gpuPrioritySupported) ? String(d.gpuPriority) : null;
+    const gpuUnsupported = d?.gpuPriorityReason === 'unsupported' || (!d?.readReason && d?.gpuPrioritySupported === false);
     const gpuExtra = document.createElement('div');
     gpuExtra.style.cssText = 'display:flex;flex-direction:column;gap:6px;';
     const prevRec = state.gpuPrevPriority?.key === p.key ? state.gpuPrevPriority : null;
-    if (prevRec && !isGpuProtected && !disabled) {
+    if (prevRec && !isGpuProtected && !gpuUnsupported && gpuCur != null && !disabled) {
       const bar = document.createElement('div');
       bar.className = 'gov-tools';
       const restoreBtn = document.createElement('button');
       restoreBtn.type = 'button'; restoreBtn.className = 'tool-btn';
       restoreBtn.textContent = `恢复至原档位（${prevRec.prev} ${GPU_PRIORITY_LABELS[prevRec.prev] || ''}）`;
-      restoreBtn.onclick = async () => {
+      restoreBtn.disabled = state.detailLoading;
+      restoreBtn.onclick = () => {
+        if (restoreBtn.disabled || state.detailLoading || d !== state.selectedDetail || priorityWrites.has('drawerGpuPrioGroup')) return;
         if (typeof state.selectedDetail?.gpuPriority === 'number' && state.selectedDetail.gpuPriority !== prevRec.applied) {
           state.gpuPrevPriority = null;
           showToast('该进程 GPU 优先级已被外部修改，已取消自动恢复', 'warn');
           renderDrawerTabContent();
           return;
         }
-        const res = await runCtrl('process.setGpuPriority', { ...base, priority: prevRec.prev });
-        if (res?.ok) state.gpuPrevPriority = null;
+        chooseGpu(prevRec.prev, restoreBtn);
       };
       bar.append(restoreBtn);
       gpuExtra.append(bar);
     }
     const gpuConfirmSlot = document.createElement('div');
     gpuExtra.append(gpuConfirmSlot);
-    const gpuSeg = mountPriorityGroup(document.getElementById('drawerGpuPrioGroup'), {
+    function chooseGpu(pri, restore = null) {
+      gpuConfirmSlot.replaceChildren();
+      const commit = (confirmedRealtime = false) => runCtrl('process.setGpuPriority',
+        { ...base, priority: pri, confirmedRealtime }, { restoringGpu: Boolean(restore) });
+      if (pri === 4) showToast('GPU「4 高」档位需提权，权限不足时可能被系统拒绝或降级', 'info');
+      if (pri !== 5) return commit();
+
+      const box = document.createElement('div');
+      box.className = 'gov-inline-warn';
+      box.setAttribute('role', 'alertdialog');
+      box.setAttribute('aria-label', '确认 GPU 实时优先级');
+      box.setAttribute('aria-describedby', 'gpuPriorityWarning');
+      const txt = document.createElement('div');
+      txt.id = 'gpuPriorityWarning';
+      txt.textContent = '确认将 GPU 调度设为「5 实时」？高危档位可能导致桌面无响应。';
+      const btns = document.createElement('div');
+      btns.className = 'gov-buttons'; btns.style.marginTop = '6px';
+      const cancel = document.createElement('button');
+      cancel.type = 'button'; cancel.className = 'tool-btn'; cancel.textContent = '取消';
+      const ok = document.createElement('button');
+      ok.type = 'button'; ok.className = 'tool-btn danger'; ok.textContent = '确认设为实时';
+      const dismiss = () => {
+        gpuConfirmSlot.replaceChildren();
+        (restore || govEl('drawerGpuPrioGroup').querySelector('[data-segment="5"]'))?.focus({ preventScroll: true });
+      };
+      cancel.onclick = dismiss;
+      ok.onclick = () => { dismiss(); commit(true); };
+      box.onkeydown = event => {
+        if (event.key !== 'Escape' || event.isComposing) return;
+        event.preventDefault();
+        event.stopPropagation();
+        dismiss();
+      };
+      btns.append(cancel, ok);
+      box.append(txt, btns);
+      gpuConfirmSlot.append(box);
+      cancel.focus();
+    }
+    mountPriorityGroup(document.getElementById('drawerGpuPrioGroup'), {
       title: 'GPU 调度优先级',
-      readback: gpuCur != null ? `${gpuCur} ${GPU_PRIORITY_LABELS[Number(gpuCur)] || ''}` : (gpuUnsupported ? '系统不支持' : '未知'),
+      readback: gpuCur != null ? `${gpuCur} ${GPU_PRIORITY_LABELS[Number(gpuCur)] || ''}` : (gpuUnsupported ? '— · 系统不支持' : missingRead(d, 'gpuPriority')),
       items: GPU_PRIORITY_LABELS.map((l, i) => [String(i), `${i} ${l}`]),
       value: gpuCur, locked: isGpuProtected, disabled: disabled || gpuUnsupported, extra: gpuExtra,
-      onSelect: (v, seg) => {
-        const pri = Number(v);
-        gpuConfirmSlot.replaceChildren();
-        const commitGpu = async () => {
-          const res = await runCtrl('process.setGpuPriority', { ...base, priority: pri, confirmedRealtime: pri === 5 });
-          if (state.selectedKey !== p.key) return;
-          if (res?.ok && res.data) {
-            if (!res.data.downgraded && typeof res.data.previousPriority === 'number' && res.data.previousPriority !== res.data.priority) {
-              state.gpuPrevPriority = { key: p.key, prev: res.data.previousPriority, applied: res.data.priority };
-            }
-            seg?.setValue(typeof res.data.priority === 'number' ? String(res.data.priority) : gpuCur);
-          } else {
-            seg?.setValue(gpuCur);
-          }
-        };
-        if (pri === 4) {
-          showToast('GPU「4 高」档位需提权，权限不足时可能被系统拒绝或降级', 'info');
-          commitGpu();
-        } else if (pri === 5) {
-          const box = document.createElement('div');
-          box.className = 'gov-inline-warn';
-          box.setAttribute('role', 'alertdialog');
-          const txt = document.createElement('div');
-          txt.textContent = '确认将 GPU 调度设为「5 实时」？高危档位可能导致桌面无响应。';
-          const btns = document.createElement('div');
-          btns.className = 'gov-buttons'; btns.style.marginTop = '6px';
-          const cancelBtn = document.createElement('button');
-          cancelBtn.type = 'button'; cancelBtn.className = 'tool-btn'; cancelBtn.textContent = '取消';
-          const okBtn = document.createElement('button');
-          okBtn.type = 'button'; okBtn.className = 'tool-btn danger'; okBtn.textContent = '确认设为实时';
-          cancelBtn.onclick = () => { gpuConfirmSlot.replaceChildren(); seg?.setValue(gpuCur); };
-          okBtn.onclick = () => { gpuConfirmSlot.replaceChildren(); commitGpu(); };
-          btns.append(cancelBtn, okBtn);
-          box.append(txt, btns);
-          gpuConfirmSlot.replaceChildren(box);
-          cancelBtn.focus();
-        } else {
-          commitGpu();
-        }
-      }
+      onSelect: v => chooseGpu(Number(v))
     });
+    if (isGpuProtected && !isProtected && d) {
+      document.getElementById('drawerGpuPrioGroup').querySelector('strong').textContent += ' · 只读';
+    }
     if (state.drawerFocusGpu && !state.detailLoading) {
+      const current = document.activeElement === govEl('inspectorDrawer');
       state.drawerFocusGpu = false;
       const grp = document.getElementById('drawerGpuPrioGroup');
-      if (grp) {
+      if (current && grp) {
         grp.classList.remove('lx-locate-flash');
         void grp.offsetWidth;
         grp.classList.add('lx-locate-flash');
+        grp.tabIndex = -1;
+        grp.focus({ preventScroll: true });
         grp.scrollIntoView({ block: 'center' });
       }
     }
 
     if (disabled) return;
     govEl('actTrim').onclick = () => runCtrl('process.trimWorkingSet', base);
-    govEl('actBoost').onclick = () => runCtrl('process.setPriorityBoost', { ...base, disableBoost: !d.priorityBoostDisabled });
+    if (typeof d?.priorityBoostDisabled === 'boolean') govEl('actBoost').onclick = () => runCtrl('process.setPriorityBoost', { ...base, disableBoost: !d.priorityBoostDisabled });
     govEl('saveInstance').onclick = () => {
-      const patch = { ecoMode: d.isEcoMode };
+      if (!d || d !== state.selectedDetail || d.pid !== p.pid || normalizeCreateTime(d.createTime) !== normalizeCreateTime(p.createTime))
+        return showToast('无法确认当前实例，请刷新详情', 'warn');
+      if (ownsAffinityDraft(affinityDraft) && (affinityDraft.saving || affinityDraft.setsUnverified || affinityDraft.maskUnverified))
+        return showToast('选核尚未核验，请在提交完成后刷新详情再保存', 'warn');
+      if (state.detailLoading || priorityWrites.size || priorityRechecks.size || procGuard(p, d)) return;
+      const patch = {};
+      if (typeof d.isEcoMode === 'boolean') patch.ecoMode = d.isEcoMode;
       const level = Object.keys(PRIORITY_LABELS).find(l => priorityNameMatchesLevel(d.priorityName, l));
       if (level) patch.cpuPriority = level;
       for (const key of ['ioPriority', 'memoryPriority', 'priorityBoostDisabled']) if (d[key] != null) patch[key] = d[key];
-      if (typeof d.gpuPriority === 'number' && d.gpuPriority >= 0 && d.gpuPriority <= 3) patch.gpuPriority = d.gpuPriority;
-      const mappedSetIds = Array.isArray(d.defaultCpuSetIds) && d.defaultCpuSetIds.length
-        ? d.defaultCpuSetIds
-        : (d.defaultCpuSetLogicalIndices?.length ? getNormalizedTopology().filter(c => d.defaultCpuSetLogicalIndices.includes(c.logicalProcessorIndex)).map(c => c.cpuSetId) : []);
-      if (mappedSetIds.length) Object.assign(patch, { cpuSetMode: 'custom', cpuSetIds: mappedSetIds, cpuSetIndices: [] });
+      if (!isGpuProtected && gpuCur != null && d.gpuPriority >= 0 && d.gpuPriority <= 3) patch.gpuPriority = d.gpuPriority;
+      const topo = getNormalizedTopology();
+      const mappedSetIds = readCpuSets(d);
+      if ((!mappedSetIds && d.defaultCpuSetLogicalIndices?.length) ||
+          (mappedSetIds?.length && !canMapCpuSets(topo, mappedSetIds)))
+        return showToast('无法唯一确认 CPU Sets，请刷新详情或在核亲和性页单独选核', 'warn');
+      if (mappedSetIds?.length) Object.assign(patch, { cpuSetMode: 'custom', cpuSetIds: mappedSetIds, cpuSetIndices: [] });
       const curMask = parseBigIntSafe(d.affinityMask);
       const sysMaskVal = parseBigIntSafe(d.systemAffinityMask);
-      if (curMask > 0n && (sysMaskVal === 0n || curMask !== sysMaskVal)) Object.assign(patch, { affinityMask: '0x' + curMask.toString(16).toUpperCase(), affinityGroup: 0 });
+      if (curMask > 0n && sysMaskVal > 0n && curMask !== sysMaskVal) {
+        if (!singleMaskGroup(topo, curMask | sysMaskVal)) return showToast('无法确认硬掩码对应的处理器组和逻辑核，请核对选核设置', 'warn');
+        Object.assign(patch, { affinityMask: '0x' + curMask.toString(16).toUpperCase(), affinityGroup: 0 });
+      }
+      if (d.readReason && !Object.keys(patch).length) return showToast('没有核实到可保存的设置。', 'info');
       saveInstanceRule(p, patch);
     };
   }
 
-  function bindSoftSets(p, d, topo, disabled, onOutcome = null) {
-    const indices = d?.defaultCpuSetLogicalIndices;
+  function bindSoftSets(p, draft, topo, disabled, setIds, onOutcome) {
     const host = govEl('softSets');
-    let mode = 'custom';
+    const mapped = canMapCpuSets(topo, setIds, draft?.ids, draft?.appliedIds);
+    const showGrid = mapped || !disabled;
+    disabled ||= !mapped;
 
     const title = document.createElement('div');
     title.className = 'card-title';
@@ -7692,7 +9363,12 @@
 
     const note = document.createElement('div');
     note.className = 'gov-note';
-    note.textContent = `兼容异构调度与电源管理 · 实测：${indices ? (indices.join(', ') || '未绑定') : '未知'}`;
+    const labels = topo.filter(c => setIds?.includes(c.cpuSetId)).map(c =>
+      c.group ? `G${c.group}:${c.logicalProcessorIndex}` : c.logicalProcessorIndex);
+    note.textContent = !setIds ? '当前绑定 ' + missingRead(state.selectedDetail, 'defaultCpuSetIds')
+      : !setIds.length ? '当前未绑定 CPU Sets' + (mapped ? '' : ' · 拓扑信息不足')
+      : !mapped ? '当前 ID：' + setIds.join(', ') + ' · 无法唯一映射到逻辑核心'
+      : `${draft?.setsUnverified ? '提交后未核验' : '已绑定逻辑核'}：${labels.join(', ')}`;
 
     const gridHost = document.createElement('div');
     gridHost.className = 'cp-host';
@@ -7707,7 +9383,7 @@
     saveBtn.type = 'button';
     saveBtn.className = 'tool-btn';
     saveBtn.id = 'saveSets';
-    saveBtn.textContent = '保存为永久规则';
+    saveBtn.textContent = '保存为同名永久规则';
 
     const actions = document.createElement('div');
     actions.className = 'gov-buttons';
@@ -7715,50 +9391,37 @@
     host.replaceChildren(title, note, gridHost, actions);
 
     const syncButtons = st => {
-      applyBtn.disabled = disabled || (!st.count && mode !== 'clear');
-      saveBtn.disabled = disabled || !st.count;
+      syncAffinityAction(applyBtn, draft, true, disabled || (!st.count && draft?.mode !== 'clear'));
+      saveBtn.disabled = disabled || !st.count || window.CoreSpecRuleEditor.isProtectedName(p.name);
     };
 
-    const softPicker = window.CoreSpecCorePicker?.mountCoreGrid(gridHost, {
+    const softPicker = showGrid && setIds && window.CoreSpecCorePicker?.mountCoreGrid(gridHost, {
       topology: topo,
-      selectedIndices: indices || [],
+      selectedCpuSetIds: mapped ? (disabled ? setIds : draft?.ids) : [],
+      readOnly: disabled,
+      showSummary: mapped,
       disabled,
       minSelected: 0,
       showPresets: true,
       showClear: true,
       presetLabels: { clear: '清除软亲和' },
-      showSummary: true,
       showMaskInSummary: false,
       onChange: (st, meta) => {
-        if (meta?.source === 'preset') {
-          if (meta.presetId === 'p') mode = 'P';
-          else if (meta.presetId === 'e') mode = 'E';
-          else if (meta.presetId === 'clear') mode = 'clear';
-          else mode = 'custom';
-        } else {
-          mode = 'custom';
-        }
+        if (!ownsAffinityDraft(draft)) return;
+        draft.ids = st.cpuSetIds;
+        draft.mode = meta?.source === 'preset'
+          ? ({ p:'P', e:'E', clear:'clear' }[meta.presetId] || 'custom') : 'custom';
         syncButtons(st);
       }
     });
 
     syncButtons(softPicker ? softPicker.getState() : { count: 0 });
 
-    applyBtn.onclick = async () => {
-      if (procGuard(p, d)) return;
-      const st = softPicker ? softPicker.getState() : { logicalIndices: [] };
-      const res = await Bridge.invoke('process.setCpuSets', {
-        pid: p.pid,
-        name: p.name,
-        createTime: normalizeCreateTime(p.createTime),
-        logicalIndices: st.logicalIndices
-      });
-      showToast(res.message || res.errorCode, res.ok ? 'ok' : 'err');
-      onOutcome?.(res);
-      if (res.ok && state.selectedKey === p.key) refreshSelectedDrawerDetail();
-    };
+    if (disabled) return;
+    applyBtn.onclick = () => applyAffinitySelection(p, draft, true, onOutcome);
 
     saveBtn.onclick = () => {
+      const mode = draft.mode;
       const st = softPicker ? softPicker.getState() : { cpuSetIds: [] };
       saveInstanceRule(p, {
         cpuSetMode: mode === 'P' ? 'p_cores' : mode === 'E' ? 'e_cores' : 'custom',
@@ -7766,6 +9429,67 @@
         cpuSetIndices: []
       });
     };
+  }
+
+  const themeChoices = [
+    ['cyan', '冷青深色'], ['gold', '黑金深色'], ['light', '铂白浅色'], ['system', '跟随系统深浅色']
+  ];
+  function currentThemeChoice() {
+    if (state.settings.themeFollowMode === 'system') return 'system';
+    return state.settings.theme === 'light' ? 'light' : state.settings.palette === 'gold' ? 'gold' : 'cyan';
+  }
+  function chooseTheme(id) {
+    return saveSettingsPatch(id === 'system' ? { themeFollowMode: 'system' } : {
+      palette: id === 'gold' ? 'gold' : 'telemetry',
+      theme: id === 'light' ? 'light' : 'dark',
+      themeFollowMode: 'manual'
+    });
+  }
+
+  // A menu item is removed before a modal opens. Capture its live trigger
+  // instead, so closing the sheet does not strand focus on the document.
+  function dismissMenuForDialog(trigger) {
+    const fromMenu = Boolean(trigger?.closest('.portal-menu,.portal-popover'));
+    Portal.closeAllPopups({ restoreFocus: fromMenu });
+    return fromMenu ? document.activeElement : trigger;
+  }
+
+  // Query the editors at the point of departure, not on every input or
+  // telemetry frame. Never send their contents across the native boundary.
+  function pendingEditLabels() {
+    const labels = [];
+    if (gov.engine?.base && engineEdits(gov.engine).count) labels.push('治理参数');
+    if (gov.editor?.hasEdits()) labels.push(gov.editor.label);
+    if (state.selectedKey && hasAffinityDraftEdits()) labels.push('处理器选核');
+    const current = state.settings.sampleIntervalMs;
+    const typed = sampleTextDirty && document.getElementById('inputSampleIntervalSec').valueAsNumber;
+    if ((sampleTextDirty && Number.isFinite(typed) && clamp(Math.round(typed * 1000), 100, 5000) !== current) ||
+        (sampleSliderDraft !== null && sampleSliderDraft !== current)) labels.push('刷新间隔');
+    return labels;
+  }
+
+  let draftGuard;
+  function leaveGuard() {
+    return draftGuard ??= window.CoreSpecDraftGuard.create({
+      describe: pendingEditLabels,
+      reply: (id, choice) => Bridge.invoke('ui.closeDecision', { id, choice }),
+      prepare: () => {
+        ++trayTargetSeq;
+        return dismissMenuForDialog(document.activeElement);
+      }
+    });
+  }
+
+  let shortcutSheet;
+  function openShortcuts(trigger = document.activeElement) {
+    if (shortcutSheet?.opened) return;
+    ++trayTargetSeq;
+    trigger = dismissMenuForDialog(trigger);
+    const panel = document.getElementById('shortcutDialog');
+    shortcutSheet ??= new window.LixingComponents.Dialog(panel, {
+      initialFocus: panel.querySelector('[data-dialog-close]')
+    });
+    shortcutSheet.open(trigger === document.body ? document.getElementById('btnTopViewMenu') : trigger);
   }
 
   // ---------- Ctrl+K Command Palette ----------
@@ -7776,127 +9500,127 @@
     { label: '切换到：网络活动', key: '3', run: () => switchView('network') },
     { label: '切换到：启动与服务', key: '4', run: () => switchView('startup') },
     { label: '切换到：智能治理', key: '7', run: () => switchView('governance') },
-    { label: '切换智能治理总开关', key: '', run: () => setGovMaster(!state.governance?.config.masterEnabled) },
     { label: '智能治理：永久进程规则', key: '', run: () => ruleDestination(null) },
     { label: '切换到：设置与记录', key: '5', run: () => switchView('settings') },
     { label: '切换到：关于与说明', key: '6', run: () => switchView('about') },
-    { label: '筛选：高虚拟提交进程 (提交/物理 ≥ 3×)', key: '', run: () => { switchView('overview'); setCategory('inversion'); } },
-    { label: '配色：冷青深色', key: '', run: () => saveSettingsPatch({ palette: 'telemetry', theme: 'dark', themeFollowMode: 'manual' }) },
-    { label: '配色：黑金深色', key: '', run: () => saveSettingsPatch({ palette: 'gold', theme: 'dark', themeFollowMode: 'manual' }) },
-    { label: '配色：铂白浅色', key: '', run: () => saveSettingsPatch({ palette: 'telemetry', theme: 'light', themeFollowMode: 'manual' }) },
-    { label: '配色：跟随系统深浅色', key: '', run: () => saveSettingsPatch({ themeFollowMode: 'system' }) },
+    { label: '筛选：高虚拟提交进程', keywords: ['500 MiB', '3×', '倍率'], key: '', run: () => { switchView('overview'); setCategory('inversion'); } },
+    ...themeChoices.map(([id, name]) => ({ label: '配色：' + name, run: () => chooseTheme(id) })),
+    { label: '键盘速查', key: '?', keywords: ['?', '？', '按键', '快捷键', '帮助', 'keyboard', 'shortcuts'], run: () => openShortcuts() },
     { label: '复位 3D 光学晶格视角', key: '', run: () => core3D?.resetView() }
   ];
 
-  function openCmdPalette(triggerEl = null) {
-    Portal.closeAllPopups({ restoreFocus: false });
-    state.cmdReturnFocusEl = triggerEl || document.activeElement;
-    const modal = document.getElementById('cmdModal');
-    const input = document.getElementById('cmdInput');
-    if (!modal || !input) return;
-    modal.classList.add('open');
-    input.value = '';
-    renderCmdList('');
-    input.focus();
-  }
-
-  function closeCmdPalette(restoreFocus = false) {
-    const returnEl = state.cmdReturnFocusEl;
-    state.cmdReturnFocusEl = null;
-    document.getElementById('cmdModal')?.classList.remove('open');
-    if (restoreFocus && returnEl && typeof returnEl.focus === 'function' && document.contains(returnEl)) {
-      try { returnEl.focus({ preventScroll: true }); } catch (_) {}
-    }
+  let commandPanel;
+  let trayTargetSeq = 0;
+  function masterCommand() {
+    const enabled = Boolean(state.governance.config.masterEnabled);
+    return { id:'governanceMaster', label:(enabled ? '关闭' : '开启') + '智能治理总开关', run:() => setGovMaster(!enabled) };
   }
 
   function getAvailableCommands() {
-    const privCmd = state.isElevated
-      ? { label: '前往开机自动启动设置', key: '', run: () => { switchView('settings'); focusAutoStartSetting(); } }
-      : { label: '切换为管理员权限运行', key: '', run: () => triggerElevatedRelaunch() };
-    return [...paletteCommands, privCmd];
-  }
-
-  function setCmdActiveIdx(idx, scroll = true) {
-    const list = document.getElementById('cmdList');
-    const input = document.getElementById('cmdInput');
-    const items = state.cmdFilteredItems || [];
-    if (!list || items.length === 0) {
-      state.cmdActiveIdx = 0;
-      if (input) input.removeAttribute('aria-activedescendant');
-      return;
-    }
-    const clamped = ((idx % items.length) + items.length) % items.length;
-    state.cmdActiveIdx = clamped;
-    const btns = list.querySelectorAll('[data-cmd-idx]');
-    btns.forEach((btn, i) => {
-      const active = i === clamped;
-      btn.classList.toggle('active', active);
-      btn.setAttribute('aria-selected', String(active));
-      btn.style.background = active ? 'var(--control-hover)' : '';
-      btn.style.outline = active ? '1px solid var(--accent)' : '';
-      if (active) {
-        if (!btn.id) btn.id = `cmdOpt_${i}`;
-        if (input) input.setAttribute('aria-activedescendant', btn.id);
-        if (scroll) {
-          try { btn.scrollIntoView({ block: 'nearest' }); } catch (_) {}
-        }
-      }
-    });
-  }
-
-  function renderCmdList(query) {
-    const list = document.getElementById('cmdList');
-    if (!list) return;
-    const q = (query || '').trim().toLowerCase();
-    const items = getAvailableCommands().filter(c => !q || c.label.toLowerCase().includes(q));
-    state.cmdFilteredItems = items;
-    state.cmdActiveIdx = 0;
-
-    list.setAttribute('role', 'listbox');
-    if (items.length === 0) {
-      list.innerHTML = '<div style="padding:14px 12px;color:var(--text-muted);font-size:12.5px;">未匹配到命令</div>';
-      setCmdActiveIdx(0, false);
-      return;
-    }
-    list.innerHTML = items.map((c, idx) => `
-      <button type="button" id="cmdOpt_${idx}" role="option" class="cmd-item${idx === 0 ? ' active' : ''}" data-cmd-idx="${idx}" aria-selected="${idx === 0}">
-        <span>${esc(c.label)}</span>
-        <span class="mono" style="color:var(--text-muted);font-size:11px;">${esc(c.key)}</span>
-      </button>`).join('');
-    list.querySelectorAll('[data-cmd-idx]').forEach((btn, idx) => {
-      btn.addEventListener('mouseenter', () => setCmdActiveIdx(idx, false));
-      btn.addEventListener('click', () => {
-        const item = items[Number(btn.dataset.cmdIdx)];
-        closeCmdPalette(false);
-        if (item) item.run();
+    const items = [...paletteCommands];
+    const target = (label, keywords, run, restoreFocus = false) => items.push({ kind: '直达', label, keywords, run: () => {
+      if (state.selectedKey) closeInspectorDrawer(restoreFocus);
+      run();
+    }});
+    for (const [tab, label, aliases] of [
+      ['all', '全景概览', ['overview']], ['cpu', '处理器', ['cpu', '核心', '频率']],
+      ['gpu', '显卡', ['gpu', '显存', '3d']], ['memory', '内存', ['memory', 'ram', '提交']],
+      ['disk', '磁盘', ['disk', '硬盘', 'iops']]
+    ]) {
+      target('硬件性能 · ' + label, aliases, () => {
+        setHardwareSubTab(tab);
+        if (state.activeView !== 'hardware') switchView('hardware');
       });
+    }
+    for (const [tab, label] of [['startup', '开机启动项'], ['services', '系统服务']]) {
+      target(label, [tab], () => {
+        setStartupSubTab(tab);
+        if (state.activeView !== 'startup') switchView('startup');
+      });
+    }
+    for (const [tab, label] of [['overview', '引擎总控'], ['automation', '限流与看门狗'], ['logs', '动作审计日志']]) {
+      target('智能治理 · ' + label, [tab], () => {
+        setGovSubTab(tab);
+        if (state.activeView !== 'governance') switchView('governance');
+      });
+    }
+    target('负载对照 · 近一分钟回顾', ['历史', '回放', '峰值', '60s'], () => document.getElementById('btnReview').click(), true);
+    target('开机自动启动设置', ['自启', '登录'], () => { switchView('settings'); focusAutoStartSetting(); });
+    if (state.governance?.config && !govReplay() && !gov.writing) items.push(masterCommand());
+    if (!state.isElevated) items.push({ label: '切换为管理员权限运行', run: () => triggerElevatedRelaunch() });
+    return items;
+  }
+
+  function openCmdPalette(triggerEl = null) {
+    if (commandPanel?.opened) return;
+    ++trayTargetSeq;
+    triggerEl = dismissMenuForDialog(triggerEl || document.activeElement);
+    commandPanel ??= new window.CoreSpecQuickFind(document.getElementById('cmdModal'), {
+      commands: getAvailableCommands,
+      search: (query, exactName = false) => Bridge.invoke('process.search', { query, exactName }, 3000),
+      formatMemory: fmtMb,
+      inspect: row => openProcessByPid(row.pid, row.createTime, row.name),
+      replay: () => state.streamState === 'REPLAY'
     });
-    setCmdActiveIdx(0, false);
+    commandPanel.open(triggerEl || document.activeElement);
+  }
+
+  function closeCmdPalette() {
+    commandPanel?.close();
   }
 
   // ---------- Stream & Filter State Actions ----------
+  function resetReadoutClocks(paused) {
+    state.lastDigitalTextMs = state.lastFullTextMs = 0;
+    const snap = state.snapshot;
+    if (!snap || snap.isReplay || state.streamState === 'REPLAY') return;
+    if (!paused) {
+      // The next telemetry packet can be seconds away.
+      if (state.drawerTab === 'net') patchDrawerNetLive(state.selectedProc, snap);
+      return;
+    }
+    // Pausing stops delivery, so even a throttled reading may be the last.
+    // Paint existing values only; never feed a second sample to the charts.
+    if (document.hidden) {
+      pendingHiddenFull = true;
+      return;
+    }
+    if (snap.self) renderSelfReadings(snap.self);
+    if (state.activeView === 'overview') {
+      updateOverviewKpis(snap, { updateText: true });
+      flushVisibleDirtyProcessRows(true, true);
+    }
+    if (state.selectedKey && state.selectedProc) patchOpenDrawerLiveNumbers(state.selectedProc, true, snap);
+  }
+
   function toggleFreeze() {
     if (state.streamState === 'REPLAY') {
       return exitReplay({ resumeLive: true });
     }
     const nextPaused = state.streamState !== 'FROZEN';
+    if (nextPaused) interruptLiveScopes();
     state.backendPaused = nextPaused;
     state.streamState = nextPaused ? 'FROZEN' : 'LIVE';
+    resetReadoutClocks(nextPaused);
     updateStreamBadge();
     Bridge.invoke('telemetry.pause', { paused: nextPaused });
     if (state.selectedKey) renderDrawerTabContent();
     updateAboutDiagnostics();
   }
 
-  function enterReplay(offsetSec) {
-    const off = clamp(Math.round(offsetSec), 1, 59);
+  function enterReplay(offsetSec, timestampMs = 0) {
+    const off = clamp(Math.round(offsetSec), timestampMs ? 0 : 1, 59);
     state.replayOffsetSec = off;
+    const ticks = state.snapshot?.timeline || [];
+    state.replayTimestampMs = timestampMs || ticks[ticks.length - 1 - off]?.timestampMs || 0;
     state.streamState = 'REPLAY';
-    if (state.orderState === 'HOVER_LOCKED') {
-      unlockOrderLock(false);
-    } else {
-      cancelPendingHoverLock();
-    }
+    inspectRequestSeq++;
+    priorityWrites.clear();
+    priorityRechecks.clear();
+    state.drawerFocusGpu = false;
+    state.selectedDetail = null;
+    state.detailLoading = false;
+    clearOrderLock();
     updateStreamBadge();
     redrawEventDrivenCanvases();
     if (state.selectedKey) renderDrawerTabContent();
@@ -7917,6 +9641,7 @@
       return Promise.resolve();
     }
     state.replayOffsetSec = 0;
+    state.replayTimestampMs = 0;
     if (resumeLive) {
       state.streamState = 'LIVE';
       if (state.backendPaused) {
@@ -7933,6 +9658,14 @@
     return syncHostViewState({ resetStabilizer: true });
   }
 
+  const narrowCategories = window.matchMedia('(max-width: 799px)');
+  const extraCategories = [
+    { id:'browser', label:'浏览器', narrow:true }, { id:'gpu', label:'图形/AI', narrow:true },
+    { id:'dev', label:'开发' }, { id:'service', label:'服务' },
+    { id:'inversion', label:'高虚拟提交' }, { id:'suspended', label:'已挂起' }
+  ];
+  const inCategoryMenu = c => !c.narrow || narrowCategories.matches;
+
   function updateProcessCategoryButtons() {
     document.querySelectorAll('#categoryPills [data-cat]').forEach(b => {
       b.setAttribute('aria-pressed', String(b.dataset.cat === state.category));
@@ -7943,17 +9676,21 @@
     }
     const moreBtn = document.getElementById('btnMoreFilters');
     if (moreBtn) {
-      const lowFreqMap = { dev: '开发', service: '服务', inversion: '高虚拟提交', suspended: '已挂起' };
-      const hit = lowFreqMap[state.category];
+      const hit = extraCategories.find(c => c.id === state.category && inCategoryMenu(c));
       moreBtn.setAttribute('aria-pressed', String(Boolean(hit)));
-      moreBtn.textContent = hit ? `更多筛选 · ${hit} ▾` : '更多筛选 ▾';
+      moreBtn.textContent = hit ? hit.label + ' ▾' : '更多筛选 ▾';
     }
   }
 
   function selectSingleCoreFilter(coreIdx, opts = {}) {
     const nextIdx = (typeof coreIdx === 'number' && coreIdx >= 0) ? coreIdx : null;
+    if (nextIdx !== null && !canSelectCore(nextIdx)) {
+      if (core3D) core3D.selectedCore = null;
+      if (!opts.skipSave) showToast(topologyOnly, 'info');
+      return Promise.resolve();
+    }
     state.coreFilterIndex = nextIdx;
-    if (nextIdx !== null) {
+    if (nextIdx !== null || opts.clearCluster) {
       state.clusterFilter = null;
       document.querySelectorAll('#coreClusterSeg [data-cluster]').forEach(b => {
         b.setAttribute('aria-pressed', String(b.dataset.cluster === 'all'));
@@ -7970,9 +9707,7 @@
         clusterFilter: state.clusterFilter || 'all'
       });
     }
-    if (state.orderState === 'HOVER_LOCKED') unlockOrderLock(false);
-    else cancelPendingHoverLock();
-    return syncHostViewState({ resetStabilizer: true, pinnedKeys: [] });
+    return requestProcessFilter();
   }
 
   function setCategory(cat, opts = {}) {
@@ -7981,12 +9716,7 @@
     updateProcessCategoryButtons();
     updateSearchClearButtons();
     if (!opts.skipSave) saveWorkspacePatch({ processCategory: state.category });
-    if (state.orderState === 'HOVER_LOCKED') {
-      unlockOrderLock(false);
-    } else {
-      cancelPendingHoverLock();
-    }
-    return syncHostViewState({ resetStabilizer: true, pinnedKeys: [] });
+    return requestProcessFilter();
   }
 
   function clearAllProcessFilters() {
@@ -8015,15 +9745,14 @@
       clusterFilter: 'all',
       coreFilterIndex: null
     }, { immediate: true });
-    unlockOrderLock(false);
-    syncHostViewState({ resetStabilizer: true, pinnedKeys: [] });
+    requestProcessFilter();
   }
 
   // ---------- Unified DataTable Initialization ----------
   function persistTablePref(tableId, pref) {
     state.settings.tablePrefs = state.settings.tablePrefs || {};
     state.settings.tablePrefs[tableId] = pref;
-    return Bridge.invoke('settings.save', {
+    return saveLayout('settings.save', {
       tablePrefsVersion: state.settings.tablePrefsVersion || 2,
       tablePrefs: { [tableId]: pref }
     });
@@ -8055,14 +9784,7 @@
       onSortChange: (sortBy, sortDesc) => {
         state.sortBy = sortBy;
         state.sortDesc = sortDesc;
-        if (state.orderState === 'HOVER_LOCKED') {
-          clearTimeout(state.unlockTimer);
-          state.unlockTimer = 0;
-          state.orderState = 'AUTO';
-          state.lockedOrderKeys = [];
-          document.getElementById('btnOrderLockChip')?.classList.remove('visible');
-        }
-        syncHostViewState({ resetStabilizer: true, pinnedKeys: [] });
+        requestProcessFilter();
       },
       onHiddenSortedFallback: (sortBy, sortDesc, fbCol, prevSortBy) => {
         state.sortBy = sortBy;
@@ -8228,19 +9950,26 @@
     else if (view === 'hardware') badgeText = document.getElementById('badgeCoreCount')?.textContent;
     else if (view === 'network') {
       const c = document.getElementById('badgeNetConn')?.textContent;
-      if (c && c !== '--') badgeText = `${c} 连接`;
+      if (c && c !== '—') badgeText = `${c} 连接`;
     } else if (view === 'startup') badgeText = document.getElementById('badgeStartup')?.textContent;
     else if (view === 'governance') badgeText = govEl('badgeGovActive').title;
     else if (view === 'settings') {
       const sp = document.getElementById('badgeSpikes')?.textContent;
       if (sp && sp !== '0') badgeText = `${sp} 波动`;
     }
-    return badgeText && badgeText !== '--' ? `${label}（${badgeText}）` : label;
+    return badgeText && badgeText !== '—' ? `${label}（${badgeText}）` : label;
   }
 
   function bindPortalTooltips() {
+    for (const el of [uiRefs.netAdapterSummary, uiRefs.kpiNetMini]) {
+      Portal.attachTooltip(el, () => el.textContent + '\n环回只统计系统接口报告的字节，部分本机通信不计入。');
+    }
     // 500ms delayed Tooltip for collapsed nav items, health footer, privilege pill and icon-only toggle
     document.querySelectorAll('.nav-item[data-nav-label]').forEach(btn => {
+      // The visual label is display:none in the icon rail.
+      btn.setAttribute('aria-label', btn.dataset.navLabel);
+      const badge = btn.querySelector('.nav-badge');
+      if (badge?.id) btn.setAttribute('aria-describedby', badge.id);
       Portal.attachTooltip(btn, () => getCollapsedNavTooltipText(btn), {
         delayMs: 500,
         preferX: 'left',
@@ -8254,7 +9983,8 @@
       Portal.attachTooltip(railFooter, () => {
         const title = document.getElementById('railHealthTitle')?.textContent?.trim() || '系统状态';
         const desc = document.getElementById('railHealthDesc')?.textContent?.trim() || '';
-        return [title, desc, '响应度 ' + govEl('railResponse').textContent, govEl('railBalance').textContent].filter(Boolean).join(' · ');
+        return [title, desc, '响应度 ' + govEl('railResponse').textContent, govEl('railBalance').textContent,
+          '点击回顾压力与尖峰'].filter(Boolean).join(' · ');
       }, {
         delayMs: 500,
         preferX: 'left',
@@ -8278,7 +10008,7 @@
 
     const toggleRailBtn = document.getElementById('btnToggleRail');
     if (toggleRailBtn) {
-      Portal.attachTooltip(toggleRailBtn, () => isRailCollapsed() ? '展开导航栏' : '收折导航栏', {
+      Portal.attachTooltip(toggleRailBtn, () => isRailCollapsed() ? '展开导航栏' : '收起导航栏', {
         delayMs: 500,
         preferY: 'bottom'
       });
@@ -8290,32 +10020,20 @@
         const s = state.snapshot?.self;
         if (!s) return '正在读取核心程序自身资源占用...';
         return {
-          html: `<strong>核心自身资源占用</strong><br>` +
-            `处理器占比：${s.selfCpuPct.toFixed(2)}%<br>` +
-            `宿主内存：${s.hostPrivateWsMb.toFixed(1)} MB<br>` +
-            `界面内存：${s.webViewPrivateWsMb.toFixed(0)} MB (${s.webViewProcessCount} 个子进程)<br>` +
-            `采样耗时：${s.sampleDurationMs.toFixed(1)} ms (P95 ${s.sampleP95Ms.toFixed(1)} ms)<br>` +
-            `句柄 / GDI：${s.handleCount} / ${s.gdiObjects}`
+          html: '<strong>核心自身资源占用</strong>' + selfTooltipFields(s).map(([id, label, value]) =>
+            `<br>${label}：<span id="${id}">${esc(value)}</span>`).join('')
         };
       }, { delayMs: 500, preferY: 'bottom' });
     }
 
-    const memCanvas = document.getElementById('canvasMemChamber');
-    if (memCanvas) {
-      Portal.attachTooltip(memCanvas, () => {
-        const m = state.snapshot?.memory;
-        if (!m) return '正在读取内存分配信息...';
-        const inv = m.inversionCount > 0
-          ? `▲ ${m.inversionCount} 项高虚拟提交进程（最高 ${m.topInversionRatio}×）`
-          : '◆ 物理内存与虚拟提交健康';
-        return {
-          html: `<strong>内存与虚拟提交明细</strong><br>` +
-            `物理占用：${m.physicalUsedGb.toFixed(1)} / ${m.physicalTotalGb.toFixed(0)} GB (${m.physicalUsedPct.toFixed(1)}%)<br>` +
-            `压缩内存：${m.compressedGb.toFixed(1)} GB · 内核池 ${(m.kernelPagedGb + m.kernelNonPagedGb).toFixed(1)} GB<br>` +
-            `虚拟提交：${m.commitChargeGb.toFixed(1)} / ${m.commitLimitGb.toFixed(0)} GB<br>` +
-            inv
-        };
-      }, { delayMs: 500, preferY: 'bottom' });
+    const memory = document.getElementById('memChamberWrap');
+    if (memory) {
+      memory.addEventListener('click', () => {
+        setHardwareSubTab('memory');
+        switchView('hardware');
+        document.querySelector('[data-tab="hw-tab-memory"]')?.focus({ preventScroll: true });
+      });
+      Portal.attachTooltip(memory, memoryTooltip, { delayMs: 500, preferY: 'bottom' });
     }
 
     const cpuSub = document.getElementById('kpiCpuSub');
@@ -8335,49 +10053,50 @@
   function openTopViewMenu(anchorEl) {
     const items = [];
     if (window.innerWidth <= 1120) {
-      const s = state.snapshot?.self;
-      const summary = s
-        ? `自身占用：CPU ${s.selfCpuPct.toFixed(2)}% · 内存 ${((s.hostPrivateWsMb || 0) + (s.webViewPrivateWsMb || 0)).toFixed(0)} MB`
-        : '自身占用：正在读取...';
-      items.push({ info: true, label: summary });
+      items.push({ info: true, label: selfSummary(state.snapshot?.self, false) });
     }
+    const systemMotion = Boolean(rmMediaQuery?.matches);
     items.push(
+      ...themeChoices.map(([id, name]) => ({
+        label: name, role: 'menuitemradio', checked: currentThemeChoice() === id, onClick: () => chooseTheme(id)
+      })),
+      { separator: true },
       {
         label: '色觉友好模式',
         checked: state.settings.a11y === 'color-vision',
         onClick: () => saveSettingsPatch({ a11y: state.settings.a11y === 'color-vision' ? 'standard' : 'color-vision' })
       },
       {
-        label: '减弱动效',
+        label: systemMotion ? '减弱动效（随系统）' : '减弱动效',
         checked: isReducedMotionEffective(),
+        disabled: systemMotion,
         onClick: () => saveSettingsPatch({ reducedMotion: !state.settings.reducedMotion })
-      }
+      },
+      { separator: true },
+      { label: '键盘速查', rightText: '?', onClick: () => openShortcuts(anchorEl) }
     );
 
-    Portal.openMenu({
+    const menu = Portal.openMenu({
       anchorEl,
       triggerEl: anchorEl,
       toggle: true,
+      focusChecked: true,
       preferY: 'bottom',
       preferX: 'right',
       items
     });
+    const note = menu?.querySelector('.portal-menu-info');
+    if (note) note.id = 'selfMenuNote';
   }
 
   function openMoreFiltersMenu(anchorEl) {
-    const lowFreqCats = [
-      { id: 'dev', label: '开发' },
-      { id: 'service', label: '服务' },
-      { id: 'inversion', label: '高虚拟提交' },
-      { id: 'suspended', label: '已挂起' }
-    ];
     Portal.openMenu({
       anchorEl,
       triggerEl: anchorEl,
       toggle: true,
       preferY: 'bottom',
       preferX: 'left',
-      items: lowFreqCats.map(c => ({
+      items: extraCategories.filter(inCategoryMenu).map(c => ({
         label: c.label,
         checked: state.category === c.id,
         onClick: () => setCategory(state.category === c.id ? 'all' : c.id)
@@ -8449,6 +10168,7 @@
         value: Number(state.settings.l2IdleDisposeSec),
         onChange: (val) => saveSettingsPatch({ l2IdleDisposeSec: Number(val) })
       });
+      selHost.querySelector('[role="combobox"]')?.setAttribute('aria-describedby', 'idleSummary');
     } else if (selNative) {
       selNative.addEventListener('change', (e) => saveSettingsPatch({ l2IdleDisposeSec: Number(e.target.value) }));
     }
@@ -8460,11 +10180,9 @@
         checked: Boolean(state.settings.autoElevateOnManualLaunch),
         onChange: (checked) => {
           if (state.elevationCapability === 'standard_user_no_auto_elevate') return;
-          saveSettingsPatch({ autoElevateOnManualLaunch: checked });
-          showToast(
-            checked ? '已开启：下次手动打开核鉴时将默认请求管理员权限。' : '已关闭：手动打开核鉴时保持标准权限启动。',
-            'ok'
-          );
+          saveSettingsPatch({ autoElevateOnManualLaunch: checked }, {
+            success: checked ? '下次手动启动核鉴时将请求管理员权限。' : '手动启动时不再自动请求管理员权限。'
+          });
         }
       });
     }
@@ -8473,10 +10191,22 @@
       switchInstances.gpuAccel = new SwitchCtor(elGpu, {
         checked: Boolean(state.settings.hardwareGpuAccel),
         onChange: (checked) => {
-          saveSettingsPatch({ hardwareGpuAccel: checked });
-          showToast('已更新界面硬件加速设置，关闭并重新打开主窗口后生效。', 'ok');
+          saveSettingsPatch({ hardwareGpuAccel: checked }, {
+            success: checked === state.browserHardwareAccel ? '已恢复当前绘制设置。' : '关闭再打开主窗口后生效。'
+          });
         }
       });
+    }
+    const followUp = document.getElementById('btnTrayFollowUp');
+    const setFollowUp = checked => saveSettingsPatch({ trayFollowUp: checked }, {
+      success: checked ? '托盘出现异常后将短暂观察进程占用。' : '已停止后续观测，已有记录会随时间轴移出。'
+    });
+    if (SwitchCtor) {
+      switchInstances.trayFollowUp = new SwitchCtor(followUp, {
+        checked: state.settings.trayFollowUp !== false, onChange: setFollowUp
+      });
+    } else {
+      followUp.addEventListener('click', () => setFollowUp(state.settings.trayFollowUp === false));
     }
     const elNetTrace = document.getElementById('btnToggleNetTraceMode');
     if (elNetTrace && SwitchCtor) {
@@ -8484,8 +10214,9 @@
         checked: state.settings.netTraceMode === 'always_on',
         onChange: (checked) => {
           const nextMode = checked ? 'always_on' : 'tier1_only';
-          saveSettingsPatch({ netTraceMode: nextMode });
-          showToast(nextMode === 'always_on' ? '已开启退回托盘后继续记录单进程网速。' : '已切换为仅打开窗口期间记录单进程网速。', 'ok');
+          saveSettingsPatch({ netTraceMode: nextMode }, {
+            success: checked ? '已允许在托盘记录进程网速，实际读数取决于采集状态。' : '窗口收起 20 秒后停止记录进程网速。'
+          });
         }
       });
     }
@@ -8494,9 +10225,9 @@
       switchInstances.minToTray = new SwitchCtor(elMinToTray, {
         checked: state.settings.minimizeToTrayOnClose !== false,
         onChange: (checked) => {
-          saveSettingsPatch({ minimizeToTrayOnClose: Boolean(checked) });
-          setText('minToTrayStateLabel', checked ? '已开启' : '已关闭');
-          showToast(checked ? '关闭主窗口时将最小化到系统托盘后台保留监控。' : '关闭主窗口时将直接退出核鉴。', 'ok');
+          saveSettingsPatch({ minimizeToTrayOnClose: Boolean(checked) }, {
+            success: checked ? '关闭主窗口后，核鉴将留在系统托盘。' : '关闭主窗口时将退出核鉴。'
+          });
         }
       });
     } else if (elMinToTray) {
@@ -8514,21 +10245,10 @@
         saveWorkspacePatch({ cameraYaw: yaw, cameraPitch: pitch, cameraZoom: zoom }, { immediate: Boolean(immediate) });
       },
       onHover: (coreIdx, mx, my) => {
+        refreshCoreTooltip(coreIdx);
+        if (tooltipCore === null) return;
         const tip = document.getElementById('core3dTooltip');
-        if (!tip) return;
-        if (coreIdx === null || !state.snapshot?.cpu?.cores) {
-          tip.style.display = 'none';
-          return;
-        }
-        const c = state.snapshot.cpu.cores.find(x => x.index === coreIdx);
-        if (!c) { tip.style.display = 'none'; return; }
-        const clusterLbl = c.cluster === 'P' ? '性能核' : (c.cluster === 'E' ? '能效核' : '逻辑核');
-        tip.innerHTML = `<strong>${esc(c.label)}</strong> (${clusterLbl})<br>` +
-          `总 ${c.totalPct.toFixed(1)}% · 用户 ${c.userPct.toFixed(1)}% · 内核 ${c.kernelPurePct.toFixed(1)}% · DPC ${c.dpcPct.toFixed(1)}%<br>` +
-          `频率 ${c.freqGhz.toFixed(2)} GHz · 温度 ${c.tempC != null ? c.tempC + '°C' : '-'}`;
-        tip.style.display = 'block';
-        const cvs = document.getElementById('canvasCore3D');
-        const cvsRect = cvs ? cvs.getBoundingClientRect() : { left: 0, top: 0 };
+        const cvsRect = core3D.canvas.getBoundingClientRect();
         Portal.placeFloatingRect(tip, {
           left: cvsRect.left + mx,
           top: cvsRect.top + my,
@@ -8540,6 +10260,9 @@
       },
       onSelect: (coreIdx) => selectSingleCoreFilter(coreIdx)
     });
+    refreshCoreCursor = window.CoreSpecCorePicker.bindCoreCursor(core3D.canvas, () => state.snapshot?.cpu?.cores,
+      index => { refreshCoreTooltip(null); core3D.hoverCore = index; canvasDirty.core = true; wake3D(); },
+      index => selectSingleCoreFilter(state.coreFilterIndex === index ? null : index));
 
     memViz = new Viz.MemoryDualChamberViz(document.getElementById('canvasMemChamber'), {
       onResize: () => { canvasDirty.mem = true; wake3D(); }
@@ -8552,39 +10275,49 @@
     });
 
     const timelineCanvas = document.getElementById('timelineCanvas');
-    timelineViz = new Viz.TimelineScrubberViz(timelineCanvas, (offsetSec) => {
-      if (offsetSec <= 0) {
-        exitReplay();
-      } else {
-        enterReplay(offsetSec);
-      }
-    }, {
+    const seek = (offset, timestampMs = 0) => {
+      if (offset === state.replayOffsetSec && !timestampMs && (offset || state.streamState !== 'REPLAY')) return;
+      if (offset > 0 || timestampMs) enterReplay(offset, timestampMs);
+      else exitReplay();
+    };
+    updateHistoryTools = window.CoreSpecHistory.bind(state, seek, fmtNetRateMbps, showToast, follow => {
+      if (state.selectedKey) closeInspectorDrawer(false, !follow || state.streamState === 'REPLAY');
+      if (state.activeView !== 'overview') switchView('overview');
+      timelineCanvas.focus({ preventScroll: true });
+    }, metric => (metric === 'disk' ? diskViz : netViz)?.scopeBounds);
+    document.getElementById('reviewDialog').addEventListener('close', ({ currentTarget }) => {
+      // A process row can disappear while the captured comparison is open.
+      if (!currentTarget.open && (document.activeElement === document.body || currentTarget.contains(document.activeElement)))
+        document.getElementById('btnCmdPalette').focus({ preventScroll: true });
+    });
+    timelineViz = new Viz.TimelineScrubberViz(timelineCanvas, seek, {
       onResize: () => { canvasDirty.timeline = true; wake3D(); }
     });
 
     // Hover summary + spike culprit tooltip + T-01 spike marker jump on 60s timeline
     if (timelineCanvas) {
-      timelineCanvas.addEventListener('pointermove', (e) => {
-        const tl = state.snapshot?.timeline;
-        const tip = document.getElementById('portalTooltip');
-        if (!tl || tl.length < 2 || !tip) return;
+      let pointer = null;
+      let lastList;
+      const tip = document.getElementById('portalTooltip');
+      function showTimelineTooltip(e) {
+        const tl = lastList = state.snapshot?.timeline;
+        if (!tl || tl.length < 2) { Portal.hideTooltip(); return; }
 
-        const rect = timelineCanvas.getBoundingClientRect();
-        const ratio = clamp((e.clientX - rect.left) / Math.max(1, rect.width), 0, 1);
-        const idx = Math.round(ratio * (tl.length - 1));
+        const idx = timelineViz.indexAt(e.clientX, tl.length);
         const item = tl[idx];
         if (!item) return;
 
-        const offsetSec = (tl.length - 1) - idx;
+        const elapsed = (tl[tl.length - 1].timestampMs - item.timestampMs) / 1000;
+        const relative = idx === tl.length - 1 ? '最新' : (elapsed > 0 ? '-' + Number(elapsed.toFixed(1)) + 's' : '历史');
         const unit = state.settings.netRateUnit;
-        const netTxt = `↓${fmtNetRateMbps(item.netDownMbps || 0, unit)} ↑${fmtNetRateMbps(item.netUpMbps || 0, unit)}`;
-        const diskTxt = `读${(item.diskReadMbSec || 0).toFixed(1)} / 写${(item.diskWriteMbSec || 0).toFixed(1)} MB/s`;
+        const netTxt = `↓${fmtNetRateMbps(item.netDownMbps, unit)} ↑${fmtNetRateMbps(item.netUpMbps, unit)}`;
+        const diskTxt = fmtDiskPair(item.diskReadMbSec, item.diskWriteMbSec);
         const spikeHtml = item.hasSpike && item.spikeLabel
-          ? `<br><span style="color:var(--warning);font-weight:700;">▲ 尖峰：${esc(item.spikeLabel)}（点击顶部三角定位进程）</span>`
+          ? `<br><span style="color:var(--warning);font-weight:700;">▲ 尖峰：${esc(item.spikeLabel)}（点击顶部三角查看记录）</span>`
           : '';
 
-        tip.innerHTML = `<strong>${esc(item.timeLabel)}</strong> (${offsetSec === 0 ? '最新' : `-${offsetSec}s`})<br>` +
-          `CPU ${(item.cpuTimePct || 0).toFixed(1)}% · 内存 ${(item.physicalUsedPct || 0).toFixed(1)}%<br>` +
+        tip.innerHTML = `<strong>${esc(item.timeLabel)}</strong> (${relative})<br>` +
+          `CPU ${cpuPercent(item.cpuTimePct)} · 内存 ${cpuPercent(item.physicalUsedPct)} · 提交 ${cpuPercent(item.commitPct)}<br>` +
           `磁盘 ${diskTxt}<br>网络 ${netTxt}${spikeHtml}`;
         tip.style.display = 'block';
         Portal.placeFloatingRect(tip, {
@@ -8595,44 +10328,37 @@
           width: 0,
           height: 0
         }, { mode: 'cursor', preferY: 'top', offset: 12, pad: 10 });
+      }
+      refreshTimelineTooltip = () => {
+        if (pointer && tip.style.display === 'block' && lastList !== state.snapshot?.timeline) {
+          showTimelineTooltip(pointer);
+        }
+      };
+      timelineCanvas.addEventListener('pointermove', e => {
+        pointer = { clientX: e.clientX, clientY: e.clientY };
+        showTimelineTooltip(pointer);
       });
-
       timelineCanvas.addEventListener('pointerleave', () => {
+        pointer = lastList = null;
         Portal.hideTooltip();
       });
 
       timelineCanvas.addEventListener('click', (e) => {
         const tl = state.snapshot?.timeline;
         if (!tl || tl.length < 2) return;
-        const rect = timelineCanvas.getBoundingClientRect();
-        if (e.clientY - rect.top > 18) return;
-        const ratio = clamp((e.clientX - rect.left) / Math.max(1, rect.width), 0, 1);
-        const idx = Math.round(ratio * (tl.length - 1));
-        let hitTick = tl[idx];
-        if (!hitTick || !hitTick.hasSpike) {
-          for (let d = 1; d <= 2; d++) {
-            if (tl[idx - d]?.hasSpike) { hitTick = tl[idx - d]; break; }
-            if (tl[idx + d]?.hasSpike) { hitTick = tl[idx + d]; break; }
-          }
-        }
-        if (!hitTick || !hitTick.hasSpike) return;
-
-        const spikes = state.snapshot?.spikes || [];
-        let bestSpike = null;
-        let bestDist = Infinity;
-        for (const sp of spikes) {
-          const dist = Math.abs((sp.timestampMs || 0) - (hitTick.timestampMs || 0));
-          if (dist < bestDist) {
-            bestDist = dist;
-            bestSpike = sp;
-          }
-        }
-        if (bestSpike && bestDist <= 3000) {
+        const idx = timelineViz.indexAt(e.clientX, tl.length);
+        const hitTick = tl[idx];
+        if (!hitTick?.hasSpike || !timelineViz.hitMarker(e, idx, tl.length)) return;
+        const spikeTime = hitTick.spikeTimestampMs || hitTick.timestampMs;
+        const bestSpike = state.snapshot?.spikes?.find(sp => sp.timestampMs === spikeTime);
+        if (bestSpike) {
           if (bestSpike.culpritPid > 0) {
-            openProcessByPid(bestSpike.culpritPid, '', bestSpike.culpritName, timelineCanvas);
+            inspectSpike(bestSpike, timelineCanvas);
           } else {
-            showToast('该尖峰为系统级聚合记录 (PID 0)，无对应单一进程', 'info');
+            showToast('系统级尖峰，未留存同期进程。', 'info');
           }
+        } else {
+          showToast((hitTick.spikeLabel || '系统级尖峰') + ' · 仅保留摘要', 'info');
         }
       });
     }
@@ -8672,28 +10398,26 @@
       setCategory(state.category === 'inversion' ? 'all' : 'inversion');
     });
 
-    document.querySelectorAll('[data-theme-preset]').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const p = btn.dataset.themePreset;
-        if (p === 'cyan') saveSettingsPatch({ palette: 'telemetry', theme: 'dark', themeFollowMode: 'manual' });
-        else if (p === 'gold') saveSettingsPatch({ palette: 'gold', theme: 'dark', themeFollowMode: 'manual' });
-        else saveSettingsPatch({ palette: 'telemetry', theme: 'light', themeFollowMode: 'manual' });
-      });
-    });
-
-    document.getElementById('btnA11y')?.addEventListener('click', () => {
-      saveSettingsPatch({ a11y: state.settings.a11y === 'color-vision' ? 'standard' : 'color-vision' });
-    });
-    document.getElementById('btnReducedMotion')?.addEventListener('click', () => {
-      saveSettingsPatch({ reducedMotion: !state.settings.reducedMotion });
-    });
+    document.getElementById('aboutKeys').onclick = e => openShortcuts(e.currentTarget);
+    document.getElementById('aboutReview').onclick = e => {
+      e.currentTarget.focus({ preventScroll: true });
+      document.getElementById('btnReview').click();
+    };
+    document.getElementById('aboutFind').onclick = e => openCmdPalette(e.currentTarget);
+    document.getElementById('aboutTray').onclick = () => {
+      switchView('settings');
+      const target = document.querySelector('#trayStyleSeg input:checked');
+      target?.closest('.setting-row')?.scrollIntoView({ block: 'center' });
+      target?.focus({ preventScroll: true });
+    };
 
     // Overview Header Mode controls & Collapsed strip jumps
-    document.querySelectorAll('[data-header-mode]').forEach(btn => {
+    // The view itself mirrors the effective density for layout. It is not a
+    // control: a bubbling click there must never persist "auto" as a fixed mode.
+    document.querySelectorAll('button[data-header-mode]').forEach(btn => {
       btn.addEventListener('click', () => {
         const mode = btn.dataset.headerMode;
-        saveSettingsPatch({ overviewHeaderMode: mode });
-        applyOverviewHeaderMode();
+        if (mode !== state.settings.overviewHeaderMode) saveSettingsPatch({ overviewHeaderMode: mode });
       });
     });
 
@@ -8714,7 +10438,6 @@
       });
       btn.addEventListener('dblclick', () => {
         saveSettingsPatch({ overviewHeaderMode: 'standard' });
-        applyOverviewHeaderMode();
       });
     });
 
@@ -8733,20 +10456,38 @@
         state.clusterFilter = cl === 'all' ? null : cl;
         updateCoreFilterBadge();
         saveWorkspacePatch({ clusterFilter: cl, coreFilterIndex: null });
-        if (state.orderState === 'HOVER_LOCKED') unlockOrderLock(false);
-        else cancelPendingHoverLock();
-        syncHostViewState({ resetStabilizer: true, pinnedKeys: [] });
+        if (!state.topology?.clusterFilterSupported && cl !== 'all') showToast(topologyOnly, 'info');
+        requestProcessFilter();
       });
     });
 
     document.getElementById('btnCoreFilterBadge')?.addEventListener('click', () => {
-      selectSingleCoreFilter(null);
+      selectSingleCoreFilter(null, { clearCluster: true });
     });
 
     // Nav rail & collapse toggle
-    document.getElementById('btnToggleRail')?.addEventListener('click', () => {
+    const railToggle = document.getElementById('btnToggleRail');
+    const dismissOutsideRail = event => {
+      if (compactRailOpen && !event.target.closest?.('#navRail')) dismissCompactRail();
+    };
+    document.addEventListener('pointerdown', dismissOutsideRail, true);
+    document.addEventListener('focusin', dismissOutsideRail);
+    document.addEventListener('keydown', event => {
+      if (compactRailOpen && event.key === 'Escape' && !Portal.hasOpenPopup()) {
+        event.preventDefault();
+        event.stopPropagation();
+        dismissCompactRail();
+        railToggle?.focus({ preventScroll: true });
+      }
+    });
+    railToggle?.addEventListener('click', () => {
+      if (window.innerWidth < 960) {
+        compactRailOpen = !compactRailOpen;
+        updateRailLayout(true);
+        return;
+      }
       state.railCollapsedOverride = !isRailCollapsed();
-      updateRailLayout();
+      updateRailLayout(true);
       saveWorkspacePatch({ railCollapsed: state.railCollapsedOverride });
     });
 
@@ -8755,18 +10496,12 @@
     });
 
     // Process search, category pills, more filters, order lock & column config
-    let searchTimer = 0;
     document.getElementById('procSearch')?.addEventListener('input', (e) => {
       state.search = e.target.value || '';
       state.restoredFilters.proc = false;
       updateSearchClearButtons();
       saveWorkspacePatch({ processSearch: state.search });
-      clearTimeout(searchTimer);
-      searchTimer = setTimeout(() => {
-        if (state.orderState === 'HOVER_LOCKED') unlockOrderLock(false);
-        else cancelPendingHoverLock();
-        syncHostViewState({ resetStabilizer: true, pinnedKeys: [] });
-      }, 120);
+      requestProcessFilter(true);
     });
     document.getElementById('btnClearProcSearch')?.addEventListener('click', () => {
       state.search = '';
@@ -8774,9 +10509,8 @@
       const el = document.getElementById('procSearch');
       if (el) { el.value = ''; el.focus({ preventScroll: true }); }
       updateSearchClearButtons();
-      unlockOrderLock(false);
       saveWorkspacePatch({ processSearch: '' }, { immediate: true });
-      syncHostViewState({ resetStabilizer: true, pinnedKeys: [] });
+      requestProcessFilter();
     });
 
     document.querySelectorAll('#categoryPills [data-cat]').forEach(btn => {
@@ -8784,6 +10518,7 @@
     });
 
     document.getElementById('btnMoreFilters')?.addEventListener('click', (e) => openMoreFiltersMenu(e.currentTarget));
+    narrowCategories.addEventListener('change', updateProcessCategoryButtons);
     document.getElementById('btnClearProcFilters')?.addEventListener('click', clearAllProcessFilters);
     document.getElementById('btnOrderLockChip')?.addEventListener('click', () => unlockOrderLock(true));
     document.getElementById('btnUnlockNetSpeed')?.addEventListener('click', () => triggerElevatedRelaunch({
@@ -8807,9 +10542,30 @@
     document.querySelectorAll('#view-hardware [data-hw-jump]').forEach(btn => {
       btn.addEventListener('click', () => setHardwareSubTab(btn.dataset.hwJump));
     });
-    document.getElementById('btnToggleNetAdapters')?.addEventListener('click', () => {
+    const toggleNetAdaptersBtn = document.getElementById('btnToggleNetAdapters');
+    toggleNetAdaptersBtn?.addEventListener('click', () => {
+      const grid = document.getElementById('netAdaptersGrid');
+      if (!grid) return;
+      cancelNetAdapterScroll();
+      const previousHeight = grid.getBoundingClientRect().height;
+      adapterFold?.cancel();
+      grid.querySelectorAll('.adapter-arrival').forEach(el => el.classList.remove('adapter-arrival'));
+      const visible = new Set(grid.children);
       state.netShowAllAdapters = !state.netShowAllAdapters;
       if (state.snapshot) renderNetworkView(state.snapshot);
+      // Scroll only the card list; let the table follow the same height curve.
+      const card = state.netShowAllAdapters
+        ? [...grid.children].find(element => !visible.has(element))
+        : grid.firstElementChild;
+      if (!state.netShowAllAdapters) grid.scrollTop = 0;
+      if (!card) return;
+      if (state.netShowAllAdapters) revealAdapter(grid,card);
+      animateAdapterFold(grid, previousHeight);
+      card.classList.add('adapter-arrival');
+      const arrival = card.getAnimations().find(a => a.animationName === 'adapter-arrive');
+      const clear = () => card.classList.remove('adapter-arrival');
+      if (arrival) arrival.finished.then(clear, clear);
+      else clear();
     });
 
     // Column Config Popover triggers for all 6+1 tables
@@ -8845,12 +10601,44 @@
     }
 
     // Delegated row clicks for Network Connections (N-01) and Spikes (T-01)
+    const connBody = document.getElementById('netConnTableBody');
+    // One pair of listeners for up to 200 rows, not per-cell hover handlers.
+    const connTip = { ...PROC_TIP_CELL, preferY: 'top', delayMs: 360 };
+    connBody?.addEventListener('pointerover', e => {
+      const cell = e.target.closest('[data-conn-tip]');
+      if (cell) Portal.triggerTooltip(cell, connTip, e.clientX, e.clientY);
+    });
+    connBody?.addEventListener('pointerout', e => {
+      const cell = e.target.closest('[data-conn-tip]');
+      if (cell) Portal.cancelTooltip(cell);
+    });
+    connBody?.addEventListener('focusin', e => {
+      if (e.target.matches('tr[tabindex]')) setConnectionTabStop(e.target);
+    });
+    connBody?.addEventListener('keydown', e => {
+      if (e.target !== netTabStop || govReplay() || e.altKey || e.ctrlKey || e.metaKey || e.isComposing) return;
+      const activate = e.key === 'Enter' || e.key === ' ';
+      if (!activate && !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (activate) {
+        if (!e.repeat) inspectCapturedOwner(e.target._item, e.target);
+        return;
+      }
+      const forward = e.key === 'ArrowDown' || e.key === 'Home';
+      const step = forward ? 'nextElementSibling' : 'previousElementSibling';
+      let row = e.key === 'Home' ? connBody.firstElementChild : e.key === 'End' ? connBody.lastElementChild : e.target[step];
+      while (row && !row.hasAttribute('tabindex')) row = row[step];
+      row?.focus({ preventScroll: true });
+      row?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    });
     document.getElementById('netConnTableBody')?.addEventListener('click', (e) => {
       if (e.target && e.target.closest && e.target.closest('button, a, input')) return;
       const tr = e.target?.closest?.('tr');
       const item = tr?._item;
       if (!item || !item.pid || item.pid <= 0) return;
-      openProcessByPid(item.pid, item.createTime || '', item.processName, tr);
+      if (tr.hasAttribute('tabindex')) setConnectionTabStop(tr);
+      inspectCapturedOwner(item, tr);
     });
 
     document.getElementById('spikeTableBody')?.addEventListener('click', (e) => {
@@ -8860,36 +10648,18 @@
       if (!item) return;
 
       const tl = state.snapshot?.timeline || [];
-      let replayOffsetSec = 0;
-      if (tl.length >= 2 && item.timestampMs > 0) {
-        const firstTs = tl[0]?.timestampMs || 0;
-        const lastTs = tl[tl.length - 1]?.timestampMs || 0;
-        if (firstTs > 0 && lastTs >= firstTs && item.timestampMs >= firstTs - 1500 && item.timestampMs <= lastTs + 1500) {
-          let bestIdx = -1;
-          let bestDist = Infinity;
-          for (let i = 0; i < tl.length; i++) {
-            const dist = Math.abs((tl[i]?.timestampMs || 0) - item.timestampMs);
-            if (dist < bestDist) {
-              bestDist = dist;
-              bestIdx = i;
-            }
-          }
-          if (bestIdx >= 0 && bestDist <= 3000) {
-            replayOffsetSec = (tl.length - 1) - bestIdx;
-          }
-        }
-      }
-
-      const hasReplayTarget = replayOffsetSec >= 1 && replayOffsetSec <= 59;
+      const tickIndex = tl.findIndex(t => t.hasSpike && (t.spikeTimestampMs || t.timestampMs) === item.timestampMs);
+      const replayOffsetSec = tickIndex >= 0 ? tl.length - 1 - tickIndex : -1;
+      const hasReplayTarget = replayOffsetSec >= 0 && replayOffsetSec <= 59;
       const hasCulprit = Boolean(item.culpritPid && item.culpritPid > 0);
       if (!hasReplayTarget && !hasCulprit) {
-        showToast('该尖峰为系统级记录 (PID 0) 且已超出 60 秒回放窗口', 'info');
+        showToast('该系统级尖峰不在当前采样窗口内。', 'info');
         return;
       }
 
       switchView('overview');
       if (hasReplayTarget) {
-        const kindMetricMap = { CPU: 'cpu', NET: 'net', MEMORY: 'mem', COMMIT: 'mem', DISK: 'disk' };
+        const kindMetricMap = { CPU: 'cpu', NET: 'net', MEMORY: 'mem', MEM: 'mem', COMMIT: 'mem', DISK: 'disk' };
         const targetMetric = kindMetricMap[item.kind];
         if (targetMetric && state.timelineMetric !== targetMetric) {
           state.timelineMetric = targetMetric;
@@ -8900,12 +10670,12 @@
           canvasDirty.timeline = true;
           saveWorkspacePatch({ timelineMetric: targetMetric });
         }
-        enterReplay(replayOffsetSec);
+        enterReplay(replayOffsetSec, tl[tickIndex].timestampMs);
       }
       if (hasCulprit) {
-        openProcessByPid(item.culpritPid, '', item.culpritName, tr);
+        inspectSpike(item, tr);
       } else {
-        showToast(`已回溯至 ${item.timeLabel || ''} 系统级波动快照 (-${replayOffsetSec}s)`, 'info');
+        showToast(`已回溯至 ${item.timeLabel || ''} 系统级波动快照`, 'info');
       }
     });
 
@@ -9008,10 +10778,40 @@
     });
     document.getElementById('btnClearServiceFilters')?.addEventListener('click', clearServiceFilter);
 
-    // About technical details disclosure persistence
-    document.getElementById('aboutTechDisclosure')?.addEventListener('toggle', (e) => {
-      state.aboutTechExpanded = Boolean(e.currentTarget.open);
-      saveWorkspacePatch({ aboutTechExpanded: state.aboutTechExpanded });
+    for (const button of document.querySelectorAll('#view-about .lx-disclosure')) {
+      const panel = document.getElementById(button.getAttribute('aria-controls'));
+      const fold = new window.LixingComponents.Disclosure(button, panel, {
+        beforeExpand() {
+          for (const other of aboutFolds.values()) {
+            if (other === fold || !other.expanded) continue;
+            // Closing a long, scrolled-past pane with a full-height spring
+            // clamps scrollTop on every frame, even after focus leaves the page.
+            const area = document.getElementById('mainArea');
+            const anchor = button.getBoundingClientRect().top;
+            const above = other.button.getBoundingClientRect().bottom <= area.getBoundingClientRect().top;
+            other.setExpanded(false, { scroll: false, animate: !above });
+            if (above) {
+              const dy = button.getBoundingClientRect().top - anchor;
+              area.scrollBy({top: dy / (area.currentCSSZoom || 1), behavior:'instant'});
+            }
+          }
+        }
+      });
+      aboutFolds.set(button.id, fold);
+      // Run after the component's click, including when a sibling closed diagnostics.
+      button.addEventListener('click', () => {
+        const expanded = aboutFolds.get('aboutTechToggle').expanded;
+        if (state.aboutTechExpanded === expanded) return;
+        state.aboutTechExpanded = expanded;
+        saveWorkspacePatch({ aboutTechExpanded: expanded });
+      });
+    }
+
+    document.getElementById('aboutCopyStats').addEventListener('click', () => {
+      const rows = document.querySelectorAll('#aboutTechDisclosureBody .kv-box');
+      const lines = Array.from(rows, row =>
+        row.querySelector('.kv-label').textContent + '：' + row.querySelector('.kv-val').textContent);
+      copyTextWithToast(['核鉴 ' + document.getElementById('aboutVersionTag').textContent, ...lines].join('\n'), '已复制诊断读数');
     });
 
     // About: Voluntary Support standard QR toggle (dark theme only)
@@ -9023,186 +10823,9 @@
       btnSupportStd.setAttribute('aria-pressed', String(enabled));
     });
 
-    // About: Signed release update workflow
-    const updateState = {
-      busy: false,
-      releaseUrl: 'https://github.com/Cormor/CoreSpec/releases',
-      latest: null,
-      staged: null
-    };
-
-    function formatUpdateBytes(bytes) {
-      if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
-      const mb = bytes / (1024 * 1024);
-      if (mb >= 1) return mb.toFixed(1) + ' MB';
-      return (bytes / 1024).toFixed(0) + ' KB';
-    }
-
-    function renderReleaseHistory(entries) {
-      const det = document.getElementById('aboutReleaseHistoryDisclosure');
-      const body = document.getElementById('aboutReleaseHistoryBody');
-      if (!det || !body) return;
-      body.textContent = '';
-      if (!Array.isArray(entries) || entries.length === 0) {
-        det.hidden = true;
-        return;
-      }
-      entries.forEach(item => {
-        const row = document.createElement('div');
-        row.className = 'about-release-history-item';
-        const ver = document.createElement('div');
-        ver.className = 'about-release-history-ver mono';
-        ver.textContent = 'v' + String(item.version || '');
-        const pre = document.createElement('pre');
-        pre.className = 'about-release-history-notes';
-        pre.textContent = String(item.notes || '');
-        row.appendChild(ver);
-        row.appendChild(pre);
-        body.appendChild(row);
-      });
-      det.hidden = false;
-    }
-
-    function setUpdateNotice(text, level) {
-      const el = document.getElementById('aboutUpdateNotice');
-      if (!el) return;
-      el.classList.remove('is-warn', 'is-danger');
-      if (!text) {
-        el.hidden = true;
-        el.textContent = '';
-        return;
-      }
-      if (level === 'warn') el.classList.add('is-warn');
-      else if (level === 'danger') el.classList.add('is-danger');
-      el.textContent = text;
-      el.hidden = false;
-    }
-
-    function syncUpdateButtons() {
-      const btnCheck = document.getElementById('btnCheckUpdate');
-      const btnDownload = document.getElementById('btnDownloadUpdate');
-      const btnApply = document.getElementById('btnApplyUpdate');
-      if (btnCheck) btnCheck.disabled = updateState.busy;
-      if (btnDownload) {
-        const showDownload = Boolean(updateState.latest && updateState.latest.verified && updateState.latest.canDownload && !updateState.staged);
-        btnDownload.hidden = !showDownload;
-        btnDownload.disabled = updateState.busy;
-      }
-      if (btnApply) {
-        btnApply.hidden = !updateState.staged;
-        btnApply.disabled = updateState.busy;
-      }
-    }
-
-    Bridge.on('update.progress', (msg) => {
-      const wrap = document.getElementById('aboutUpdateProgressWrap');
-      const fill = document.getElementById('aboutUpdateProgressFill');
-      const txt = document.getElementById('aboutUpdateProgressText');
-      if (!wrap || !fill || !txt) return;
-      const received = Number(msg.received) || 0;
-      const total = Number(msg.total) || 0;
-      wrap.hidden = false;
-      if (total > 0) {
-        const pct = Math.min(100, Math.max(0, Math.round((received / total) * 100)));
-        fill.style.width = pct + '%';
-        txt.textContent = `${pct}% (${formatUpdateBytes(received)}/${formatUpdateBytes(total)})`;
-      } else {
-        txt.textContent = formatUpdateBytes(received);
-      }
-    });
-
-    document.getElementById('btnCheckUpdate')?.addEventListener('click', () => {
-      if (updateState.busy) return;
-      updateState.busy = true;
-      updateState.staged = null;
-      syncUpdateButtons();
-      setUpdateNotice('', '');
-      const progWrap = document.getElementById('aboutUpdateProgressWrap');
-      if (progWrap) progWrap.hidden = true;
-      setText('aboutUpdateStatus', '正在连接 GitHub 官方发布通道并校验签名清单...');
-
-      Bridge.invoke('update.check', {}, 35000).then(res => {
-        updateState.busy = false;
-        if (!res.ok || !res.data) {
-          setText('aboutUpdateStatus', res.message || '检查更新失败，请检查网络连接或代理设置。');
-          setUpdateNotice(res.message || '检查更新失败。', 'danger');
-          syncUpdateButtons();
-          return;
-        }
-        const info = res.data;
-        updateState.latest = info;
-        if (info.releaseUrl) updateState.releaseUrl = info.releaseUrl;
-        if (info.verified) {
-          renderReleaseHistory(info.versionHistory || []);
-          if (info.available) {
-            setText('aboutUpdateStatus', `发现已签名验证的新版本 v${info.latestVersion}（${info.assetName}，${formatUpdateBytes(info.assetSize)}）。`);
-            setUpdateNotice('', '');
-          } else {
-            setText('aboutUpdateStatus', `当前 v${info.currentVersion} 已是最新官方签名版本（最近发布 v${info.latestVersion} 已验签通过）。`);
-            setUpdateNotice('', '');
-          }
-        } else {
-          renderReleaseHistory([]);
-          setText('aboutUpdateStatus', `检测到发布 v${info.latestVersion || '--'}，但未通过签名或信任锚校验，已禁止应用内下载。`);
-          setUpdateNotice(info.trustError || '未通过签名校验，请点击「查看 Release 页」人工核验。', 'warn');
-        }
-        syncUpdateButtons();
-      });
-    });
-
-    document.getElementById('btnDownloadUpdate')?.addEventListener('click', () => {
-      if (updateState.busy) return;
-      updateState.busy = true;
-      syncUpdateButtons();
-      setUpdateNotice('', '');
-      const progWrap = document.getElementById('aboutUpdateProgressWrap');
-      const progFill = document.getElementById('aboutUpdateProgressFill');
-      if (progWrap) progWrap.hidden = false;
-      if (progFill) progFill.style.width = '0%';
-      setText('aboutUpdateProgressText', '0%');
-      setText('aboutUpdateStatus', '正在下载并实时校验 SHA-256 哈希...');
-
-      Bridge.invoke('update.download', {}, 190000).then(res => {
-        updateState.busy = false;
-        if (!res.ok || !res.data) {
-          setText('aboutUpdateStatus', res.message || '下载更新失败。');
-          setUpdateNotice(res.message || '下载或哈希校验失败。', 'danger');
-          syncUpdateButtons();
-          return;
-        }
-        updateState.staged = res.data;
-        if (progFill) progFill.style.width = '100%';
-        setText('aboutUpdateProgressText', `100% (${formatUpdateBytes(res.data.size)})`);
-        setText('aboutUpdateStatus', `v${res.data.version} 已下载至受控暂存目录并通过签名与 SHA-256 校验，点击「安装并重启」完成无窗原子替换。`);
-        syncUpdateButtons();
-      });
-    });
-
-    document.getElementById('btnApplyUpdate')?.addEventListener('click', () => {
-      if (updateState.busy || !updateState.staged) return;
-      updateState.busy = true;
-      syncUpdateButtons();
-      setUpdateNotice('', '');
-      setText('aboutUpdateStatus', '正在执行二次验签、目录写权限核验并移交无窗更新...');
-
-      Bridge.invoke('update.apply', {}, 30000).then(res => {
-        updateState.busy = false;
-        if (!res.ok) {
-          setText('aboutUpdateStatus', '未能启动更新应用，请查看下方提示。');
-          setUpdateNotice(res.message || '应用更新失败。', res.errorCode === 'UPDATE_WRITE_DENIED' ? 'warn' : 'danger');
-          syncUpdateButtons();
-          return;
-        }
-        setText('aboutUpdateStatus', res.message || '正在退出当前实例并启动新版本...');
-      });
-    });
-
-    document.getElementById('btnOpenReleaseUrl')?.addEventListener('click', () => {
-      Bridge.invoke('update.openReleaseUrl', { url: updateState.releaseUrl }).then(res => {
-        if (!res.ok) {
-          showToast(res.message || '打开 Release 页面失败', 'warn');
-        }
-      });
+    window.CoreSpecUpdateSession.bind({
+      bridge: Bridge, guard: leaveGuard, toast: showToast,
+      onLayoutChange: revealAboutFold
     });
 
     // Settings C07 / C19 / C20 controls (Switch clicks handled directly by LixingComponents.Switch)
@@ -9222,47 +10845,53 @@
     let intervalSaveTimer = 0;
     const rangeSample = document.getElementById('rangeSampleInterval');
     if (rangeSample) {
-      rangeSample.addEventListener('input', (e) => {
-        const ms = sliderPosToIntervalMs(e.target.value);
-        state.settings.sampleIntervalMs = ms;
+      const commitSlider = () => {
+        clearTimeout(intervalSaveTimer);
+        const ms = sampleSliderDraft;
+        sampleSliderDraft = null;
+        if (ms === null) return;
+        if (ms !== state.settings.sampleIntervalMs) saveSettingsPatch({ sampleIntervalMs: ms });
+        else syncSettingsControls();
+      };
+      rangeSample.addEventListener('input', () => {
+        // Older settings replies can settle during this debounce. Never derive
+        // the user's pending position from a normalized or rolled-back value.
+        sampleSliderDraft = sliderPosToIntervalMs(rangeSample.value);
         syncSettingsControls();
         clearTimeout(intervalSaveTimer);
-        intervalSaveTimer = setTimeout(() => {
-          saveSettingsPatch({ sampleIntervalMs: state.settings.sampleIntervalMs });
-        }, 120);
+        intervalSaveTimer = setTimeout(commitSlider, 120);
       });
-      rangeSample.addEventListener('change', (e) => {
-        clearTimeout(intervalSaveTimer);
-        saveSettingsPatch({ sampleIntervalMs: sliderPosToIntervalMs(e.target.value) });
+      rangeSample.addEventListener('change', commitSlider);
+      rangeSample.addEventListener('keydown', e => {
+        if (e.altKey || e.ctrlKey || e.metaKey) return;
+        const step = { ArrowLeft:-50, ArrowDown:-50, ArrowRight:50, ArrowUp:50 }[e.key];
+        if (!step) return;
+        e.preventDefault();
+        sampleSliderDraft = clamp((sampleSliderDraft ?? state.settings.sampleIntervalMs) + step, 100, 5000);
+        commitSlider();
       });
     }
 
     const inputSampleSec = document.getElementById('inputSampleIntervalSec');
     if (inputSampleSec) {
+      inputSampleSec.addEventListener('input', () => { sampleTextDirty = true; });
       const commitExact = () => {
-        const raw = inputSampleSec.value.trim();
-        if (raw === '') {
-          inputSampleSec.value = formatSampleSec(state.settings.sampleIntervalMs);
-          syncSettingsControls();
-          return;
-        }
-        const rawSec = Number(raw);
-        if (!Number.isFinite(rawSec)) {
-          inputSampleSec.value = formatSampleSec(state.settings.sampleIntervalMs);
-          syncSettingsControls();
-          return;
-        }
-        const ms = clamp(Math.round(rawSec * 1000), 100, 5000);
-        if (ms !== state.settings.sampleIntervalMs) {
+        // A native close request can move focus into the confirmation
+        // dialog. "Continue editing" must not silently save this field.
+        if (document.getElementById('draftDialog').open) return;
+        sampleTextDirty = false;
+        const ms = clamp(Math.round(inputSampleSec.valueAsNumber * 1000), 100, 5000);
+        if (Number.isFinite(ms) && ms !== state.settings.sampleIntervalMs) {
           saveSettingsPatch({ sampleIntervalMs: ms });
-        }
-        syncSettingsControls();
-        inputSampleSec.value = formatSampleSec(ms);
+        } else inputSampleSec.value = formatSampleSec(state.settings.sampleIntervalMs);
       };
-      inputSampleSec.addEventListener('change', commitExact);
-      inputSampleSec.addEventListener('blur', commitExact);
+      inputSampleSec.addEventListener('change', () => { if (sampleTextDirty) commitExact(); });
+      inputSampleSec.addEventListener('blur', () => {
+        if (sampleTextDirty) commitExact();
+        else inputSampleSec.value = formatSampleSec(state.settings.sampleIntervalMs);
+      });
       inputSampleSec.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') {
+        if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
           e.preventDefault();
           commitExact();
         }
@@ -9273,7 +10902,6 @@
       r.addEventListener('change', () => {
         if (r.checked) {
           saveSettingsPatch({ netRateUnit: r.value });
-          if (state.snapshot) onTelemetrySnapshot(state.snapshot, false);
         }
       });
     });
@@ -9281,11 +10909,7 @@
     document.querySelectorAll('input[type="radio"][name="themePreset"]').forEach(r => {
       r.addEventListener('change', () => {
         if (!r.checked) return;
-        const v = r.value;
-        if (v === 'system') saveSettingsPatch({ themeFollowMode: 'system' });
-        else if (v === 'cyan') saveSettingsPatch({ palette: 'telemetry', theme: 'dark', themeFollowMode: 'manual' });
-        else if (v === 'gold') saveSettingsPatch({ palette: 'gold', theme: 'dark', themeFollowMode: 'manual' });
-        else if (v === 'light') saveSettingsPatch({ palette: 'telemetry', theme: 'light', themeFollowMode: 'manual' });
+        chooseTheme(r.value);
       });
     });
 
@@ -9296,6 +10920,12 @@
     });
 
     document.getElementById('btnClearCache')?.addEventListener('click', (e) => {
+      const clearCache = () => Bridge.invoke('cache.clear')
+        .then(res => showToast(res.message || res.errorCode, res.ok ? 'ok' : 'err'));
+      if (pendingEditLabels().length) {
+        leaveGuard().confirm('cache', clearCache);
+        return;
+      }
       const anchorEl = e.currentTarget;
       const wrap = document.createElement('div');
       wrap.style.cssText = 'width:280px;display:flex;flex-direction:column;gap:10px;';
@@ -9306,7 +10936,7 @@
 
       const desc = document.createElement('div');
       desc.style.cssText = 'font-size:12px;color:var(--text-muted);line-height:1.5;';
-      desc.textContent = '清理期间将暂时关闭主窗口以释放 WebView2 缓存，您的所有设置、列配置与历史状态不会受影响。';
+      desc.textContent = '清理 WebView2 缓存会暂时关闭主窗口。已保存的设置和列配置不变。';
 
       const actions = document.createElement('div');
       actions.style.cssText = 'display:flex;justify-content:flex-end;gap:6px;';
@@ -9324,8 +10954,8 @@
       btnConfirm.className = 'tool-btn danger';
       btnConfirm.textContent = '确认清理';
       btnConfirm.addEventListener('click', () => {
-        Portal.closeAllPopups({ restoreFocus: false });
-        Bridge.invoke('cache.clear').then(res => showToast(res.message || res.errorCode, res.ok ? 'ok' : 'err'));
+        Portal.closeAllPopups({ restoreFocus: true });
+        leaveGuard().confirm('cache', clearCache);
       });
 
       actions.append(btnCancel, btnConfirm);
@@ -9354,50 +10984,39 @@
       }).catch(() => showToast('打开日志目录失败', 'warn'));
     });
 
-    // Command palette modal + G-03 full keyboard navigation
-    document.getElementById('cmdModal')?.addEventListener('click', (e) => {
-      if (e.target.id === 'cmdModal') closeCmdPalette(true);
-    });
-    const cmdInputEl = document.getElementById('cmdInput');
-    if (cmdInputEl) {
-      cmdInputEl.addEventListener('input', (e) => renderCmdList(e.target.value));
-      cmdInputEl.addEventListener('keydown', (e) => {
-        const items = state.cmdFilteredItems || [];
-        if (e.key === 'ArrowDown') {
-          e.preventDefault();
-          setCmdActiveIdx(state.cmdActiveIdx + 1, true);
-        } else if (e.key === 'ArrowUp') {
-          e.preventDefault();
-          setCmdActiveIdx(state.cmdActiveIdx - 1, true);
-        } else if (e.key === 'Home') {
-          e.preventDefault();
-          setCmdActiveIdx(0, true);
-        } else if (e.key === 'End') {
-          e.preventDefault();
-          setCmdActiveIdx(Math.max(0, items.length - 1), true);
-        } else if (e.key === 'Enter') {
-          e.preventDefault();
-          const chosen = items[state.cmdActiveIdx] || items[0];
-          closeCmdPalette(false);
-          if (chosen) chosen.run();
-        } else if (e.key === 'Escape') {
-          e.preventDefault();
-          e.stopPropagation();
-          closeCmdPalette(true);
-        }
-      });
-    }
+    // A native button clicks on *each* repeated Enter keydown, including
+    // the next button that acquired focus after a dialog closed. Consume
+    // repeats before control-specific key handlers; leave editing, arrows
+    // and the first press / keyup (including hold confirmations) intact.
+    window.addEventListener('keydown', e => {
+      if (!e.repeat || e.key !== 'Enter' || e.isComposing || e.keyCode === 229 ||
+          !e.target?.closest?.('button')) return;
+      e.preventDefault();
+      e.stopPropagation();
+    }, true);
 
     // Global keyboard shortcuts & Strict Esc Consumption Stack
     const focusCurrentViewSearch = () => {
+      if (state.selectedKey) closeInspectorDrawer(false);
       if (state.activeView === 'network') {
         const el = document.getElementById('netConnSearch');
         if (el) { el.focus(); el.select?.(); return; }
       } else if (state.activeView === 'governance') {
-        if (state.govSubTab !== 'logs') setGovSubTab('rules');
-        govEl(state.govSubTab === 'logs' ? 'govLogSearch' : 'govRuleSearch').focus();
+        const editor = govEl('govEditor');
+        const logs = state.govSubTab === 'logs';
+        if (!logs && editor.hidden && state.govSubTab !== 'rules') setGovSubTab('rules');
+        // The switch can restore an existing draft in place of the list.
+        const target = editor.hidden ? govEl(logs ? 'govLogSearch' : 'govRuleSearch') :
+          editor.querySelector('.re-target-input');
+        target?.focus();
+        return;
+      } else if (state.activeView === 'hardware' && state.hwSubTab === 'gpu') {
+        const el = document.querySelector('#hwGpuDetailHost .gpu-proc-search:not(:disabled)');
+        if (el && el.getClientRects().length) { el.focus(); el.select(); }
+        else openCmdPalette();
         return;
       } else if (state.activeView === 'startup') {
+        if (state.startupSubTab !== 'services') setStartupSubTab('services');
         const el = document.getElementById('serviceSearch');
         if (el) { el.focus(); el.select?.(); return; }
       } else if (state.activeView !== 'overview') {
@@ -9415,8 +11034,20 @@
       const isInteractiveFocus = Boolean(
         activeEl && activeEl.closest('input, textarea, select, button, a, summary, [role="button"], [role="switch"], [role="tab"], [role="menuitem"], [role="menuitemcheckbox"], [role="checkbox"], [role="radio"], [role="option"], [role="combobox"], [role="slider"], [role="spinbutton"], [tabindex]:not([tabindex="-1"]), [contenteditable="true"], [contenteditable=""]')
       );
-      const isCmdModalOpen = Boolean(document.getElementById('cmdModal')?.classList.contains('open'));
+      const isCmdModalOpen = Boolean(document.getElementById('cmdModal')?.open);
 
+      if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
+      if (draftGuard?.opened || document.getElementById('reviewDialog').open || shortcutSheet?.opened) {
+        if ((e.ctrlKey || e.metaKey) && ['k', 'f'].includes(e.key.toLowerCase())) e.preventDefault();
+        return;
+      }
+      if (isCmdModalOpen && e.key !== 'Escape') {
+        if ((e.ctrlKey || e.metaKey) && ['k', 'f'].includes(e.key.toLowerCase())) {
+          e.preventDefault();
+          commandPanel.input.focus();
+        }
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         openCmdPalette(activeEl);
@@ -9455,12 +11086,15 @@
         }
       }
 
-      if (inInput) return;
+      if (inInput || e.ctrlKey || e.altKey || e.metaKey) return;
 
-      if (e.code === 'Space') {
-        if (isCmdModalOpen || isInteractiveFocus) return;
+      if (e.key === '?' || e.key === '？') {
         e.preventDefault();
-        toggleFreeze();
+        if (!e.repeat) openShortcuts(activeEl);
+      } else if (e.code === 'Space') {
+        if (isCmdModalOpen || isInteractiveFocus || Portal.hasOpenPopup()) return;
+        e.preventDefault();
+        if (!e.repeat) toggleFreeze();
       } else if (e.key === '/') {
         e.preventDefault();
         focusCurrentViewSearch();
@@ -9468,8 +11102,8 @@
         const views = ['overview', 'hardware', 'network', 'startup', 'settings', 'about', 'governance'];
         switchView(views[Number(e.key) - 1]);
       } else if (e.key === '[') {
-        const maxOff = Math.max(1, (state.snapshot?.timeline?.length || 2) - 1);
-        enterReplay(clamp((state.replayOffsetSec || 0) + 1, 1, maxOff));
+        const maxOff = (state.snapshot?.timeline?.length || 0) - 1;
+        if (state.replayOffsetSec < maxOff) enterReplay(state.replayOffsetSec + 1);
       } else if (e.key === ']') {
         if (state.streamState === 'REPLAY') {
           if (state.replayOffsetSec <= 1) exitReplay();
@@ -9481,12 +11115,15 @@
     // System theme & reduced-motion live media listeners
     if (window.matchMedia) {
       const mql = window.matchMedia('(prefers-color-scheme: light)');
+      const refreshContrast = () => applyTheme(state.settings.palette, state.settings.theme,
+        state.settings.a11y, state.settings.reducedMotion, { sync: true });
       const onMediaTheme = () => {
         if (state.settings.themeFollowMode === 'system') {
           state.effectiveTheme = mql.matches ? 'light' : 'dark';
           applyTheme(state.settings.palette, state.settings.theme, state.settings.a11y, state.settings.reducedMotion);
-        }
+        } else if (contrast.matches) refreshContrast();
       };
+      contrast.addEventListener('change', refreshContrast);
       if (typeof mql.addEventListener === 'function') mql.addEventListener('change', onMediaTheme);
       else if (typeof mql.addListener === 'function') mql.addListener(onMediaTheme);
 
@@ -9503,6 +11140,9 @@
     // Resize listener (layout + canvas + rail + overview header mode)
     let resizeTimer = 0;
     window.addEventListener('resize', () => {
+      // A resize already reflected in this tick's measurements can dispatch
+      // just before the first animation frame. Only stop a fold in flight.
+      if (adapterFold?.currentTime > 0) adapterFold.cancel();
       updateRailLayout();
       applyOverviewHeaderMode();
       clearTimeout(resizeTimer);
@@ -9514,54 +11154,46 @@
       }, 80);
     });
 
+    // Visibility and host activation can arrive in either order.
+    let pendingHideReport;
+    function reportSuspension(ticket) {
+      const hidden = document.hidden;
+      pendingHideReport = hidden ? null : ticket;
+      Bridge.invoke('ui.suspending', { ...ticket, hidden });
+    }
+
+    let resumePopupFocus;
+    function restorePopupFocus() {
+      if (!resumePopupFocus || document.hidden || state.lifecyclePaused) return;
+      const restore = resumePopupFocus;
+      resumePopupFocus = null;
+      if (document.hasFocus() && document.activeElement === document.body) restore();
+    }
+
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
+        cancelAboutScroll();
         stopOverviewAnimRaf();
+        if (pendingHideReport) reportSuspension(pendingHideReport);
       } else {
-        const snap = pendingHiddenSnap;
-        const pushHist = pendingHiddenPushHist;
-        const forceText = pendingHiddenForceText;
+        const hadFull = pendingHiddenFull;
         const hadFast = pendingHiddenFast;
-        pendingHiddenSnap = null;
-        pendingHiddenPushHist = false;
-        pendingHiddenForceText = false;
-        pendingHiddenFast = false;
+        pendingHiddenFull = pendingHiddenFast = false;
         markAllCanvasesDirty();
-        if (snap) {
-          const flushSnap = (hadFast && state.streamState === 'LIVE' && state.snapshot) ? state.snapshot : snap;
-          const keepTimeline = !(flushSnap.timeline && flushSnap.timeline.length > 0);
-          onTelemetrySnapshot(flushSnap, pushHist, { forceTextUpdate: forceText || true, timelineUnchanged: keepTimeline });
+        if (hadFull && state.snapshot) {
+          if (hadFast) liveSamples.projectRates(state.snapshot);
+          onTelemetrySnapshot(state.snapshot, false, { forceTextUpdate: true });
         } else if (hadFast && state.snapshot) {
           const activeSnap = state.snapshot;
-          if (diskViz && activeSnap.disk) {
-            diskViz.pushSample(activeSnap.disk.totalReadMbSec, activeSnap.disk.totalWriteMbSec);
-          }
-          if (netViz && activeSnap.network) {
-            netViz.pushSample(
-              activeSnap.network.physicalDownMbps,
-              activeSnap.network.physicalUpMbps,
-              (activeSnap.network.loopbackDownMbps || 0) + (activeSnap.network.loopbackUpMbps || 0)
-            );
-          }
-          const rhTitle = uiRefs.railHealthTitle || document.getElementById('railHealthTitle');
-          if (rhTitle) {
-            const nextCls = `health-line health-${activeSnap.healthLevel || 'healthy'}`;
-            if (rhTitle.className !== nextCls) rhTitle.className = nextCls;
-            const symEl = uiRefs.railHealthSym || rhTitle.querySelector('.health-symbol');
-            const txtEl = uiRefs.railHealthText || rhTitle.querySelector('.health-text');
-            const sym = activeSnap.healthLevel === 'crit' ? '●' : (activeSnap.healthLevel === 'warn' ? '▲' : '◆');
-            const txt = activeSnap.healthLevel === 'crit' ? '负载危急' : (activeSnap.healthLevel === 'warn' ? '压力偏高' : '运行平稳');
-            if (symEl && txtEl) {
-              if (symEl.textContent !== sym) symEl.textContent = sym;
-              if (txtEl.textContent !== txt) txtEl.textContent = txt;
-            }
-          }
-          setText('railHealthDesc', activeSnap.healthReason || '');
+          renderRailHealth(activeSnap);
           if (state.activeView === 'overview') {
             updateOverviewKpis(activeSnap, { updateText: true });
             flushVisibleDirtyProcessRows(true);
           } else if (state.activeView === 'hardware') {
             patchHardwareFromFast(activeSnap, true);
+            renderVisibleDiskRows(activeSnap);
+          } else if (state.activeView === 'network') {
+            renderNetworkView(activeSnap);
           }
           if (state.selectedKey && state.selectedProc) {
             patchOpenDrawerLiveNumbers(state.selectedProc, true);
@@ -9570,6 +11202,7 @@
           flushVisibleDirtyProcessRows(true);
         }
         wake3D({ sync: true, forceText: true });
+        restorePopupFocus();
       }
     });
 
@@ -9580,32 +11213,24 @@
       clearServiceRefreshTimers();
     });
 
-    // Host push listeners & lightweight live frame counters
-    const liveStats = window.__coreSpecLiveStats || {
-      fullCount: 0,
-      fastCount: 0,
-      lastFullSeq: 0,
-      lastFastSeq: 0,
-      errors: 0,
-      lastError: ''
-    };
-    window.__coreSpecLiveStats = liveStats;
+    // The verifier supplies counters only for its live sampling test.
+    const liveStats = window.__installCoreSpecChecks?.counters;
 
     Bridge.on('telemetry', (msg) => {
+      if (msg?.data?.isReplay && state.streamState !== 'REPLAY') return;
+      if (msg?.activeView && msg.activeView !== state.activeView) return;
       if (msg?.data) {
-        const seq = Number(msg.data.frameSeq ?? msg.data.FrameSeq ?? 0);
-        liveStats.fullCount++;
-        if (seq > liveStats.lastFullSeq) liveStats.lastFullSeq = seq;
+        liveStats?.full(msg.data);
         const isForce = msg.forceRefresh === true;
         if (state.streamState === 'LIVE' || (isForce && state.streamState !== 'REPLAY')) {
           try {
-            onTelemetrySnapshot(msg.data, state.streamState === 'LIVE', {
+            onTelemetrySnapshot(msg.data, !isForce && state.streamState === 'LIVE', {
+              incomingFrame: true,
               forceTextUpdate: isForce,
               timelineUnchanged: msg.timelineUnchanged === true
             });
           } catch (err) {
-            liveStats.errors = (liveStats.errors || 0) + 1;
-            liveStats.lastError = String(err && err.stack ? err.stack : err);
+            liveStats?.error(err);
             throw err;
           }
         }
@@ -9613,32 +11238,33 @@
     });
 
     Bridge.on('telemetry.fast', (msg) => {
+      if (msg?.activeView && msg.activeView !== state.activeView) return;
       if (msg?.data) {
-        const seq = Number(msg.data.frameSeq ?? msg.data.FrameSeq ?? 0);
-        liveStats.fastCount++;
-        if (seq > liveStats.lastFastSeq) liveStats.lastFastSeq = seq;
+        liveStats?.fast(msg.data);
         try {
           onFastTelemetry(msg.data);
         } catch (err) {
-          liveStats.errors = (liveStats.errors || 0) + 1;
-          liveStats.lastError = String(err && err.stack ? err.stack : err);
+          liveStats?.error(err);
           throw err;
         }
       }
     });
 
-    Bridge.on('telemetry.paused', (msg) => {
-      if (typeof msg?.isPaused === 'boolean') {
-        state.backendPaused = msg.isPaused;
-        if (state.streamState !== 'REPLAY') {
-          state.streamState = msg.isPaused ? 'FROZEN' : 'LIVE';
-          updateStreamBadge();
-        }
-        updateAboutDiagnostics();
-      }
-    });
+    function acceptHostPause(paused) {
+      if (typeof paused !== 'boolean') return;
+      const changed = paused !== state.backendPaused;
+      if (paused && !state.backendPaused) interruptLiveScopes();
+      state.backendPaused = paused;
+      if (state.streamState !== 'REPLAY') state.streamState = paused ? 'FROZEN' : 'LIVE';
+      if (changed) resetReadoutClocks(paused);
+      // In replay, Esc returns to the current host state, not the state at entry.
+      updateStreamBadge();
+      updateAboutDiagnostics();
+    }
+    Bridge.on('telemetry.paused', msg => acceptHostPause(msg?.isPaused));
 
     Bridge.on('settings.externalChanged', (msg) => {
+      if (typeof msg?.settingsSessionOnly === 'boolean') settingsSessionNotice(msg.settingsSessionOnly);
       const rawSettings = msg?.settings || msg?.data || (msg && !('isPaused' in msg || 'paused' in msg) ? msg : null);
       if (rawSettings && typeof rawSettings === 'object') {
         const prevInterval = state.settings.sampleIntervalMs;
@@ -9664,6 +11290,7 @@
         }
 
         if (Object.keys(patch).length > 0) {
+          settingWrites.accept(patch);
           Object.assign(state.settings, patch);
           const visualChanged = prevPalette !== state.settings.palette
             || prevTheme !== state.settings.theme
@@ -9686,17 +11313,11 @@
       }
       const extPaused = typeof msg?.isPaused === 'boolean' ? msg.isPaused
         : (typeof msg?.paused === 'boolean' ? msg.paused : null);
-      if (extPaused !== null) {
-        state.backendPaused = extPaused;
-        if (state.streamState !== 'REPLAY') {
-          state.streamState = extPaused ? 'FROZEN' : 'LIVE';
-          updateStreamBadge();
-        }
-        updateAboutDiagnostics();
-      }
+      acceptHostPause(extPaused);
     });
 
     Bridge.on('autostart.changed', (msg) => {
+      autoStartRevision++;
       const nextObj = msg?.autoStartStatus || msg?.autoStart || msg?.data;
       if (nextObj && typeof nextObj === 'object') {
         state.autoStart = nextObj;
@@ -9711,24 +11332,42 @@
       }
     });
 
+    Bridge.on('window.closeCheck', msg => {
+      if (!state.lifecyclePaused) leaveGuard().request(msg);
+    });
+    Bridge.on('window.closeCancel', msg => draftGuard?.cancel(msg.id));
+
+    function retireNetworkView(msg) {
+      if (!drawerNetwork.retire(msg.focusEpoch) || govReplay()) return;
+      // Clear the dormant DOM before WebView can present it on restore.
+      patchDrawerNetLive(state.selectedProc, state.snapshot);
+    }
+    Bridge.on('network.retired', retireNetworkView);
     const onLifecycle = (msg) => {
+      pendingHideReport = null;
       state.lifecyclePaused = msg.state === 'paused';
       if (state.lifecyclePaused) {
-        Portal.closeAllPopups({ restoreFocus: false });
+        retireNetworkView(msg);
+        cancelNetAdapterScroll();
+        adapterFold?.cancel();
+        cancelAboutScroll();
+        draftGuard?.cancel();
+        resumePopupFocus = Portal.closeAllPopups({ deferFocus: true });
         flushPendingWorkspacePatch();
         Object.values(tables).forEach(t => t?.flushPersist?.());
         stopOverviewAnimRaf();
         clearServiceRefreshTimers();
-      } else {
-        if (typeof msg.isPaused === 'boolean') {
-          state.backendPaused = msg.isPaused;
-          if (state.streamState !== 'REPLAY') {
-            state.streamState = msg.isPaused ? 'FROZEN' : 'LIVE';
-            updateStreamBadge();
-          }
+        // Report the draft bit even if the host message beat visibilitychange.
+        // A later visibility update must refer to the same edit snapshot.
+        if (msg.suspensionId) {
+          const hasEdits = pendingEditLabels().length !== 0;
+          reportSuspension({ id: msg.suspensionId, hasEdits });
         }
+      } else {
+        acceptHostPause(msg.isPaused);
         redrawEventDrivenCanvases();
         wake3D({ sync: true, forceText: true });
+        restorePopupFocus();
       }
     };
     Bridge.on('lifecycle', onLifecycle);
@@ -9743,1600 +11382,67 @@
     Bridge.on('systemThemeChanged', onSystemThemeChanged);
     Bridge.on('host.themeChanged', onSystemThemeChanged);
 
-    Bridge.on('focusProcess', (msg) => {
-      switchView('overview');
-      if (msg && msg.pid > 0) {
-        openProcessByPid(msg.pid, msg.createTime || '', msg.name || '');
+    Bridge.on('focusLoad', async msg => {
+      const timestamp = Number(msg?.timestampMs);
+      if (!Number.isSafeInteger(timestamp) || timestamp <= 0) return;
+      const seq = ++trayTargetSeq;
+      closeCmdPalette();
+      shortcutSheet?.close();
+      // A reused browser may have been hidden throughout the incident.
+      // Refresh the ring, preserving its view, pause state and filters.
+      const reply = await syncHostViewState();
+      // Closing C29 leaves an inert visual clone while its exit motion plays.
+      if (seq !== trayTargetSeq || document.querySelector('dialog[open]:not(#reviewDialog):not(.lx-exit-visual)')) return;
+      if (!reply?.ok) return showToast('未能取得最新采样，请稍后再试。', 'warn');
+      updateHistoryTools.openFromStatus(document.activeElement, timestamp);
+    });
+    Bridge.on('focusProcess', async msg => {
+      const seq = ++trayTargetSeq;
+      // When reusing a suspended browser, the requested live instance wins
+      // over a previous search or review. Ordinary reopens keep that context.
+      await Promise.resolve();
+      if (seq !== trayTargetSeq) return;
+      if (msg?.pid === 0) return openProcessByPid(0);
+      const ct = instanceTime(msg?.createTime);
+      if (!Number.isSafeInteger(msg?.pid) || msg.pid < 1 || !ct)
+        return showToast('未能确认快览中该进程的创建时间，请重新选择。', 'info');
+      closeCmdPalette();
+      shortcutSheet?.close();
+      updateHistoryTools?.closeReview();
+      if (govReplay()) {
+        if (state.selectedKey) closeInspectorDrawer(false, true);
+        if (state.streamState === 'REPLAY') await exitReplay();
+        else await syncHostViewState();
+        if (seq !== trayTargetSeq || govReplay()) return;
       }
+      const switched = state.activeView !== 'overview';
+      if (switched) switchView('overview', { deferProjection: true });
+      // The drawer sends the complete view and selection together. If the
+      // target has already exited, still tell the host about the new view.
+      const opened = openProcessByPid(msg.pid, ct, msg.name || '', null, { tab:'overview' });
+      if (switched && !opened) syncHostViewState();
     });
 
-    // ---------- Offscreen Self-Check Hooks (Program.cs --verify-offscreen) ----------
-    const waitTwoFrames = async () => {
-      await Promise.resolve();
-      void document.documentElement.offsetHeight;
-    };
-
-    async function verifyAntiJumpImpl() {
-      if (state.activeView !== 'overview') switchView('overview');
-      const thead = document.querySelector('#procTable thead');
-      const scrollEl = document.getElementById('procTableScroll');
-      const searchInput = document.getElementById('procSearch');
-      if (!thead || !scrollEl || !searchInput) {
-        return { ok: false, error: 'missing process table elements' };
-      }
-
-      const prevSearch = state.search;
-      const prevCategory = state.category;
-      const headerTops = [];
-      const rowCounts = [];
-      const widths = [];
-
-      const record = (label) => {
-        const top = Math.round(thead.getBoundingClientRect().top * 100) / 100;
-        const w = Math.round(scrollEl.clientWidth * 100) / 100;
-        const count = document.getElementById('procTableBody')?.rows.length || 0;
-        headerTops.push({ label, top, width: w });
-        rowCounts.push({ label, count });
-        widths.push(w);
-      };
-
-      const applySearchAndWait = async (q) => {
-        state.search = q;
-        searchInput.value = q;
-        testHookStep = 'antiJump:apply:' + q;
-        if (Bridge.hasHost()) {
-          await syncHostViewState({ resetStabilizer: true, pinnedKeys: [] });
-        } else if (state.snapshot) {
-          const filtered = {
-            ...state.snapshot,
-            processes: (state.snapshot.processes || []).filter(p => !q || p.name.toLowerCase().includes(q.toLowerCase()))
-          };
-          patchProcessTable(filtered);
-        }
-        await waitTwoFrames();
-      };
-
-      try {
-        await applySearchAndWait('');
-        record('all');
-
-        const procs = state.snapshot?.processes || [];
-        const rareSample = procs[Math.min(1, procs.length - 1)]?.name || 'System';
-        await applySearchAndWait(rareSample);
-        record('rare');
-
-        await applySearchAndWait('__CORESPEC_NO_SUCH_PROCESS_9999__');
-        record('zero');
-
-        await applySearchAndWait('');
-        record('restored');
-      } finally {
-        state.search = prevSearch;
-        state.category = prevCategory;
-        searchInput.value = prevSearch;
-        testHookStep = 'antiJump:restore';
-        if (Bridge.hasHost()) {
-          await syncHostViewState({ resetStabilizer: true, pinnedKeys: [] });
-        } else if (state.snapshot) {
-          patchProcessTable(state.snapshot);
-        }
-      }
-
-      const baseTop = headerTops[0]?.top ?? 0;
-      const baseW = widths[0] ?? 0;
-      const maxDeltaPx = headerTops.reduce((m, x) => Math.max(m, Math.abs(x.top - baseTop)), 0);
-      const maxWidthDeltaPx = widths.reduce((m, w) => Math.max(m, Math.abs(w - baseW)), 0);
-
-      return {
-        ok: maxDeltaPx <= 0.5 && maxWidthDeltaPx <= 1,
-        maxDeltaPx,
-        maxWidthDeltaPx,
-        headerTops,
-        rowCounts
-      };
-    }
-
-    async function verifyP0Control64BitImpl(targetPid, expectedCtStr) {
-      const expectedRaw = String(expectedCtStr ?? '').trim();
-      const expectedNorm = normalizeCreateTime(expectedCtStr);
-      const searchEl = document.getElementById('procSearch');
-      const prevSearch = state.search || '';
-      const prevSearchInputVal = searchEl ? searchEl.value : '';
-      let didSearchPid = false;
-
-      let procs = state.snapshot?.processes || [];
-      let proc = procs.find(p => p.pid === targetPid && (!expectedNorm || normalizeCreateTime(p.createTime) === expectedNorm));
-      try {
-        if (!proc && Bridge.hasHost() && targetPid > 0) {
-          testHookStep = 'p0:findByPid';
-          didSearchPid = true;
-          const findRes = await Bridge.invoke('view.state', {
-            activeView: state.activeView,
-            sortBy: state.sortBy,
-            sortDesc: state.sortDesc,
-            search: String(targetPid),
-            category: 'all',
-            resetStabilizer: true,
-            pinnedKeys: []
-          });
-          procs = findRes?.data?.processes || [];
-          proc = procs.find(p => p.pid === targetPid && (!expectedNorm || normalizeCreateTime(p.createTime) === expectedNorm));
-        }
-
-        const actualCt = proc ? normalizeCreateTime(proc.createTime) : '';
-        const rawTypeOk = proc ? typeof proc.createTime === 'string' : false;
-        const ctExactMatch = Boolean(proc) && (!expectedRaw || proc.createTime === expectedRaw) && actualCt === expectedNorm;
-        const bigIntRoundtrip = expectedNorm ? (parseBigIntSafe(expectedNorm).toString() === expectedNorm) : true;
-        const procName = proc?.name || 'CoreSpec.TestTarget.exe';
-
-        let pidReusedCount = 0;
-        const track = (name, r) => {
-          if (r && r.errorCode === 'PID_REUSED') pidReusedCount++;
-          return {
-            name,
-            ok: Boolean(r && r.ok === true),
-            errorCode: r?.errorCode || '',
-            message: r?.message || ''
-          };
-        };
-
-        const steps = {};
-        let inspectCt = '';
-        if (Bridge.hasHost() && targetPid > 0) {
-          const basePayload = { pid: targetPid, createTime: expectedNorm, name: procName };
-
-          testHookStep = 'p0:inspect';
-          const rInspect = await Bridge.invoke('process.inspect', { pid: targetPid, createTime: expectedNorm });
-          inspectCt = normalizeCreateTime(rInspect?.data?.createTime);
-          steps.inspect = track('inspect', rInspect);
-
-          testHookStep = 'p0:setPriority';
-          const rPrio = await Bridge.invoke('process.setPriority', { ...basePayload, level: 'below_normal' });
-          steps.setPriority = track('setPriority', rPrio);
-
-          testHookStep = 'p0:setAffinity';
-          const rAff = await Bridge.invoke('process.setAffinity', { ...basePayload, mask: '1' });
-          steps.setAffinity = track('setAffinity', rAff);
-
-          testHookStep = 'p0:ecoOn';
-          const rEcoOn = await Bridge.invoke('process.setEcoMode', { ...basePayload, enable: true });
-          steps.setEcoModeOn = track('setEcoModeOn', rEcoOn);
-
-          testHookStep = 'p0:ecoOff';
-          const rEcoOff = await Bridge.invoke('process.setEcoMode', { ...basePayload, enable: false });
-          steps.setEcoModeOff = track('setEcoModeOff', rEcoOff);
-
-          testHookStep = 'p0:suspend';
-          const rSusp = await Bridge.invoke('process.suspend', basePayload);
-          steps.suspend = track('suspend', rSusp);
-
-          testHookStep = 'p0:resume';
-          const rRes = await Bridge.invoke('process.resume', basePayload);
-          steps.resume = track('resume', rRes);
-        } else {
-          steps.inspect = { name: 'inspect', ok: ctExactMatch, errorCode: '', message: 'mock' };
-          steps.setPriority = { name: 'setPriority', ok: true, errorCode: '', message: 'mock' };
-          steps.setAffinity = { name: 'setAffinity', ok: true, errorCode: '', message: 'mock' };
-          steps.setEcoModeOn = { name: 'setEcoModeOn', ok: true, errorCode: '', message: 'mock' };
-          steps.setEcoModeOff = { name: 'setEcoModeOff', ok: true, errorCode: '', message: 'mock' };
-          steps.suspend = { name: 'suspend', ok: true, errorCode: '', message: 'mock' };
-          steps.resume = { name: 'resume', ok: true, errorCode: '', message: 'mock' };
-          inspectCt = actualCt;
-        }
-
-        const stepList = Object.values(steps);
-        const allStepsOk = stepList.length === 7 && stepList.every(s => s.ok === true);
-        const inspectOk = Boolean(steps.inspect?.ok);
-        const ok = ctExactMatch && rawTypeOk && bigIntRoundtrip && allStepsOk && pidReusedCount === 0 && (!expectedNorm || inspectCt === expectedNorm);
-
-        return {
-          ok,
-          pid: targetPid,
-          expectedCtStr: expectedNorm,
-          actualCreateTime: actualCt,
-          inspectCt,
-          rawTypeOk,
-          bigIntRoundtrip,
-          inspectOk,
-          allStepsOk,
-          pidReusedCount,
-          steps
-        };
-      } finally {
-        if (didSearchPid || state.search !== '' || (searchEl && searchEl.value !== '')) {
-          state.search = prevSearch === String(targetPid) ? '' : prevSearch;
-          if (searchEl) searchEl.value = prevSearchInputVal === String(targetPid) ? '' : prevSearchInputVal;
-          if (Bridge.hasHost()) {
-            await syncHostViewState({ resetStabilizer: true, pinnedKeys: [] });
-          }
-        }
-      }
-    }
-
-    function verifyZeroClippingImpl() {
-      const vw = window.innerWidth || document.documentElement.clientWidth || 0;
-      const vh = window.innerHeight || document.documentElement.clientHeight || 0;
-      const failures = [];
-      let checkedCount = 0;
-
-      const selectors = [
-        '.topbar',
-        '.topbar :is(button, input, select, .lx-combobox, .seg-group, .pill-chip, summary, [tabindex]:not([tabindex="-1"]))',
-        '.nav-rail :is(button, summary, [tabindex]:not([tabindex="-1"]))',
-        '.view-section.active :is(button, input, select, .lx-combobox, .seg-group, .pill-chip, .card-head, .deck-toolbar, .kv-box, .hw-gpu-footnote, summary, [tabindex]:not([tabindex="-1"]))'
-      ].join(',');
-
-      const uniqueNodes = Array.from(new Set(document.querySelectorAll(selectors)));
-      const nodes = uniqueNodes.filter(el => {
-        if (!el || el.hidden || el.disabled) return false;
-        if (el.matches('[data-allow-ellipsis="true"]')) return false;
-        if (el.closest('[hidden]') || el.closest('.table-empty-state[hidden]') || el.closest('[data-allow-ellipsis="true"]')) return false;
-        const cs = getComputedStyle(el);
-        if (cs.display === 'none' || cs.visibility === 'hidden') return false;
-        const r = el.getBoundingClientRect();
-        if (r.width <= 0 || r.height <= 0) return false;
-        if (r.bottom <= 0 || r.top >= vh || r.right <= 0 || r.left >= vw) return false;
-        // Skip items scrolled completely outside an intermediate overflow:auto|scroll scrollport
-        for (let p = el.parentElement; p && p !== document.documentElement; p = p.parentElement) {
-          const pcs = getComputedStyle(p);
-          const pr = p.getBoundingClientRect();
-          if ((pcs.overflowY === 'auto' || pcs.overflowY === 'scroll') &&
-              (r.bottom <= pr.top + 1 || r.top >= pr.bottom - 1)) {
-            return false;
-          }
-          if ((pcs.overflowX === 'auto' || pcs.overflowX === 'scroll') &&
-              (r.right <= pr.left + 1 || r.left >= pr.right - 1)) {
-            return false;
-          }
-        }
-        return true;
-      });
-
-      const prevFocused = document.activeElement;
-      try {
-        for (const el of nodes) {
-          checkedCount++;
-          const r = el.getBoundingClientRect();
-
-          let ext = 0;
-          if (el.matches('input, button, select, summary, .lx-combobox, .pill-chip, [tabindex]:not([tabindex="-1"])')) {
-            try {
-              el.focus({ preventScroll: true });
-            } catch (_) {}
-            const fcs = getComputedStyle(el);
-            ext = (fcs.outlineStyle && fcs.outlineStyle !== 'none')
-              ? Math.max(0, (parseFloat(fcs.outlineWidth) || 0) + (parseFloat(fcs.outlineOffset) || 0))
-              : 0;
-          }
-
-          if ((el.tagName === 'INPUT' || el.classList.contains('collapsed-metric-btn')) && el.clientHeight > 0 && el.scrollHeight > el.clientHeight + 2) {
-            failures.push({ id: el.id || el.className, reason: 'selfScrollHeightClip', scrollH: el.scrollHeight, clientH: el.clientHeight });
-          }
-
-          let checkX = true;
-          let checkY = true;
-          for (let p = el.parentElement; p && p !== document.documentElement; p = p.parentElement) {
-            const pcs = getComputedStyle(p);
-            const pr = p.getBoundingClientRect();
-            const ox = pcs.overflowX;
-            const oy = pcs.overflowY;
-
-            if (checkX && (ox === 'auto' || ox === 'scroll')) checkX = false;
-            if (checkY && (oy === 'auto' || oy === 'scroll')) checkY = false;
-
-            if (checkX && (ox === 'hidden' || ox === 'clip')) {
-              if (r.left - ext < pr.left - 1 || r.right + ext > pr.right + 1) {
-                failures.push({
-                  id: el.id || el.className,
-                  ancestor: p.id || p.className,
-                  axis: 'x',
-                  ext,
-                  elRect: [Math.round(r.left - ext), Math.round(r.right + ext)],
-                  ancRect: [Math.round(pr.left), Math.round(pr.right)]
-                });
-              }
-            }
-            if (checkY && (oy === 'hidden' || oy === 'clip')) {
-              if (r.top - ext < pr.top - 1 || r.bottom + ext > pr.bottom + 1) {
-                failures.push({
-                  id: el.id || el.className,
-                  ancestor: p.id || p.className,
-                  axis: 'y',
-                  ext,
-                  elRect: [Math.round(r.top - ext), Math.round(r.bottom + ext)],
-                  ancRect: [Math.round(pr.top), Math.round(pr.bottom)]
-                });
-              }
-            }
-            if (!checkX && !checkY) break;
-          }
-        }
-      } finally {
-        try {
-          if (prevFocused && prevFocused !== document.body && typeof prevFocused.focus === 'function') {
-            prevFocused.focus({ preventScroll: true });
-          } else if (document.activeElement && document.activeElement !== document.body && typeof document.activeElement.blur === 'function') {
-            document.activeElement.blur();
-          }
-        } catch (_) {}
-      }
-
-      return { ok: failures.length === 0, checkedCount, failures: failures.slice(0, 12) };
-    }
-
-    async function verifyTablePersistenceImpl() {
-      const ctrl = tables.process;
-      if (!ctrl) return { ok: false, error: 'missing process table controller' };
-
-      const origPref = ctrl.getPref();
-      const targetWidth = 84;
-      let persisted = false;
-      let dragIsolationOk = false;
-      let siblingMaxDeltaPx = 999;
-
-      try {
-        ctrl.setColumnWidth('pid', targetWidth, { skipPersist: true });
-      ctrl.setColumnVisible('spark', true, { skipPersist: true });
-      ctrl.setColumnVisible('ruleBadge', true, { skipPersist: true });
-        ctrl.moveColumn('mem', 3, { skipPersist: true });
-        ctrl.setSortState('mem', true, { persist: false });
-
-        testHookStep = 'tablePersist:save1';
-        const prefAfter = ctrl.flushPersist();
-        const res = await persistTablePref('process', prefAfter);
-        testHookStep = 'tablePersist:save1Done';
-      persisted = Boolean(res?.ok || !Bridge.hasHost()) && prefAfter.columns.some(c => c.id === 'ruleBadge' && c.visible);
-
-        const resizedCol = prefAfter.columns.find(c => c.id === 'pid');
-        const reorderedIds = ctrl.getVisibleColumns().map(c => c.id);
-
-        // .col-filler sibling isolation test on hwCores
-        const prevView = state.activeView;
-        const prevHwSubTab = state.hwSubTab;
-        const hwCtrl = tables.hwCores;
-        if (hwCtrl) {
-          const origHwPref = hwCtrl.getPref();
-          try {
-            switchView('hardware', { skipSave: true });
-            setHardwareSubTab('cpu', { skipSave: true });
-            void document.documentElement.offsetWidth;
-            hwCtrl.applyColWidths();
-            await waitTwoFrames();
-            const vis = hwCtrl.getVisibleColumns();
-            const targetIdx = Math.min(2, vis.length - 1);
-            const targetCol = vis[targetIdx];
-            const measureThs = () => vis.map(c => {
-              const th = hwCtrl.headRowEl?.querySelector(`th[data-col-id="${c.id}"]`);
-              return th ? Math.round(th.getBoundingClientRect().width) : 0;
-            });
-            const beforeW = measureThs();
-            const beforeSum = beforeW.reduce((a, b) => a + b, 0);
-            hwCtrl._freezeRenderedWidths();
-            hwCtrl.setColumnWidth(targetCol.id, beforeW[targetIdx] + 24, { skipPersist: true });
-            await waitTwoFrames();
-            const afterW = measureThs();
-            const afterSum = afterW.reduce((a, b) => a + b, 0);
-
-            siblingMaxDeltaPx = 0;
-            for (let i = 0; i < vis.length; i++) {
-              if (i === targetIdx) continue;
-              siblingMaxDeltaPx = Math.max(siblingMaxDeltaPx, Math.abs(afterW[i] - beforeW[i]));
-            }
-            const deltaTarget = afterW[targetIdx] - beforeW[targetIdx];
-            dragIsolationOk = siblingMaxDeltaPx === 0 && Math.abs(deltaTarget - 24) <= 1 && Math.abs((afterSum - beforeSum) - 24) <= 1;
-          } finally {
-            hwCtrl.applyPref(origHwPref, { silent: true });
-            setHardwareSubTab(prevHwSubTab, { skipSave: true });
-            if (prevView !== 'hardware') switchView(prevView, { skipSave: true });
-            await waitTwoFrames();
-          }
-        }
-
-        // Restore original pref cleanly
-        ctrl.applyPref(origPref);
-        await persistTablePref('process', ctrl.getPref());
-
-        return {
-          ok: Boolean(resizedCol && resizedCol.widthPx === targetWidth && persisted && dragIsolationOk),
-          resizedWidth: resizedCol?.widthPx ?? 0,
-          reorderedIds,
-          sortBy: prefAfter.sortBy,
-          persisted,
-          dragIsolationOk,
-          siblingMaxDeltaPx
-        };
-      } catch (err) {
-        ctrl.applyPref(origPref);
-        return { ok: false, error: String(err) };
-      }
-    }
-
-    async function verifyNetReplayImpl() {
-      if (state.activeView !== 'overview') switchView('overview');
-      const netBtn = document.querySelector('#timelineMetricSeg [data-metric="net"]');
-      if (netBtn) netBtn.click();
-
-      const timelineCount = state.snapshot?.timeline?.length || 0;
-      let replayModeActive = false;
-
-      if (timelineCount >= 2) {
-        testHookStep = 'netReplay:enter';
-        await enterReplay(1);
-        await waitTwoFrames();
-        const shellMode = document.getElementById('appShell')?.getAttribute('data-stream-mode');
-        replayModeActive = shellMode === 'replay' && state.streamState === 'REPLAY';
-        testHookStep = 'netReplay:exit';
-        await exitReplay({ resumeLive: true });
-        await waitTwoFrames();
-      } else {
-        replayModeActive = true; // Not enough ticks yet (<2) in short mock/cold run
-      }
-
-      const cpuBtn = document.querySelector('#timelineMetricSeg [data-metric="cpu"]');
-      if (cpuBtn) cpuBtn.click();
-
-      return {
-        ok: replayModeActive && state.streamState === 'LIVE',
-        metric: 'net',
-        replayModeActive,
-        timelineCount,
-        restoredLive: state.streamState === 'LIVE'
-      };
-    }
-
-    function verifyTopbarNoOverflowImpl() {
-      const topbar = document.querySelector('.topbar');
-      const privBtn = document.getElementById('btnPrivilegePill');
-      const statusPill = document.getElementById('streamStatusPill');
-      const suspPill = document.getElementById('btnSuspendedPill');
-      if (!topbar || !privBtn) {
-        return { ok: false, error: 'missing topbar or privilege pill' };
-      }
-
-      const viewportW = window.innerWidth || document.documentElement.clientWidth || 0;
-      const scrollWidth = Math.ceil(topbar.scrollWidth);
-      const clientWidth = Math.ceil(topbar.clientWidth);
-
-      const prevSuspHidden = suspPill ? suspPill.hidden : true;
-      const prevSuspCount = document.getElementById('suspendedPillCount')?.textContent;
-      const prevStatusText = statusPill ? statusPill.textContent : '';
-      const prevStatusClass = statusPill ? statusPill.className : '';
-      const privIconEl = privBtn.querySelector('.priv-pill-icon');
-      const privLabelEl = privBtn.querySelector('.priv-pill-label');
-      const prevPrivClass = privBtn.className;
-      const prevPrivDisabled = privBtn.disabled;
-      const prevPrivBusy = privBtn.getAttribute('aria-busy');
-      const prevPrivIcon = privIconEl ? privIconEl.innerHTML : '';
-      const prevPrivLabel = privLabelEl ? privLabelEl.textContent : '';
-
-      try {
-        // Inject worst-case concurrent topbar state: suspended count + 0.25s live pill + standard privilege pill
-        if (suspPill) {
-          suspPill.hidden = false;
-          setText('suspendedPillCount', '12');
-        }
-        if (statusPill) {
-          statusPill.className = 'status-pill live mono';
-          statusPill.textContent = '● 实时 · 0.25s ▾';
-        }
-        privBtn.className = 'priv-pill standard';
-        privBtn.disabled = false;
-        privBtn.setAttribute('aria-busy', 'false');
-        if (privIconEl) privIconEl.innerHTML = SHIELD_HOLLOW_SVG;
-        if (privLabelEl) privLabelEl.textContent = '切换管理员';
-
-        void topbar.offsetWidth;
-        const topRect = topbar.getBoundingClientRect();
-        const worstScrollW = Math.ceil(topbar.scrollWidth);
-        const worstClientW = Math.ceil(topbar.clientWidth);
-        const worstCaseOk = worstScrollW <= worstClientW;
-
-        const privRect = privBtn.getBoundingClientRect();
-        const privPillHeight = Math.round(privRect.height * 100) / 100;
-
-        const candidates = Array.from(new Set([
-          document.querySelector('.brand-group'),
-          ...Array.from(document.querySelectorAll('.topbar-mid > *, .topbar-actions > *')),
-          ...Array.from(document.querySelectorAll('.topbar button, .topbar .seg-btn'))
-        ])).filter(el => {
-          if (!el || el.hidden) return false;
-          const cs = getComputedStyle(el);
-          if (cs.display === 'none' || cs.visibility === 'hidden') return false;
-          const r = el.getBoundingClientRect();
-          return r.width > 0 && r.height > 0;
-        });
-
-        const firstTop = privRect.height > 0 ? privRect.top : (candidates[0]?.getBoundingClientRect().top ?? 0);
-        let wrappedCount = 0;
-        const wrappedItems = [];
-        const clippedItems = [];
-        let maxItemHeight = 0;
-
-        for (const el of candidates) {
-          const r = el.getBoundingClientRect();
-          maxItemHeight = Math.max(maxItemHeight, Math.round(r.height * 100) / 100);
-          if (r.height > 36) {
-            clippedItems.push({ id: el.id || el.className, reason: 'heightGt36', h: r.height });
-          }
-          if (Math.abs(r.top - firstTop) > 4) {
-            wrappedCount++;
-            wrappedItems.push({ id: el.id || el.className, top: r.top, firstTop });
-          }
-          if (r.left < topRect.left - 0.5 || r.right > topRect.right + 0.5) {
-            clippedItems.push({ id: el.id || el.className, reason: 'horizBound', l: r.left, r: r.right, tl: topRect.left, tr: topRect.right });
-          }
-        }
-
-        const brandEl = document.querySelector('.brand-group');
-        const midEl = document.querySelector('.topbar-mid');
-        const actionsEl = document.querySelector('.topbar-actions');
-        const freeGapPx = (brandEl && midEl && actionsEl)
-          ? Math.round((midEl.getBoundingClientRect().left - brandEl.getBoundingClientRect().right) +
-              (actionsEl.getBoundingClientRect().left - midEl.getBoundingClientRect().right))
-          : (worstClientW - worstScrollW);
-
-        const viewMenuBtn = document.getElementById('btnTopViewMenu');
-        const viewMenuDisplay = viewMenuBtn ? getComputedStyle(viewMenuBtn).display : 'none';
-        const viewMenuRuleOk = viewportW > 1260 ? viewMenuDisplay === 'none' : viewMenuDisplay !== 'none';
-
-        const ok = scrollWidth <= clientWidth &&
-          worstCaseOk &&
-          freeGapPx >= 0 &&
-          wrappedCount === 0 &&
-          clippedItems.length === 0 &&
-          maxItemHeight <= 36 &&
-          Math.abs(privPillHeight - 30) <= 0.5 &&
-          viewMenuRuleOk;
-
-        return {
-          ok,
-          viewportW,
-          scrollWidth,
-          clientWidth,
-          worstScrollW,
-          worstClientW,
-          marginPx: worstClientW - worstScrollW,
-          freeGapPx,
-          worstCaseOk,
-          privPillHeight,
-          maxItemHeight,
-          wrappedCount,
-          wrappedItems,
-          clippedItems,
-          viewMenuDisplay,
-          viewMenuRuleOk
-        };
-      } finally {
-        if (suspPill) {
-          suspPill.hidden = prevSuspHidden;
-          if (prevSuspCount !== undefined) setText('suspendedPillCount', prevSuspCount);
-        }
-        if (statusPill) {
-          statusPill.className = prevStatusClass;
-          statusPill.textContent = prevStatusText;
-        }
-        privBtn.className = prevPrivClass;
-        privBtn.disabled = prevPrivDisabled;
-        if (prevPrivBusy !== null) privBtn.setAttribute('aria-busy', prevPrivBusy);
-        else privBtn.removeAttribute('aria-busy');
-        if (privIconEl) privIconEl.innerHTML = prevPrivIcon;
-        if (privLabelEl) privLabelEl.textContent = prevPrivLabel;
-      }
-    }
-
-    async function verifyWorkspaceStateRoundtripImpl() {
-      const oldMetric = state.timelineMetric;
-      const oldSearch = state.search;
-      const oldAbout = state.aboutTechExpanded;
-    const oldGov = state.govSubTab;
-    const checkGov = oldGov === 'logs' ? 'rules' : 'logs';
-      testHookStep = 'ws:save';
-      const resSave = await saveWorkspacePatch({
-      governanceSubTab: checkGov,
-        timelineMetric: 'net',
-        processSearch: 'ws_check',
-        aboutTechExpanded: true
-      }, { immediate: true });
-      testHookStep = 'ws:restore';
-      const resRestore = await saveWorkspacePatch({
-      governanceSubTab: oldGov,
-        timelineMetric: oldMetric,
-        processSearch: oldSearch,
-        aboutTechExpanded: oldAbout
-      }, { immediate: true });
-      return {
-      ok: !Bridge.hasHost() || Boolean(resSave?.ok && resRestore?.ok &&
-        resSave.data?.governanceSubTab === checkGov && resRestore.data?.governanceSubTab === oldGov),
-        saved: Boolean(resSave?.ok),
-        restored: Boolean(resRestore?.ok)
-      };
-    }
-
-    async function verifyLiveSamplingFrequencySwitchImpl() {
-      const stats = window.__coreSpecLiveStats || {
-        fullCount: 0,
-        fastCount: 0,
-        lastFullSeq: 0,
-        lastFastSeq: 0,
-        errors: 0,
-        lastError: ''
-      };
-      const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
-      const prevView = state.activeView;
-      const results = [];
-
-      try {
-        if (state.streamState === 'REPLAY') {
-          testHookStep = 'liveSampling:exitReplay';
-          await exitReplay();
-        }
-        if (state.streamState === 'FROZEN') {
-          testHookStep = 'liveSampling:unfreeze';
-          toggleFreeze();
-          await sleep(80);
-        }
-        if (state.activeView !== 'overview') {
-          testHookStep = 'liveSampling:switchOverview';
-          switchView('overview', { skipSave: true });
-          await waitTwoFrames();
-        }
-
-        const steps = [
-          { ms: 100, waitMs: 900, minFastDelta: 3, minFullDelta: 1 },
-          { ms: 250, waitMs: 900, minFastDelta: 2, minFullDelta: 1 },
-          { ms: 500, waitMs: 1200, minFastDelta: 0, minFullDelta: 1 },
-          { ms: 1000, waitMs: 1400, minFastDelta: 0, minFullDelta: 1 }
-        ];
-
-        let allPassed = true;
-        const errorsBefore = stats.errors || 0;
-
-        for (const step of steps) {
-          testHookStep = `liveSampling:set:${step.ms}`;
-          const saveRes = await saveSettingsPatch({ sampleIntervalMs: step.ms }, { silent: true });
-          const saveOk = Boolean(!Bridge.hasHost() || (saveRes && saveRes.ok));
-
-          const startFull = stats.fullCount;
-          const startFast = stats.fastCount;
-          const startFullSeq = stats.lastFullSeq;
-          const startFastSeq = stats.lastFastSeq;
-
-          testHookStep = `liveSampling:wait:${step.ms}`;
-          await sleep(step.waitMs);
-          await waitTwoFrames();
-
-          const fullDelta = stats.fullCount - startFull;
-          const fastDelta = stats.fastCount - startFast;
-          const endFullSeq = stats.lastFullSeq;
-          const endFastSeq = stats.lastFastSeq;
-          const kpiCpuText = (document.getElementById('kpiCpuTime')?.textContent || '').trim();
-          const kpiValid = /^\d+(\.\d+)?%$/.test(kpiCpuText);
-          const pillText = (document.getElementById('streamStatusPill')?.textContent || '').trim();
-          const pillOk = pillText.includes(fmtSampleIntervalLabel(step.ms));
-          const fullSeqOk = endFullSeq > startFullSeq;
-          const fastSeqOk = step.minFastDelta > 0 ? endFastSeq > startFastSeq : true;
-
-          const stepOk =
-            saveOk &&
-            fullDelta >= step.minFullDelta &&
-            fastDelta >= step.minFastDelta &&
-            fullSeqOk &&
-            fastSeqOk &&
-            kpiValid &&
-            pillOk &&
-            (stats.errors || 0) === errorsBefore;
-
-          if (!stepOk) allPassed = false;
-          results.push({
-            ms: step.ms,
-            waitMs: step.waitMs,
-            saveOk,
-            fullDelta,
-            fastDelta,
-            startFullSeq,
-            endFullSeq,
-            startFastSeq,
-            endFastSeq,
-            kpiCpuText,
-            kpiValid,
-            pillText,
-            pillOk,
-            ok: stepOk
-          });
-        }
-
-        return {
-          ok: allPassed && (stats.errors || 0) === errorsBefore,
-          errors: (stats.errors || 0) - errorsBefore,
-          lastError: stats.lastError || '',
-          steps: results,
-          liveStats: { ...stats }
-        };
-      } finally {
-        testHookStep = 'liveSampling:restore';
-        try {
-          await saveSettingsPatch({ sampleIntervalMs: 1000 }, { silent: true });
-        } catch (_) {}
-        if (prevView && prevView !== 'overview') {
-          switchView(prevView, { skipSave: true });
-        }
-      }
-    }
-
-    let testHookStep = 'init';
-    let testHookChain = Promise.resolve();
-    const runSerializedTest = (name, fn, timeoutMs = 3000) => {
-      const exec = () => {
-        const started = performance.now();
-        testHookStep = `${name}:start`;
-        let timer = 0;
-        return Promise.race([
-          Promise.resolve().then(() => fn()),
-          new Promise(resolve => {
-            timer = setTimeout(() => {
-              resolve({
-                ok: false,
-                error: `timeout:${name}`,
-                lastStep: testHookStep,
-                elapsedMs: Math.round(performance.now() - started)
-              });
-            }, timeoutMs);
-          })
-        ]).finally(() => clearTimeout(timer));
-      };
-      const next = testHookChain.then(exec, exec);
-      testHookChain = next.catch(() => {});
-      return next;
-    };
-
-    function verifyHorizontalScrollbarAutoHideImpl() {
-      const violations = [];
-      let checkedContainers = 0;
-      let maxOverflowPx = 0;
-      const prevView = state.activeView;
-      const prevHwSubTab = state.hwSubTab;
-      const prevGovSubTab = state.govSubTab;
-      const prevStartupSubTab = state.startupSubTab;
-      const viewsToCheck = ['overview', 'hardware', 'network', 'startup', 'governance', 'settings'];
-      const viewsChecked = [];
-      const checkedIds = new Set();
-
-      const assertNoHorizontalScrollbar = (el, viewName) => {
-        const cs = getComputedStyle(el);
-        const borderY = (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
-        const overflowPx = Math.max(0, Math.round((el.scrollWidth - el.clientWidth) * 100) / 100);
-        const horizBarPx = Math.max(0, Math.round((el.offsetHeight - el.clientHeight - borderY) * 100) / 100);
-        maxOverflowPx = Math.max(maxOverflowPx, overflowPx);
-        const id = el.id || el.className;
-
-        if (el.dataset.xOverflow !== 'false') {
-          violations.push({ view: viewName, id, reason: 'expectedXOverflowFalse', attr: el.dataset.xOverflow, overflowPx });
-        }
-        if (cs.overflowX !== 'hidden') {
-          violations.push({ view: viewName, id, reason: 'expectedOverflowXHidden', overflowX: cs.overflowX });
-        }
-        if (el.scrollWidth > el.clientWidth + 1) {
-          violations.push({ view: viewName, id, reason: 'scrollWidthExceedsClientWidth', scrollW: el.scrollWidth, clientW: el.clientWidth });
-        }
-        if (el.scrollLeft !== 0) {
-          violations.push({ view: viewName, id, reason: 'expectedScrollLeftZero', scrollLeft: el.scrollLeft });
-        }
-        if (horizBarPx > 1) {
-          violations.push({ view: viewName, id, reason: 'scrollbarHeightNonZero', horizBarPx });
-        }
-      };
-
-      let expandToggleOk = false;
-
-      try {
-        for (const viewName of viewsToCheck) {
-          switchView(viewName, { skipSave: true });
-        const subTabs = viewName === 'hardware' ? ['cpu', 'disk']
-          : viewName === 'startup' ? ['startup', 'services']
-          : viewName === 'governance' ? GOV_TABS : [null];
-          let viewAdded = false;
-          for (const subTab of subTabs) {
-          if (viewName === 'governance') setGovSubTab(subTab, { skipSave: true });
-          else if (viewName === 'startup') setStartupSubTab(subTab, { skipRender: true });
-          else if (subTab) setHardwareSubTab(subTab, { skipSave: true });
-            void document.documentElement.offsetWidth;
-            Object.values(tables).forEach(ctrl => {
-              if (ctrl?.scrollEl && ctrl.scrollEl.offsetWidth > 0 && ctrl.scrollEl.offsetHeight > 0) {
-                ctrl.applyColWidths?.();
-              }
-            });
-            void document.documentElement.offsetWidth;
-
-            const activeSec = document.getElementById(`view-${viewName}`);
-            const containers = Array.from((activeSec || document).querySelectorAll('.table-scroll')).filter(el => {
-              if (el.hidden || el.closest('[hidden]')) return false;
-              const cs = getComputedStyle(el);
-              if (cs.display === 'none' || cs.visibility === 'hidden') return false;
-              return el.offsetWidth > 0 && el.offsetHeight > 0;
-            });
-
-            if (containers.length > 0 && !viewAdded) {
-              viewsChecked.push(viewName);
-              viewAdded = true;
-            }
-            for (const el of containers) {
-              const key = el.id || `${viewName}:${checkedContainers}`;
-              if (!checkedIds.has(key)) {
-                checkedIds.add(key);
-                checkedContainers++;
-              }
-              assertNoHorizontalScrollbar(el, viewName);
-            }
-          }
-        }
-
-      if (checkedContainers < 9) {
-        violations.push({ reason: 'expectedAll9TablesCovered', checkedContainers, expected: 9 });
-        }
-
-        switchView('overview', { skipSave: true });
-        void document.documentElement.offsetWidth;
-        tables.process?.applyColWidths?.();
-        void document.documentElement.offsetWidth;
-
-        const candidateCtrl = (tables.process?.scrollEl && tables.process.scrollEl.offsetWidth > 0 ? tables.process : null)
-          || Object.values(tables).find(c =>
-            c?.scrollEl && c.scrollEl.offsetWidth > 0 && c.scrollEl.offsetHeight > 0 && c.scrollEl.dataset.xOverflow === 'false'
-          )
-          || Object.values(tables).find(c => c?.scrollEl && c.scrollEl.offsetWidth > 0 && c.scrollEl.offsetHeight > 0);
-
-        if (candidateCtrl && candidateCtrl.scrollEl) {
-          const el = candidateCtrl.scrollEl;
-          const origPref = candidateCtrl.getPref();
-          const visCols = candidateCtrl.getVisibleColumns();
-          const nonLocked = visCols.filter(c => !c.locked);
-          const targetCol = nonLocked.sort((a, b) => (a.widthPx || 96) - (b.widthPx || 96))[0]
-            || visCols[visCols.length - 1]
-            || visCols[0];
-          if (targetCol) {
-            try {
-              const wideW = Math.max((targetCol.widthPx || 120) + 600, el.clientWidth + 320);
-              candidateCtrl.setColumnWidth(targetCol.id, wideW, { skipPersist: true });
-              void el.offsetWidth;
-              const csExpanded = getComputedStyle(el);
-              el.scrollLeft = 40;
-              const scrolledPx = el.scrollLeft;
-              const expandedTrue = el.dataset.xOverflow === 'true'
-                && el.scrollWidth > el.clientWidth
-                && csExpanded.overflowX === 'auto'
-                && scrolledPx > 0;
-
-              candidateCtrl.applyPref(origPref, { silent: true });
-              void el.offsetWidth;
-              const csRestored = getComputedStyle(el);
-              const borderY = (parseFloat(csRestored.borderTopWidth) || 0) + (parseFloat(csRestored.borderBottomWidth) || 0);
-              const restoredBarPx = Math.max(0, Math.round((el.offsetHeight - el.clientHeight - borderY) * 100) / 100);
-              const restoredFalse = el.dataset.xOverflow === 'false'
-                && el.scrollWidth <= el.clientWidth + 1
-                && el.scrollLeft === 0
-                && restoredBarPx <= 1;
-
-              expandToggleOk = expandedTrue && restoredFalse;
-              if (!expandToggleOk) {
-                violations.push({
-                  id: candidateCtrl.tableId,
-                  reason: 'expandToggleMismatch',
-                  expandedTrue,
-                  scrolledPx,
-                  overflowXExpanded: csExpanded.overflowX,
-                  restoredFalse,
-                  restoredScrollLeft: el.scrollLeft,
-                  restoredBarPx
-                });
-              }
-            } finally {
-              candidateCtrl.applyPref(origPref, { silent: true });
-            }
-          }
-        }
-      } finally {
-      setStartupSubTab(prevStartupSubTab, { skipRender: true });
-      setGovSubTab(prevGovSubTab, { skipSave: true });
-        setHardwareSubTab(prevHwSubTab, { skipSave: true });
-        switchView(prevView, { skipSave: true });
-        Object.values(tables).forEach(ctrl => {
-          if (ctrl?.scrollEl && ctrl.scrollEl.offsetWidth > 0 && ctrl.scrollEl.offsetHeight > 0) {
-            ctrl.applyColWidths?.();
-          }
-        });
-      }
-
-      return {
-      ok: checkedContainers >= 9 && viewsChecked.length === viewsToCheck.length && expandToggleOk && violations.length === 0,
-        checkedContainers,
-        viewsChecked,
-        maxOverflowPx,
-        expandToggleOk,
-        violations
-      };
-    }
-
-    function verifyLatticeAnd01sSmoothnessImpl() {
-      const checks = {};
-      const pal = Viz.getPalette();
-
-      // 1. CoreMatrix3D 10-frame decay keeps peak marker (not hard-clipped) & reducedMotion instant convergence
-      const testCanvas = document.createElement('canvas');
-      testCanvas.width = 480;
-      testCanvas.height = 240;
-      const testLattice = new Viz.CoreMatrix3D(testCanvas, {});
-      // Provide concrete 3D viewport size to detached test canvas so setupCanvas does not fall back to 20x20 (which forces 2D)
-      testLattice._sizeTracker.w = 480;
-      testLattice._sizeTracker.h = 240;
-      testLattice._sizeTracker.ready = true;
-      const highCores = Array.from({ length: 4 }, (_, i) => ({
-        index: i, label: `C${i}`, cluster: i < 2 ? 'P' : 'E',
-        totalPct: 92, userPct: 72, kernelPurePct: 20, dpcPct: 0, isrPct: 0, freqGhz: 4.2, tempC: null
-      }));
-      const lowCores = highCores.map(c => ({ ...c, totalPct: 12, userPct: 10, kernelPurePct: 2 }));
-
-      testLattice.render(highCores, pal, 0.016, false, { dt: 0.016, sync: false, reducedMotion: false, sampleIntervalMs: 100 });
-      let stillNeedsAfter10 = false;
-      for (let f = 0; f < 10; f++) {
-        stillNeedsAfter10 = testLattice.render(lowCores, pal, 0.016, false, { dt: 0.016, sync: false, reducedMotion: false, sampleIntervalMs: 100 });
-      }
-      const sc0 = testLattice.smoothCores[0];
-      // After initial settle at 92%, 10 frames (0.16s < 0.45s hold) must keep sc0.peak pinned strictly at 92 while fading in
-      checks.latticePeakRetained10Frames = Boolean(
-        testLattice._lastRendered2D === false &&
-        sc0 &&
-        Math.abs(sc0.peak - 92) < 0.01 &&
-        sc0.peak > sc0.total + 3 &&
-        sc0.peakAlpha > 0.3 &&
-        stillNeedsAfter10
-      );
-
-      // 1b. Peak hold physics: zero ghost peak on rising bars, smooth catch+dissolve, and natural finite convergence (both 3D & 2D)
-      testLattice.smoothCores.forEach(s => { s.user = 10; s.kernel = 2; s.total = 12; s.peak = 12; s.peakHold = 0.45; s.peakVel = 0; s.peakAlpha = 0; s.lift = 0; });
-      testLattice.render(highCores, pal, 0.016, false, { dt: 0.016, sync: false, reducedMotion: false, sampleIntervalMs: 500 });
-      const noGhostRising3D = testLattice._lastRendered2D === false
-        && Math.abs(testLattice.smoothCores[0].peak - testLattice.smoothCores[0].total) < 0.01
-        && testLattice.smoothCores[0].peakAlpha === 0;
-
-      testLattice.smoothCores.forEach(s => { s.user = 10; s.kernel = 2; s.total = 12; s.peak = 12; s.peakHold = 0.45; s.peakVel = 0; s.peakAlpha = 0; s.lift = 0; });
-      testLattice.render(highCores, pal, 0.016, false, { dt: 0.016, sync: false, reducedMotion: false, compact: true, sampleIntervalMs: 500 });
-      const noGhostRising2D = testLattice._lastRendered2D === true
-        && Math.abs(testLattice.smoothCores[0].peak - testLattice.smoothCores[0].total) < 0.01
-        && testLattice.smoothCores[0].peakAlpha === 0;
-
-      // Natural finite convergence from floating peak (40%) down to settled bar (12%) + gentle dissolve on bar catch (3D & 2D)
-      const midCores = highCores.map(c => ({ ...c, totalPct: 45, userPct: 35, kernelPurePct: 10 }));
-      testLattice.smoothCores.forEach(s => { s.user = 30; s.kernel = 8; s.total = 38; s.peak = 40; s.peakHold = 0.2; s.peakVel = 0; s.peakAlpha = 1.0; s.lift = 0; });
-      // Rising bar catches floating peak (38% -> ~40%+): peakAlpha must dissolve gently (> 0.8), NEVER snap to 0!
-      let catchAlpha3D = 0;
-      for (let f = 0; f < 4; f++) {
-        testLattice.render(midCores, pal, 0.016, false, { dt: 0.016, sync: false, reducedMotion: false, sampleIntervalMs: 500 });
-      }
-      catchAlpha3D = testLattice.smoothCores[0].peakAlpha;
-      const gentleCatch3D = testLattice._lastRendered2D === false && catchAlpha3D > 0.75;
-
-      testLattice.smoothCores.forEach(s => { s.user = 10; s.kernel = 2; s.total = 12; s.peak = 40; s.peakHold = 0.45; s.peakVel = 0; s.peakAlpha = 1.0; s.lift = 0; });
-      let naturalSettled3D = false;
-      for (let f = 0; f < 240; f++) {
-        const more = testLattice.render(lowCores, pal, 0.016, false, { dt: 0.016, sync: false, reducedMotion: false, sampleIntervalMs: 500 });
-        if (!more) { naturalSettled3D = Math.abs(testLattice.smoothCores[0].peak - 12) < 0.01 && testLattice.smoothCores[0].peakAlpha === 0; break; }
-      }
-
-      testLattice.smoothCores.forEach(s => { s.user = 30; s.kernel = 8; s.total = 38; s.peak = 40; s.peakHold = 0.2; s.peakVel = 0; s.peakAlpha = 1.0; s.lift = 0; });
-      for (let f = 0; f < 4; f++) {
-        testLattice.render(midCores, pal, 0.016, false, { dt: 0.016, sync: false, reducedMotion: false, compact: true, sampleIntervalMs: 500 });
-      }
-      const gentleCatch2D = testLattice._lastRendered2D === true && testLattice.smoothCores[0].peakAlpha > 0.75;
-
-      testLattice.smoothCores.forEach(s => { s.user = 10; s.kernel = 2; s.total = 12; s.peak = 40; s.peakHold = 0.45; s.peakVel = 0; s.peakAlpha = 1.0; s.lift = 0; });
-      let naturalSettled2D = false;
-      for (let f = 0; f < 240; f++) {
-        const more = testLattice.render(lowCores, pal, 0.016, false, { dt: 0.016, sync: false, reducedMotion: false, compact: true, sampleIntervalMs: 500 });
-        if (!more) { naturalSettled2D = Math.abs(testLattice.smoothCores[0].peak - 12) < 0.01 && testLattice.smoothCores[0].peakAlpha === 0; break; }
-      }
-
-      checks.peakDecayKeepsRafAlive3DAnd2D = Boolean(
-        noGhostRising3D && noGhostRising2D &&
-        gentleCatch3D && naturalSettled3D &&
-        gentleCatch2D && naturalSettled2D
-      );
-
-      const needsAfterReduced = testLattice.render(lowCores, pal, 0.016, true, { dt: 0.016, sync: false, reducedMotion: true, sampleIntervalMs: 100 });
-      const scReduced = testLattice.smoothCores[0];
-      checks.reducedMotionInstantConverge = Boolean(!needsAfterReduced && scReduced && Math.abs(scReduced.total - 12) < 0.01 && Math.abs(scReduced.peak - 12) < 0.01);
-
-      // 2. pointercancel resets dragging === false
-      const targetLattice = core3D || testLattice;
-      const targetCanvas = targetLattice.canvas || testCanvas;
-      const wasDragging = targetLattice.dragging;
-      try {
-        targetCanvas.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerId: 77, clientX: 40, clientY: 40 }));
-        const dragStarted = targetLattice.dragging === true;
-        targetCanvas.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true, pointerId: 77 }));
-        const dragCleared = targetLattice.dragging === false;
-        checks.pointerCancelResetsDragging = dragStarted && dragCleared;
-      } catch (_) {
-        targetLattice.dragging = true;
-        targetCanvas.dispatchEvent(new Event('pointercancel', { bubbles: true }));
-        checks.pointerCancelResetsDragging = targetLattice.dragging === false;
-      } finally {
-        targetLattice.dragging = wasDragging;
-      }
-
-      // 3. :root --meter-transition-ms gating at 100ms, reducedMotion, and REPLAY
-      const prevInterval = state.settings.sampleIntervalMs;
-      const prevSettingsReduced = state.settings.reducedMotion;
-      const prevReduced = state.reducedMotion;
-      const prevStream = state.streamState;
-      const prevOffset = state.replayOffsetSec;
-      const prevPainted = hasInitialTelemetryPainted;
-      const prevRmAttr = document.documentElement.hasAttribute('data-lx-reduced-motion');
-      const sysRmMatches = Boolean(rmMediaQuery && rmMediaQuery.matches);
-      try {
-        hasInitialTelemetryPainted = true;
-        state.settings.sampleIntervalMs = 100;
-        state.settings.reducedMotion = false;
-        state.reducedMotion = sysRmMatches;
-        state.streamState = 'LIVE';
-        state.replayOffsetSec = 0;
-        if (!sysRmMatches) document.documentElement.removeAttribute('data-lx-reduced-motion');
-        updateMeterTransitionMs();
-        const ms100 = document.documentElement.style.getPropertyValue('--meter-transition-ms').trim();
-
-        state.settings.reducedMotion = true;
-        state.reducedMotion = true;
-        updateMeterTransitionMs();
-        const msReduced = document.documentElement.style.getPropertyValue('--meter-transition-ms').trim();
-
-        state.settings.reducedMotion = false;
-        state.reducedMotion = sysRmMatches;
-        state.streamState = 'REPLAY';
-        state.replayOffsetSec = 2;
-        updateMeterTransitionMs();
-        const msReplay = document.documentElement.style.getPropertyValue('--meter-transition-ms').trim();
-
-        checks.meterTransitionMs100msGating = sysRmMatches ? ms100 === '0ms' : ms100 === '90ms';
-        checks.meterTransitionMsReducedZero = msReduced === '0ms';
-        checks.meterTransitionMsReplayZero = msReplay === '0ms';
-      } finally {
-        hasInitialTelemetryPainted = prevPainted;
-        state.settings.sampleIntervalMs = prevInterval;
-        state.settings.reducedMotion = prevSettingsReduced;
-        state.reducedMotion = prevReduced;
-        state.streamState = prevStream;
-        state.replayOffsetSec = prevOffset;
-        if (prevRmAttr) document.documentElement.setAttribute('data-lx-reduced-motion', 'true');
-        else document.documentElement.removeAttribute('data-lx-reduced-motion');
-        updateMeterTransitionMs();
-      }
-
-      // 4. DiskOscilloscopeViz wall-clock bucket invariance (t0..t0+1000 @ 250ms/bucket === 5 buckets)
-      const cA = document.createElement('canvas'); cA.width = 320; cA.height = 100;
-      const cB = document.createElement('canvas'); cB.width = 320; cB.height = 100;
-      const scopeA = new Viz.DiskOscilloscopeViz(cA);
-      const scopeB = new Viz.DiskOscilloscopeViz(cB);
-      const t0 = 100000;
-      for (let i = 0; i <= 10; i++) scopeA.pushSample(25, 10, t0 + i * 100);
-      scopeB.pushSample(25, 10, t0);
-      scopeB.pushSample(25, 10, t0 + 1000);
-      checks.diskScopeWallClockInvariant = scopeA.readHist.length === 5 && scopeA.readHist.length === scopeB.readHist.length;
-
-      const ok = Object.values(checks).every(Boolean);
-      return { ok, checks };
-    }
-
-    async function verifyControlStateMatrixImpl({ targetPid = 0, targetCreateTime = '' } = {}) {
-      const checks = {};
-      const passed = [];
-      const failed = [];
-      const recordCheck = (name, cond) => {
-        const res = Boolean(cond);
-        checks[name] = res;
-        if (res) passed.push(name);
-        else failed.push(name);
-      };
-
-      const prevView = state.activeView;
-      const prevSnap = state.snapshot;
-      const prevStream = state.streamState;
-      const prevBackendPaused = state.backendPaused;
-      const prevReplayOffset = state.replayOffsetSec;
-      const prevSearch = state.search;
-      const prevCategory = state.category;
-      const prevCluster = state.clusterFilter;
-      const prevCoreIdx = state.coreFilterIndex;
-      const prevProcPref = tables.process?.getPref();
-      const prevDiskPref = tables.hwDisks?.getPref();
-      const prevSelKey = state.selectedKey;
-      const prevSelProc = state.selectedProc;
-      const prevSelDetail = state.selectedDetail;
-      const prevAffDraft = state.affinityDraftMask;
-      const prevDetailLoading = state.detailLoading;
-      const prevLastFastSeq = state.lastFastFrameSeq;
-      const prevLastFullSeq = state.lastFullFrameSeq;
-      const prevSampleIntervalMs = state.settings.sampleIntervalMs;
-      const prevSuspendedLedgerCount = state.suspendedLedgerCount;
-      const prevSuspendedLedger = Array.isArray(state.suspendedLedger) ? state.suspendedLedger.slice() : [];
-
-      try {
-        // G-01: Button focused Space must NOT pause telemetry
-        const freezeBtn = document.getElementById('btnFreeze');
-        if (freezeBtn) {
-          state.streamState = 'LIVE';
-          state.backendPaused = false;
-          freezeBtn.focus({ preventScroll: true });
-          const spaceEvt = new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true, cancelable: true });
-          freezeBtn.dispatchEvent(spaceEvt);
-          recordCheck('G-01:SpaceOnButtonDoesNotFreeze', state.streamState === 'LIVE');
-        } else {
-          recordCheck('G-01:SpaceOnButtonDoesNotFreeze', false);
-        }
-
-        // G-01b: cmdModal open state must NOT trigger Space freeze
-        state.streamState = 'LIVE';
-        state.backendPaused = false;
-        openCmdPalette();
-        const cmdModalOpen = Boolean(document.getElementById('cmdModal')?.classList.contains('open'));
-        const cmdInEl = document.getElementById('cmdInput');
-        if (cmdInEl) {
-          cmdInEl.focus({ preventScroll: true });
-          cmdInEl.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true, cancelable: true }));
-        }
-        window.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true, cancelable: true }));
-        const stayedLiveInModal = state.streamState === 'LIVE' && state.backendPaused === false;
-        closeCmdPalette(false);
-        recordCheck('G-01b:SpaceInCmdModalDoesNotFreeze', cmdModalOpen && stayedLiveInModal);
-
-        // G-02: FROZEN -> REPLAY -> Esc preserves FROZEN; resumeLive restores LIVE
-        state.streamState = 'LIVE';
-        state.backendPaused = false;
-        toggleFreeze(); // LIVE -> FROZEN
-        const enteredFrozen = state.streamState === 'FROZEN' && state.backendPaused === true;
-        await enterReplay(3);
-        const enteredReplay = state.streamState === 'REPLAY';
-        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
-        const escPreservedFrozen = state.streamState === 'FROZEN' && state.backendPaused === true;
-        await enterReplay(2);
-        await exitReplay({ resumeLive: true });
-        const resumeLiveRestored = state.streamState === 'LIVE' && state.backendPaused === false;
-        recordCheck('G-02:FrozenReplayEscPreservesFrozen', enteredFrozen && enteredReplay && escPreservedFrozen && resumeLiveRestored);
-
-        // G-03: Ctrl+K Command Palette keyboard navigation
-        openCmdPalette();
-        const cmdIn = document.getElementById('cmdInput');
-        const modalOpen = document.getElementById('cmdModal')?.classList.contains('open');
-        cmdIn?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
-        const idxAfterDown = state.cmdActiveIdx;
-        cmdIn?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }));
-        const idxAfterUp = state.cmdActiveIdx;
-        cmdIn?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
-        const modalClosed = !document.getElementById('cmdModal')?.classList.contains('open');
-        recordCheck('G-03:CtrlKKeyboardNav', Boolean(modalOpen && idxAfterDown === 1 && idxAfterUp === 0 && modalClosed));
-
-        // O-02: Physical netTotalBytesSec excludes loopbackBytesSec via pidNetRates without polluting lastFastFrameSeq
-        const o02Proc = {
-          key: '77777:0', pid: 77777, createTime: '0', name: 'net_o02_probe.exe',
-          riskLevel: 'L0', cpuPct: 1, equivCores: 0.1, privateWsMb: 10, workingSetMb: 12,
-          commitMb: 12, commitRatio: 1, ioReadMbSec: 0, ioWriteMbSec: 0,
-          netDownBytesSec: 0, netUpBytesSec: 0, netLoopbackBytesSec: 0, netTotalBytesSec: 0,
-          threads: 1, handles: 10, rowState: 'active'
-        };
-        const baseSnap = prevSnap ? {
-          ...prevSnap,
-          network: { ...(prevSnap.network || {}), perProcessNetStatus: 'active' },
-          processes: [o02Proc]
-        } : {
-          cpu: { timePct: 5, utilityPct: 5, equivCores: 0.4, userPct: 3, kernelPurePct: 2, dpcPct: 0, isrPct: 0, baseClockGhz: 3.0, currentFreqGhz: 3.0, logicalCores: 4, cores: [], tempSource: 'unavailable' },
-          memory: { physicalUsedPct: 40, physicalUsedGb: 6.4, physicalTotalGb: 16, commitUsedPct: 45, commitChargeGb: 8, commitLimitGb: 18, compressedGb: 0.5, kernelPagedGb: 0.3, kernelNonPagedGb: 0.2, workingActiveGb: 5, modifiedGb: 0.2, standbyGb: 8, freeGb: 1.6, commitPeakGb: 9, pagefileLimitGb: 2, hasDetailedStandbySplit: true, inversionCount: 0, topInversionRatio: 0 },
-          disk: { totalReadMbSec: 1, totalWriteMbSec: 1, totalIops: 10, maxLatencyMs: 1, drives: [] },
-          network: { physicalDownMbps: 10, physicalUpMbps: 5, loopbackDownMbps: 400, loopbackUpMbps: 400, activeTcpCount: 1, activeUdpCount: 1, perProcessNetStatus: 'active', isElevated: true, adapters: [], connections: [] },
-          timeline: [], spikes: [], processes: [o02Proc]
-        };
-        state.streamState = 'LIVE';
-        state.snapshot = baseSnap;
-        state.selectedKey = o02Proc.key;
-        state.selectedProc = o02Proc;
-        onFastTelemetry({
-          frameSeq: Math.max(prevLastFastSeq, prevLastFullSeq) + 1000,
-          cpu: baseSnap.cpu, memory: baseSnap.memory, disk: baseSnap.disk,
-          network: { physicalDownMbps: 12, physicalUpMbps: 4, loopbackDownMbps: 500, loopbackUpMbps: 500 },
-          pidNetRates: { '77777': [2048, 1024, 9999999] }
-        });
-        const o02Passed = o02Proc.netTotalBytesSec === 3072 && o02Proc.netLoopbackBytesSec === 9999999;
-        state.lastFastFrameSeq = prevLastFastSeq;
-        state.selectedKey = prevSelKey;
-        state.selectedProc = prevSelProc;
-        recordCheck('O-02:PhysicalNetExcludesLoopback', o02Passed);
-
-        // O-03: Single-core vs Cluster mutual exclusion + badge toggle
-        switchView('overview', { skipSave: true });
-        state.clusterFilter = 'P';
-        selectSingleCoreFilter(0, { skipSave: true });
-        const badge = document.getElementById('btnCoreFilterBadge');
-        const coreClearedCluster = state.coreFilterIndex === 0 && state.clusterFilter === null && badge && !badge.hidden;
-        badge?.click();
-        const badgeClearedCore = state.coreFilterIndex === null && badge?.hidden === true;
-        selectSingleCoreFilter(1, { skipSave: true });
-        const pBtn = document.querySelector('#coreClusterSeg [data-cluster="P"]');
-        pBtn?.click();
-        const clusterClearedCore = state.coreFilterIndex === null && state.clusterFilter === 'P';
-        recordCheck('O-03:CoreClusterMutualExclusion', Boolean(coreClearedCluster && badgeClearedCore && clusterClearedCore));
-
-        // O-05: Hiding currently sorted column triggers fallback sort
-        if (tables.process) {
-          tables.process.setColumnVisible('threads', true, { skipPersist: true });
-          tables.process.setSortState('threads', true, { persist: false });
-          const wasThreads = tables.process.sortBy === 'threads';
-          tables.process.setColumnVisible('threads', false, { skipPersist: true });
-          const fellBack = tables.process.sortBy !== 'threads' && state.sortBy === tables.process.sortBy && tables.process.isColumnVisible(tables.process.sortBy);
-          recordCheck('O-05:HiddenSortAutoFallback', wasThreads && fellBack);
-        } else {
-          recordCheck('O-05:HiddenSortAutoFallback', false);
-        }
-
-        // H-03: Disk capacity sorts by usedPct (matching progress bar)
-        switchView('hardware', { skipSave: true });
-        if (tables.hwDisks) {
-          tables.hwDisks.setSortState('capacity', true, { persist: false });
-          renderHardwareDisksSection({
-            ...baseSnap,
-            disk: {
-              ...baseSnap.disk,
-              drives: [
-                { name: 'Y:', label: 'LowUsed', readMbSec: 0, writeMbSec: 0, readIops: 0, writeIops: 0, avgLatencyMs: 0, queueDepth: 0, freeGb: 90, totalGb: 100 },
-                { name: 'X:', label: 'HighUsed', readMbSec: 0, writeMbSec: 0, readIops: 0, writeIops: 0, avgLatencyMs: 0, queueDepth: 0, freeGb: 10, totalGb: 100 }
-              ]
-            }
-          }, true);
-          const firstRowDrive = document.querySelector('#hwDiskTableBody tr td')?.textContent || '';
-          recordCheck('H-03:DiskCapacitySortsByUsedPct', firstRowDrive.includes('X:'));
-        } else {
-          recordCheck('H-03:DiskCapacitySortsByUsedPct', false);
-        }
-
-        // T-03: C07 input clamping (99 -> 5.0) & empty blur fallback without saving 0.1s
-        switchView('settings', { skipSave: true });
-        const secIn = document.getElementById('inputSampleIntervalSec');
-        if (secIn) {
-          await saveSettingsPatch({ sampleIntervalMs: 1000 }, { silent: true });
-          secIn.focus({ preventScroll: true });
-          secIn.value = '99';
-          secIn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-          const clampedValOk = (secIn.value === '5.0' || secIn.value === '5') && state.settings.sampleIntervalMs === 5000;
-
-          await saveSettingsPatch({ sampleIntervalMs: 1000 }, { silent: true });
-          secIn.focus({ preventScroll: true });
-          secIn.value = '';
-          secIn.dispatchEvent(new Event('blur', { bubbles: false }));
-          const emptyFallbackOk = state.settings.sampleIntervalMs === 1000 && (secIn.value === '1.0' || secIn.value === '1');
-          recordCheck('T-03:C07ClampAndEmptyFallback', clampedValOk && emptyFallbackOk);
-        } else {
-          recordCheck('T-03:C07ClampAndEmptyFallback', false);
-        }
-
-        // S-03: Dynamic truncation detection via CoreSpecPortal.isElementTruncated
-        const probeWrap = document.createElement('div');
-        probeWrap.style.cssText = 'position:fixed;left:-9999px;top:0;visibility:hidden;';
-        const shortSpan = document.createElement('span');
-        shortSpan.style.cssText = 'display:block;width:64px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;';
-        shortSpan.textContent = 'ok';
-        const longSpan = document.createElement('span');
-        longSpan.style.cssText = 'display:block;width:64px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;';
-        longSpan.textContent = 'very_long_command_line_argument_string_that_overflows_box';
-        probeWrap.append(shortSpan, longSpan);
-        document.body.appendChild(probeWrap);
-        const truncOk = !Portal.isElementTruncated(shortSpan) && Portal.isElementTruncated(longSpan);
-        document.body.removeChild(probeWrap);
-        recordCheck('S-03:TooltipDynamicTruncation', truncOk);
-
-        // D-01: Switching process clears affinity draft & detailLoading settles false
-        const procA = { ...o02Proc, key: '88801:1', pid: 88801, createTime: '1', name: 'procA.exe' };
-        const procB = { ...o02Proc, key: '88802:2', pid: 88802, createTime: '2', name: 'procB.exe', cpuPct: 42.5 };
-        openInspectorDrawer(procA);
-        state.affinityDraftMask = 0x15n;
-        openInspectorDrawer(procB);
-        const draftCleared = state.affinityDraftMask === 0n;
-        await Promise.race([lastInspectPromise, new Promise(r => setTimeout(r, 800))]);
-        recordCheck('D-01:SwitchClearsDraftAndLoadingSettles', draftCleared && state.detailLoading === false);
-
-        // D-03: REPLAY disables live process control buttons
-        state.selectedDetail = { isCritical: false, commandLineDenyReason: 'none', priorityName: '标准', affinityMask: '15', systemAffinityMask: '15' };
-        state.drawerTab = 'overview';
-        await enterReplay(2);
-        const suspDisabled = document.getElementById('actSuspend')?.disabled === true;
-        const ecoDisabled = document.getElementById('actEco')?.disabled === true;
-        const killDisabled = document.getElementById('actKill')?.disabled === true;
-        recordCheck('D-03:ReplayDisablesDrawerControls', Boolean(suspDisabled && ecoDisabled && killDisabled));
-        await exitReplay({ resumeLive: true });
-
-        // F-01: Out-of-filter selected process uses snapshot.selectedProcess fallback
-        onTelemetrySnapshot({
-          ...baseSnap,
-          isReplay: false,
-          processes: [procA],
-          selectedProcess: procB
-        }, false, { forceTextUpdate: true });
-        const cpuTxt = document.getElementById('dLiveCpu')?.textContent || '';
-        recordCheck('F-01:SelectedProcessFallbackRenders', state.selectedProc?.cpuPct === 42.5 && cpuTxt.includes('42.50%'));
-
-        // D-02 & G-04: Paused-state isolated target suspend -> ledger sync -> resume & state writeback
-        const normTargetCt = normalizeCreateTime(targetCreateTime);
-        if (Bridge.hasHost() && targetPid > 0) {
-          switchView('overview', { skipSave: true });
-          state.streamState = 'FROZEN';
-          state.backendPaused = true;
-          updateStreamBadge();
-          await Bridge.invoke('telemetry.pause', { paused: true });
-
-          try {
-            openProcessByPid(targetPid, normTargetCt, 'CoreSpec.TestTarget.exe');
-            await Promise.race([lastInspectPromise, new Promise(r => setTimeout(r, 1000))]);
-            state.drawerTab = 'overview';
-            renderDrawerTabContent();
-
-            const btnSusp1 = document.getElementById('actSuspend');
-            let d02SuspOk = false;
-            let g04LocalSyncOk = false;
-            let g04HostLedgerOk = false;
-            let d02ResumeOk = false;
-
-            if (btnSusp1 && !btnSusp1.disabled) {
-              btnSusp1.click();
-              await lastDrawerControlPromise;
-              const matchLedger = (arr) => Array.isArray(arr) && arr.some(x =>
-                Number(x?.pid) === targetPid && (!normTargetCt || normalizeCreateTime(x?.createTime) === normTargetCt)
-              );
-              g04LocalSyncOk = matchLedger(state.suspendedLedger) && state.selectedProc?.isSuspended === true;
-
-              const ledgerRes = await Bridge.invoke('process.suspendedLedger');
-              const ledgerItems = Array.isArray(ledgerRes?.items) ? ledgerRes.items : ledgerRes?.data;
-              g04HostLedgerOk = Boolean(ledgerRes?.ok && matchLedger(ledgerItems));
-
-              const syncAfterSusp = await syncHostViewState({ resetStabilizer: false });
-              d02SuspOk = Boolean(syncAfterSusp?.ok && syncAfterSusp?.data?.selectedProcess?.isSuspended === true);
-
-              const btnSusp2 = document.getElementById('actSuspend');
-              if (btnSusp2 && !btnSusp2.disabled) {
-                btnSusp2.click();
-                await lastDrawerControlPromise;
-                const syncAfterRes = await syncHostViewState({ resetStabilizer: false });
-                d02ResumeOk = Boolean(
-                  state.selectedProc?.isSuspended === false &&
-                  !matchLedger(state.suspendedLedger) &&
-                  syncAfterRes?.ok &&
-                  syncAfterRes?.data?.selectedProcess?.isSuspended === false
-                );
-              }
-            }
-            recordCheck('D-02&G-04:PausedSuspendLedgerAndResumeWriteback', d02SuspOk && g04LocalSyncOk && g04HostLedgerOk && d02ResumeOk);
-          } finally {
-            await Bridge.invoke('process.resume', { pid: targetPid, createTime: normTargetCt, name: 'CoreSpec.TestTarget.exe' }).catch(() => {});
-          }
-        } else {
-          const mockProc = { key: '99901:1', pid: 99901, createTime: '1', name: 'mock_target.exe' };
-          syncLocalSuspendedLedger(mockProc, true);
-          const hasLocal = state.suspendedLedger.some(x => Number(x.pid) === 99901);
-          syncLocalSuspendedLedger(mockProc, false);
-          const clearedLocal = !state.suspendedLedger.some(x => Number(x.pid) === 99901);
-          recordCheck('D-02&G-04:PausedSuspendLedgerAndResumeWriteback', hasLocal && clearedLocal);
-        }
-
-        // Sticky Table Header on Scroll (must not be overridden to position:relative by .lx-table th:has(> .lx-col-resizer))
-        // Restore full process list & clear filters first so scrollHeight is genuinely scrollable (never silently skipped!)
-        state.clusterFilter = null;
-        state.coreFilterIndex = null;
-        state.search = '';
-        state.category = 'all';
-        if (prevSnap) {
-          state.snapshot = prevSnap;
-          patchProcessTable(prevSnap, true);
-        }
-        switchView('overview', { skipSave: true });
-        const procScroll = document.getElementById('procTableScroll');
-        const procThs = Array.from(document.querySelectorAll('#procTable thead th:not(.col-filler)'));
-        const netThs = Array.from(document.querySelectorAll('#netConnTable thead th:not(.col-filler)'));
-        if (procScroll && procThs.length > 0) {
-          const prevTop = procScroll.scrollTop;
-          const syntheticRows = [];
-          try {
-            if (procScroll.scrollHeight <= procScroll.clientHeight + 40) {
-              const tbody = document.querySelector('#procTable tbody');
-              const colCount = procThs.length + 1;
-              for (let r = 0; r < 30 && tbody; r++) {
-                const tr = document.createElement('tr');
-                tr.style.height = '36px';
-                const td = document.createElement('td');
-                td.colSpan = colCount;
-                td.textContent = `scroll_probe_${r}`;
-                tr.appendChild(td);
-                tbody.appendChild(tr);
-                syntheticRows.push(tr);
-              }
-            }
-            const isTableSticky = (tbl) => {
-              const thead = tbl?.querySelector('thead');
-              const ths = Array.from(tbl?.querySelectorAll('thead th:not(.col-filler)') || []);
-              return Boolean(thead && ths.length && (getComputedStyle(thead).position === 'sticky' || ths.every(th => getComputedStyle(th).position === 'sticky')));
-            };
-            const allSticky = isTableSticky(document.getElementById('procTable'))
-              && isTableSticky(document.getElementById('netConnTable'));
-            const scrollable = procScroll.scrollHeight > procScroll.clientHeight + 40;
-            let scrolledAndPinned = false;
-            if (scrollable) {
-              procScroll.scrollTop = Math.min(240, procScroll.scrollHeight - procScroll.clientHeight);
-              const scrollRect = procScroll.getBoundingClientRect();
-              const theadRect = document.querySelector('#procTable thead')?.getBoundingClientRect();
-              scrolledAndPinned = procScroll.scrollTop > 0 && Boolean(theadRect)
-                && Math.abs(theadRect.top - scrollRect.top) <= 2.5
-                && procThs.every(th => Math.abs(th.getBoundingClientRect().top - scrollRect.top) <= 2.5);
-            }
-            recordCheck('StickyHeaderPinnedOnScroll', allSticky && scrollable && scrolledAndPinned);
-          } finally {
-            syntheticRows.forEach(tr => tr.remove());
-            procScroll.scrollTop = prevTop;
-          }
-        } else {
-          recordCheck('StickyHeaderPinnedOnScroll', false);
-        }
-      } finally {
-        Portal.closeAllPopups({ restoreFocus: false });
-        closeCmdPalette(false);
-        closeInspectorDrawer(false);
-        state.selectedKey = prevSelKey;
-        state.selectedProc = prevSelProc;
-        state.selectedDetail = prevSelDetail;
-        state.affinityDraftMask = prevAffDraft;
-        state.detailLoading = prevDetailLoading;
-        state.lastFastFrameSeq = prevLastFastSeq;
-        state.lastFullFrameSeq = prevLastFullSeq;
-
-        updateSuspendedPill(prevSuspendedLedgerCount, prevSuspendedLedger);
-
-        if (state.settings.sampleIntervalMs !== prevSampleIntervalMs) {
-          await saveSettingsPatch({ sampleIntervalMs: prevSampleIntervalMs }, { silent: true }).catch(() => {});
-        }
-
-        state.streamState = prevStream;
-        state.backendPaused = prevBackendPaused;
-        state.replayOffsetSec = prevReplayOffset;
-        if (Bridge.hasHost()) await Bridge.invoke('telemetry.pause', { paused: prevBackendPaused }).catch(() => {});
-
-        state.search = prevSearch;
-        state.category = prevCategory;
-        state.clusterFilter = prevCluster;
-        state.coreFilterIndex = prevCoreIdx;
-        const se = document.getElementById('procSearch');
-        if (se) se.value = prevSearch;
-        if (core3D) {
-          core3D.selectedCore = prevCoreIdx;
-          core3D.setFilterMode(prevCluster || 'all');
-        }
-        document.querySelectorAll('#coreClusterSeg [data-cluster]').forEach(b => {
-          b.setAttribute('aria-pressed', String(b.dataset.cluster === (prevCluster || 'all')));
-        });
-        updateProcessCategoryButtons();
-        updateCoreFilterBadge();
-        updateSearchClearButtons();
-
-        if (tables.process && prevProcPref) {
-          tables.process.applyPref(prevProcPref, { silent: true });
-          state.sortBy = tables.process.sortBy;
-          state.sortDesc = tables.process.sortDesc;
-        }
-        if (tables.hwDisks && prevDiskPref) {
-          tables.hwDisks.applyPref(prevDiskPref, { silent: true });
-        }
-        if (prevSnap) {
-          state.snapshot = prevSnap;
-          onTelemetrySnapshot(prevSnap, false, { forceTextUpdate: true });
-        }
-        switchView(prevView, { skipSave: true });
-        updateStreamBadge();
-        if (Bridge.hasHost()) await syncHostViewState({ resetStabilizer: false }).catch(() => {});
-      }
-
-      return {
-        ok: failed.length === 0,
-        passed,
-        failed,
-        checks
-      };
-    }
-
-    const v13VerifyApi = {
-      verifyHorizontalScrollbarAutoHide: () => verifyHorizontalScrollbarAutoHideImpl(),
-      verifyLatticeAnd01sSmoothness: () => verifyLatticeAnd01sSmoothnessImpl(),
-      verifyControlStateMatrix: (arg1, arg2) => {
-        let targetPid = 0;
-        let targetCreateTime = '';
-        if (arg1 && typeof arg1 === 'object') {
-          targetPid = Number(arg1.targetPid ?? arg1.pid ?? 0) || 0;
-          targetCreateTime = normalizeCreateTime(arg1.targetCreateTime ?? arg1.createTime);
-        } else if (arg1 !== undefined && arg1 !== null) {
-          targetPid = Number(arg1) || 0;
-          targetCreateTime = normalizeCreateTime(arg2);
-        }
-        return runSerializedTest('controlStateMatrix', () => verifyControlStateMatrixImpl({ targetPid, targetCreateTime }), 10000);
-      }
-    };
-    window.__corespecVerify = v13VerifyApi;
-
-    window.__coreSpecTest = {
-      switchView: (v) => { closeInspectorDrawer(false); switchView(v, { skipSave: true }); return true; },
-      openFirstDrawer: () => {
-        const list = state.snapshot?.processes || [];
-        const pick = list.find(p => p.riskLevel === 'L0' && p.pid > 4 && p.rowState !== 'grace_exited') || list[0];
-        if (pick) openInspectorDrawer(pick);
-        return Boolean(pick);
-      },
-      setThemeAndView: (palette, theme, view, a11y) => {
-        closeInspectorDrawer(false);
-        if (palette === 'gold' && theme === 'light') palette = 'telemetry';
-        if (palette) state.settings.palette = palette;
-        if (theme) state.settings.theme = theme;
-        state.settings.themeFollowMode = 'manual';
-        if (typeof a11y === 'string' && a11y) state.settings.a11y = a11y;
-        applyTheme(state.settings.palette, state.settings.theme, state.settings.a11y, state.settings.reducedMotion, { sync: true });
-        if (view) switchView(view, { skipSave: true });
-        syncSettingsControls();
-        return true;
-      },
-      verifyP0Control64Bit: (targetPid, expectedCtStr) => runSerializedTest('p0', () => verifyP0Control64BitImpl(targetPid, expectedCtStr), 8000),
-      verifyZeroClipping: () => verifyZeroClippingImpl(),
-      verifyFilterHeaderStability: () => runSerializedTest('antiJump', verifyAntiJumpImpl),
-      verifyAntiJump: () => runSerializedTest('antiJump', verifyAntiJumpImpl),
-      verifyTablePersistence: () => runSerializedTest('tablePersist', verifyTablePersistenceImpl),
-      verifyNetReplay60s: () => runSerializedTest('netReplay', verifyNetReplayImpl),
-      verifyNetReplay: () => runSerializedTest('netReplay', verifyNetReplayImpl),
-      verifyLiveSamplingFrequencySwitch: () => runSerializedTest('liveSamplingSwitch', verifyLiveSamplingFrequencySwitchImpl, 12000),
-      verifyTopbarNoOverflow: () => verifyTopbarNoOverflowImpl(),
-      verifyWorkspaceStateRoundtrip: () => verifyWorkspaceStateRoundtripImpl(),
-      switchDrawerTab: (tab) => { switchDrawerTab(tab, { skipSave: true }); return state.drawerTab; },
-      setHardwareSubTab: (tab) => { setHardwareSubTab(tab, { skipSave: true }); return state.hwSubTab; },
-      setStartupSubTab: (tab) => { setStartupSubTab(tab); return state.startupSubTab; },
-      syncGpuSample: (gpuSample) => {
-        if (!state.snapshot) state.snapshot = {};
-        state.snapshot.gpu = gpuSample;
-        renderHardwareGpuSection(state.snapshot);
-        return Boolean(gpuCtrl);
-      },
-      verifyStickyHeaders: () => {
-        const prevView = state.activeView, prevHw = state.hwSubTab, prevSt = state.startupSubTab;
-        const targets = [
-          ['overview', null, '#procTableScroll', '#procTable'],
-          ['hardware', 'all', '#hwDiskOverviewScroll', '#hwDiskOverviewTable'],
-          ['hardware', 'gpu', '#hwGpuDetailHost .gpu-proc-scroll', '#hwGpuDetailHost .gpu-proc-table'],
-          ['network', null, '#netConnTableScroll', '#netConnTable'],
-          ['startup', 'startup', '#startupTableScroll', '#startupTable'],
-          ['startup', 'services', '#serviceTableScroll', '#serviceTable']
-        ];
-        const res = [];
-        try {
-          for (const [view, sub, scSel, tbSel] of targets) {
-            switchView(view, { skipSave: true });
-            if (view === 'hardware' && sub) setHardwareSubTab(sub, { skipSave: true });
-            if (view === 'startup' && sub) setStartupSubTab(sub, { skipRender: true });
-            const sc = document.querySelector(scSel), tb = document.querySelector(tbSel);
-            if (!sc || !tb || sc.offsetHeight <= 0) continue;
-            const thead = tb.querySelector('thead');
-            const ths = Array.from(tb.querySelectorAll('thead th:not(.col-filler)'));
-            const sticky = Boolean(thead && ths.length && (getComputedStyle(thead).position === 'sticky' || ths.every(th => getComputedStyle(th).position === 'sticky')));
-            const prev = sc.scrollTop;
-            sc.scrollTop = Math.min(120, Math.max(0, sc.scrollHeight - sc.clientHeight));
-            const topEdge = sc.getBoundingClientRect().top + (parseFloat(getComputedStyle(sc).borderTopWidth) || 0);
-            const delta = thead ? Math.abs(thead.getBoundingClientRect().top - topEdge) : 999;
-            sc.scrollTop = prev;
-            res.push({ id: tb.id || tbSel, sticky, pinDelta: Math.round(delta * 100) / 100, ok: sticky && delta <= 2.5 });
-          }
-        } finally {
-          setStartupSubTab(prevSt, { skipRender: true });
-          setHardwareSubTab(prevHw, { skipSave: true });
-          switchView(prevView, { skipSave: true });
-        }
-        return { ok: res.length >= 4 && res.every(r => r.ok), tables: res };
-      },
-      ...v13VerifyApi
-    };
+    // Only the isolated verification host provides this one-shot installer.
+    window.__installCoreSpecChecks?.({
+      Bridge, GOV_TABS, Portal, SHIELD_HOLLOW_SVG, Viz,
+      applyFastNetRate, applyTheme, canSelectCore, closeCmdPalette, closeInspectorDrawer,
+      enterReplay, exitReplay, fmtSampleIntervalLabel, normalizeCreateTime, onFastTelemetry,
+      onTelemetrySnapshot, openCmdPalette, openInspectorDrawer, openProcessByPid, parseBigIntSafe,
+      patchProcessTable, persistTablePref, renderDrawerTabContent, renderHardwareDisksSection,
+      renderHardwareGpuSection, rmMediaQuery, saveSettingsPatch, saveWorkspacePatch, selectSingleCoreFilter,
+      setGovSubTab, setHardwareSubTab, setStartupSubTab, setText, state, switchDrawerTab, switchView,
+      syncHostViewState, syncLocalSuspendedLedger, syncSettingsControls, tables, toggleFreeze,
+      updateCoreFilterBadge, updateMeterTransitionMs, updateProcessCategoryButtons, updateSearchClearButtons,
+      updateStreamBadge, updateSuspendedPill,
+      get core3D() { return core3D; },
+      get commandPanel() { return commandPanel; },
+      get gpuCtrl() { return gpuCtrl; },
+      get lastDrawerControlPromise() { return lastDrawerControlPromise; },
+      get lastInspectPromise() { return lastInspectPromise; },
+      get hasInitialTelemetryPainted() { return hasInitialTelemetryPainted; },
+      set hasInitialTelemetryPainted(value) { hasInitialTelemetryPainted = value; }
+    });
 
     // Bootstrap handshake with native host
     updateRailLayout();
@@ -11350,7 +11456,10 @@
 
       if (data.settings) {
         Object.assign(state.settings, data.settings);
+        settingWrites.accept(data.settings);
       }
+      state.browserHardwareAccel = typeof data.browserHardwareAccel === 'boolean' ? data.browserHardwareAccel : null;
+      settingsSessionNotice(data.settingsSessionOnly);
       if (data.autoStartStatus || data.autoStart) {
         state.autoStart = data.autoStartStatus || data.autoStart;
       }
@@ -11428,7 +11537,7 @@
       if (core3D) core3D.setFilterMode(state.clusterFilter || 'all');
 
       const rawCoreIdx = hc ? hc.coreFilterIndex : ws?.coreFilterIndex;
-      state.coreFilterIndex = (typeof rawCoreIdx === 'number' && rawCoreIdx >= 0) ? rawCoreIdx : null;
+      state.coreFilterIndex = !state.clusterFilter && canSelectCore(rawCoreIdx) ? rawCoreIdx : null;
       if (core3D) core3D.selectedCore = state.coreFilterIndex;
 
       state.netDomain = ((hc ? hc.netDomain : ws?.netDomain) || 'ALL').toUpperCase();
@@ -11451,6 +11560,13 @@
         state.drawerTab = normTab;
       }
       state.pendingHighlightTarget = hc ? (hc.highlightTarget || null) : null;
+      if (state.pendingHighlightTarget?.kind === 'process') {
+        const stamp = instanceTime(hc.selectedCreateTime);
+        const key = makeProcessKey(hc.selectedPid, stamp);
+        const id = hc.highlightTarget.id;
+        state.pendingHighlightTarget = stamp && (id === String(hc.selectedPid) || id === key)
+          ? {...hc.highlightTarget, id:key} : null;
+      }
 
       // Cold-start restored filter indicators (only on non-handoff cold restore when filters are non-default)
       if (!hc) {
@@ -11482,8 +11598,7 @@
         }
         if (typeof ws.aboutTechExpanded === 'boolean') {
           state.aboutTechExpanded = ws.aboutTechExpanded;
-          const det = document.getElementById('aboutTechDisclosure');
-          if (det) det.open = ws.aboutTechExpanded;
+          aboutFolds.get('aboutTechToggle').setExpanded(ws.aboutTechExpanded, { animate: false, scroll: false });
         }
       }
       const rawHwSubTab = (hc ? hc.hardwareSubTab : ws?.hardwareSubTab) || 'all';
@@ -11544,71 +11659,29 @@
         showToast('已取消系统权限确认，本次以标准权限打开', 'warn');
       }
 
-      const openTargetProcessDrawer = (targetPid, rawCt, fromHandoff) => {
-        const targetCt = normalizeCreateTime(rawCt);
-        const procs = data.snapshot?.processes || [];
-        const found = procs.find(p => p.pid === targetPid && (!targetCt || normalizeCreateTime(p.createTime) === targetCt));
-        if (found) {
-          openInspectorDrawer(found);
-          return;
-        }
-        Bridge.invoke('process.inspect', { pid: targetPid, createTime: targetCt }).then(ir => {
-          if (ir.ok && ir.data) {
-            const ctStr = normalizeCreateTime(ir.data.createTime);
-            openInspectorDrawer({
-              key: makeProcessKey(ir.data.pid, ctStr),
-              pid: ir.data.pid,
-              parentPid: 0,
-              createTime: ctStr,
-              name: ir.data.name || `PID ${ir.data.pid}`,
-              riskLevel: ir.data.riskLevel || 'L0',
-              isSelfOrOwned: false,
-              isCritical: Boolean(ir.data.isCritical),
-              isSuspended: Boolean(ir.data.isSuspended),
-              isEcoMode: Boolean(ir.data.isEcoMode),
-              cpuPct: 0,
-              equivCores: 0,
-              privateWsMb: 0,
-              workingSetMb: 0,
-              commitMb: 0,
-              commitRatio: 1,
-              ioReadMbSec: 0,
-              ioWriteMbSec: 0,
-              threads: 0,
-              handles: 0,
-              basePriority: 8
-            });
-            if (fromHandoff && state.pendingHighlightTarget?.kind === 'process') {
-              const rowHit = Array.from(document.querySelectorAll('#procTableBody tr[data-key]'))
-                .find(r => r.dataset.key === state.pendingHighlightTarget.id || r.dataset.key.startsWith(`${state.pendingHighlightTarget.id}:`));
-              if (rowHit) {
-                requestAnimationFrame(() => applyPendingHighlightIfReady());
-              } else {
-                state.pendingHighlightTarget = null;
-              }
-            }
-          } else if (fromHandoff) {
-            if (state.pendingHighlightTarget?.kind === 'process') {
-              state.pendingHighlightTarget = null;
-            }
-            showToast('切换权限期间原查看的进程已退出', 'warn');
-          }
-        });
+      // Restore through the same projection/inspection path as explicit
+      // selections. A late inspection must never open a second drawer.
+      const restoreProcess = (pid, rawCt) => {
+        const ct = normalizeCreateTime(rawCt);
+        if (ct) openProcessByPid(pid, ct);
+        else showToast('缺少创建时间，无法核实原来的进程实例。', 'info');
       };
 
       if (hc) {
         if (hc.wasReplayReset) {
           showToast('已切换为管理员权限，60 秒历史记录已重新开始采集', 'info');
         }
-        if (hc.highlightTarget?.label) {
+        if (hc.highlightTarget?.kind === 'process') {
+          showToast('已切换为管理员权限，正在核对原来的进程实例。', 'info');
+        } else if (hc.highlightTarget?.label) {
           showToast(`已切换为管理员权限，已为您定位「${hc.highlightTarget.label}」，请继续操作`, 'info');
         }
         if (hc.selectedPid > 0) {
-          openTargetProcessDrawer(hc.selectedPid, hc.selectedCreateTime, true);
+          restoreProcess(hc.selectedPid, hc.selectedCreateTime);
         }
         requestAnimationFrame(() => applyPendingHighlightIfReady());
       } else if (data.sessionRestore && data.sessionRestore.selectedPid > 0) {
-        openTargetProcessDrawer(data.sessionRestore.selectedPid, data.sessionRestore.selectedCreateTime, false);
+        restoreProcess(data.sessionRestore.selectedPid, data.sessionRestore.selectedCreateTime);
       }
     });
   }

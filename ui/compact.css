@@ -1,0 +1,80 @@
+/* Half-screen workspace. Keep the data grid's column model and scroll owner intact. */
+@media (max-width: 959px) {
+  .app-shell.rail-expanded { --rail-w: 56px; }
+  .rail-expanded .rail-sleeve {
+    --pane-w: 176px;
+    box-shadow: 8px 0 20px var(--scrim);
+  }
+
+  #view-overview .overview-top-grid {
+    grid-template-columns: minmax(0, 1.27fr) minmax(0, 1fr) minmax(178px, .93fr);
+    gap: 5px;
+  }
+  #view-overview .overview-top-grid .card {
+    padding-inline: 6px;
+  }
+  .overview-top-grid :is(.card-head, .card-head-top) { gap: 3px; }
+  .overview-top-grid .card-title { font-size: 12px; }
+  .overview-top-grid .tool-btn,
+  .overview-top-grid .seg-btn,
+  #view-overview[data-header-mode="compact"] #overviewHeaderModeSeg .seg-btn {
+    padding-inline: 4px;
+    font-size: 11px;
+  }
+  .overview-top-grid :is(#kpiDiskMini, #kpiNetMini) { display: none; }
+  .timeline-card { gap: 5px; padding-inline: 6px; }
+  .timeline-card .seg-btn { padding-inline: 5px; }
+  .timeline-card .timeline-right .tool-btn { padding-inline: 6px; }
+
+  .deck-toolbar .deck-search-wrap { min-width: 112px; }
+  .deck-toolbar .pill-chip { padding-inline: 6px; }
+  .table-footer-bar { gap: 4px; padding-inline: 6px; }
+}
+
+@media (max-width: 820px) {
+  .brand-title { display: none; }
+  .topbar .brand-logo { width: 26px; height: 26px; }
+  .overview-top-grid .kpi-meta { letter-spacing: -.035em; }
+  .overview-top-grid #coreClusterSeg .seg-btn { padding-inline: 5px; }
+  .collapsed-metric-btn { padding-inline: 4px; }
+  .collapsed-metrics-grid { gap: 4px; }
+}
+
+@media (max-width: 799px) {
+  .filter-pills [data-cat="browser"], .filter-pills [data-cat="gpu"] { display: none; }
+  .deck-toolbar-right .order-lock-slot { width: 68px; flex-basis: 68px; }
+  #btnOrderLockChip { width: 68px; padding-inline: 2px; }
+}
+
+@media (max-height: 680px) {
+  #view-overview[data-header-mode="standard"] {
+    --overview-top-h: clamp(148px, var(--overview-top-custom-h, 248px), max(148px, 100vh - 322px));
+  }
+  .nav-rail { padding-block: 5px; gap: 3px; }
+  .nav-rail .nav-item { height: 34px; }
+}
+@media (max-height: 480px) {
+  /* Keep keyboard targets aligned with the taller of the two rail footers. */
+  .nav-rail .nav-item { height: 32px; }
+}
+
+/* Large adapter collections must leave room for the live connection table. */
+#netAdaptersGrid {
+  max-height: clamp(122px, 100vh - 405px, 34vh);
+  overflow-y: auto;
+  align-content: start;
+  overflow-anchor: none;
+}
+@media (max-width: 960px) {
+  #netAdaptersGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #view-network .net-adapters-head { margin-bottom: 0; }
+}
+@media (max-width: 959px) {
+  #kpiCpuSub {
+    white-space: normal;
+    text-wrap: balance;
+    line-height: 1.2;
+    min-height: 2.4em;
+    word-break: keep-all;
+  }
+}

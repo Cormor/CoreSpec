@@ -269,6 +269,9 @@ public sealed class TaskOpProcessRunner : IElevatedTaskOpRunner
 /// </summary>
 public sealed class AutoStartManager
 {
+    private int _writing;
+    private static readonly ControlActionResult Busy = ControlActionResult.Fail(
+        "AUTOSTART_BUSY", 0, "正在更改开机自启，请等待本次操作完成后再试。");
     private readonly IStandardAutoStartStore _standardStore;
     private readonly IElevatedTaskStore _elevatedStore;
     private readonly IElevatedTaskOpRunner _taskOpRunner;
@@ -390,6 +393,23 @@ public sealed class AutoStartManager
         SetMode(enable ? "standard" : "off", repairPath: true, overrideExePath: overrideExePath);
 
     public ControlActionResult SetMode(string? mode, bool repairPath = false, string? overrideExePath = null)
+    {
+        if (Interlocked.CompareExchange(ref _writing, 1, 0) != 0) return Busy;
+        try { return ChangeMode(mode, repairPath, overrideExePath); }
+        finally { Volatile.Write(ref _writing, 0); }
+    }
+
+    // Reserve before scheduling: a second click cannot sit in the thread
+    // pool and prompt again when the first operation finishes. Status reads
+    // remain independent, including those made during UI initialization.
+    public async Task<ControlActionResult> SetModeAsync(string? mode, bool repairPath = false)
+    {
+        if (Interlocked.CompareExchange(ref _writing, 1, 0) != 0) return Busy;
+        try { return await Task.Run(() => ChangeMode(mode, repairPath, null)); }
+        finally { Volatile.Write(ref _writing, 0); }
+    }
+
+    private ControlActionResult ChangeMode(string? mode, bool repairPath, string? overrideExePath)
     {
         string targetMode = (mode ?? "").Trim().ToLowerInvariant();
         if (targetMode is not ("off" or "standard" or "elevated"))

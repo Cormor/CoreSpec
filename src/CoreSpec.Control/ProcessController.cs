@@ -6,14 +6,14 @@ using CoreSpec.Telemetry;
 
 namespace CoreSpec.Control;
 
-public sealed record GpuPriorityCapability(int? GpuPriority, bool Supported, string Reason, int NtStatus = 0);
+public sealed record GpuPriorityCapability(int? GpuPriority, bool Supported, string Reason, int NtStatus = 0, bool ReadOnly = true);
 
 /// <summary>
 /// Hardened process controller implementing single-handle TOCTOU protection,
 /// L3 static + dynamic IsProcessCritical + self/WebView2 guardrails,
 /// atomic suspended-ledger persistence, and readback verification on every write.
 /// </summary>
-public sealed class ProcessController
+public sealed partial class ProcessController
 {
     internal delegate int D3dGetPriorityDelegate(IntPtr hProcess, out D3DKMT_SCHEDULINGPRIORITYCLASS priority);
     internal delegate int D3dSetPriorityDelegate(IntPtr hProcess, D3DKMT_SCHEDULINGPRIORITYCLASS priority);
@@ -153,29 +153,32 @@ public sealed class ProcessController
 
         if (openErr != null) return openErr;
 
-        try
-        {
-            if (!Kernel32Api.TerminateProcess(hProc, 1))
-            {
-                int err = Marshal.GetLastWin32Error();
-                _logger.Warn("Control", $"TerminateProcess failed pid={pid} name={actualName} win32={err}");
-                return err == NativeConstants.ERROR_ACCESS_DENIED
-                    ? ControlActionResult.Fail("ACCESS_DENIED", err, $"无权结束进程 {actualName} (PID {pid})，可能需要管理员权限。")
-                    : ControlActionResult.Fail("WIN32_ERROR", err, $"结束进程 {actualName} (PID {pid}) 失败，系统未允许该操作。");
-            }
-
-            _ledger.Remove(pid, expectedCreateTime);
-            _logger.Info("Control", $"Terminated pid={pid} ct={expectedCreateTime} name={actualName}");
-            return ControlActionResult.Success(
-                $"已结束进程 {actualName} (PID {pid})。",
-                new { pid, createTime = expectedCreateTime.ToString(CultureInfo.InvariantCulture), name = actualName });
-        }
-        finally
-        {
-            Kernel32Api.CloseHandle(hProc);
-        }
+        try { return TerminateVerified(hProc, pid, expectedCreateTime, actualName); }
+        finally { Kernel32Api.CloseHandle(hProc); }
     }
 
+    // Caller owns this already verified handle, including when held across
+    // descendant processing. Never reopen the root by numeric PID.
+    private ControlActionResult TerminateVerified(IntPtr hProc, uint pid, long expectedCreateTime, string actualName)
+    {
+        if (!Kernel32Api.TerminateProcess(hProc, 1))
+        {
+            int err = Marshal.GetLastWin32Error();
+            _logger.Warn("Control", $"TerminateProcess failed pid={pid} name={actualName} win32={err}");
+            return err == NativeConstants.ERROR_ACCESS_DENIED
+                ? ControlActionResult.Fail("ACCESS_DENIED", err, $"无权结束进程 {actualName} (PID {pid})，可能需要管理员权限。")
+                : ControlActionResult.Fail("WIN32_ERROR", err, $"结束进程 {actualName} (PID {pid}) 失败，系统未允许该操作。");
+        }
+
+        _ledger.Remove(pid, expectedCreateTime);
+        _logger.Info("Control", $"Terminated pid={pid} ct={expectedCreateTime} name={actualName}");
+        return ControlActionResult.Success(
+            $"已结束进程 {actualName} (PID {pid})。",
+            new { pid, createTime = expectedCreateTime.ToString(CultureInfo.InvariantCulture), name = actualName });
+    }
+
+    // Keep the existing named arguments for API compatibility. Unlike a
+    // single-process action a tree always requires positive verification.
     public ControlActionResult TerminateProcessTree(uint rootPid, long rootCreateTime, string? hintName = null,
         bool failClosed = false, bool requireSameUserMediumIl = false)
     {
@@ -184,28 +187,74 @@ public sealed class ProcessController
 
         // Snapshot all processes to find verified descendants with child.CreateTime >= parent.CreateTime
         var all = new List<RawProcessRecord>(1024);
+        bool complete;
         using (var reader = new NtSystemSnapshotReader())
+            reader.ReadAllProcesses(all, out complete);
+
+        IntPtr rootHandle = IntPtr.Zero;
+        string actualName = "";
+        ControlActionResult? VerifyRoot(RawProcessRecord root)
         {
-            reader.ReadAllProcesses(all);
+            if (rootHandle == IntPtr.Zero)
+            {
+                var error = OpenVerifiedProcess(root.Pid, root.CreateTime, root.Name,
+                    NativeConstants.PROCESS_TERMINATE, out rootHandle, out actualName,
+                    failClosedOnUnknownCritical: true, requireSameUserMediumIl: requireSameUserMediumIl);
+                if (error != null) return error;
+            }
+            else
+            {
+                // The handle pins identity, not critical status or ownership.
+                if (IsSelfOrOwned(root.Pid))
+                    return ControlActionResult.Fail("BLOCKED_SELF", 0, "根进程已纳入自身保护，未结束根进程。");
+                if (requireSameUserMediumIl && !IsAllowedTarget(rootHandle, root.Pid))
+                    return ControlActionResult.Fail("BLOCKED_CROSS_IL_BOUNDARY", 0, "无法确认根进程仍符合治理边界。");
+                bool? critical = ProcessMetadataCache.QueryCritical(rootHandle);
+                if (critical == null)
+                    return ControlActionResult.Fail("CRITICAL_CHECK_FAILED", Marshal.GetLastWin32Error(), "无法再次核实根进程的关键状态。");
+                if (critical.Value)
+                    return ControlActionResult.Fail("BLOCKED_L3", 0, "根进程为系统关键进程，已拒绝结束。");
+            }
+            if (!Kernel32Api.GetExitCodeProcess(rootHandle, out uint code))
+                return ControlActionResult.Fail("VERIFY_STATE_FAILED", Marshal.GetLastWin32Error(), "无法确认根进程是否仍在运行。");
+            return code == 259 /* STILL_ACTIVE */ ? null :
+                ControlActionResult.Fail("PROCESS_NOT_FOUND", 0, "根进程已退出。");
         }
+
+        try
+        {
+            return ExecuteVerifiedTree(all, complete, rootPid, rootCreateTime, VerifyRoot,
+                node => TerminateProcess(node.Pid, node.CreateTime, node.Name, failClosed: true,
+                    requireSameUserMediumIl: requireSameUserMediumIl),
+                () => TerminateVerified(rootHandle, rootPid, rootCreateTime, actualName),
+                actualCt => _logger.Warn("Control", $"PID_REUSED tree pid={rootPid} expectedCt={rootCreateTime} actualCt={actualCt} diff={actualCt - rootCreateTime}"));
+        }
+        finally
+        {
+            if (rootHandle != IntPtr.Zero) Kernel32Api.CloseHandle(rootHandle);
+        }
+    }
+
+    internal static ControlActionResult ExecuteVerifiedTree(List<RawProcessRecord> all, bool complete,
+        uint rootPid, long rootCreateTime, Func<RawProcessRecord, ControlActionResult?> verifyRoot,
+        Func<RawProcessRecord, ControlActionResult> terminateChild, Func<ControlActionResult> terminateRoot,
+        Action<long>? logMismatch = null)
+    {
+        if (!complete)
+            return ControlActionResult.Fail("INCOMPLETE_SNAPSHOT", 0, "未能取得完整的进程树，未执行操作。");
 
         var rootIdx = all.FindIndex(p => p.Pid == rootPid && p.CreateTime == rootCreateTime);
         if (rootIdx < 0)
         {
             int pidIdx = all.FindIndex(p => p.Pid == rootPid);
             long actualCt = pidIdx >= 0 ? all[pidIdx].CreateTime : 0;
-            _logger.Warn("Control", $"PID_REUSED tree pid={rootPid} expectedCt={rootCreateTime} actualCt={actualCt} diff={actualCt - rootCreateTime}");
+            logMismatch?.Invoke(actualCt);
             return ControlActionResult.Fail("PID_REUSED", 0, $"进程 PID {rootPid} 已退出或已被系统复用，未执行操作。");
         }
 
         var root = all[rootIdx];
-        if (IsSelfOrOwned(root.Pid) || ProcessClassifier.IsStaticL3(root.Pid, root.Name))
-        {
-            return ControlActionResult.Fail(
-                IsSelfOrOwned(root.Pid) ? "BLOCKED_SELF" : "BLOCKED_L3",
-                0,
-                $"安全护栏拦截：禁止结束关键或受保护进程树 {root.Name} (PID {root.Pid})。");
-        }
+        var denied = verifyRoot(root);
+        if (denied != null) return denied;
 
         // Build post-order list (leaves -> root) strictly enforcing child.CreateTime >= parent.CreateTime
         var orderedTargets = new List<RawProcessRecord>();
@@ -216,7 +265,7 @@ public sealed class ProcessController
             if (!visited.Add((parent.Pid, parent.CreateTime))) return;
             foreach (var candidate in all)
             {
-                if (candidate.ParentPid == parent.Pid &&
+                if (candidate.ParentPid == parent.Pid && candidate.Pid != rootPid &&
                     candidate.Pid != parent.Pid &&
                     candidate.CreateTime >= parent.CreateTime &&
                     candidate.CreateTime > 0)
@@ -235,7 +284,9 @@ public sealed class ProcessController
 
         foreach (var node in orderedTargets)
         {
-            var r = TerminateProcess(node.Pid, node.CreateTime, node.Name, failClosed, requireSameUserMediumIl);
+            var r = node.Pid == rootPid
+                ? verifyRoot(root) ?? terminateRoot()
+                : terminateChild(node);
             if (r.Ok) okCount++;
             else failCount++;
             results.Add(new TreeKillNodeResult(node.Pid, node.Name, r.Ok, r.ErrorCode, r.Message));
@@ -666,38 +717,6 @@ public sealed class ProcessController
                 return ControlActionResult.Success(message, new { pid, requestedIoPriority = ioPriority,
                     actualIoPriority = actual, downgraded, readbackVerified = actual.HasValue });
             });
-    }
-
-    public GpuPriorityCapability InspectGpuPriorityCapability(uint pid, long expectedCreateTime)
-    {
-        if (pid <= 4 || IsSelfOrOwned(pid)) return new(null, false, "protected");
-        // Verified on Windows 11 dxgkrnl: D3DKMTGetProcessSchedulingPriorityClass requires 0x0600 (0x0400/0x1000 return STATUS_ACCESS_DENIED).
-        var err = OpenVerifiedProcess(pid, expectedCreateTime, null,
-            NativeConstants.PROCESS_QUERY_INFORMATION | NativeConstants.PROCESS_SET_INFORMATION,
-            out IntPtr hProc, out _, failClosedOnUnknownCritical: true, requireSameUserMediumIl: false,
-            protectGpu: true, useExactAccessMask: true);
-        if (err != null)
-        {
-            string reason = err.ErrorCode switch
-            {
-                "BLOCKED_SELF" or "BLOCKED_L3" or "BLOCKED_PROTECTED" or "CRITICAL_CHECK_FAILED" or "IDENTITY_UNVERIFIED" => "protected",
-                "ACCESS_DENIED" => "access_denied",
-                _ => "unknown"
-            };
-            return new(null, false, reason, err.Win32Error);
-        }
-        try
-        {
-            int nt = _d3dGetGpuPriority(hProc, out var current);
-            return nt switch
-            {
-                NativeConstants.STATUS_SUCCESS => new((int)current, true, "ok", 0),
-                NativeConstants.STATUS_ACCESS_DENIED or NativeConstants.STATUS_PRIVILEGE_NOT_HELD => new(null, false, "access_denied", nt),
-                _ => new(null, false, "unsupported", nt)
-            };
-        }
-        catch (EntryPointNotFoundException) { return new(null, false, "unsupported", 127); }
-        finally { Kernel32Api.CloseHandle(hProc); }
     }
 
     public ControlActionResult SetGpuPriority(uint pid, long expectedCreateTime, int level,

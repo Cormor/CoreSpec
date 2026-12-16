@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    CoreSpec v1.3 reproducible build, LixingComponents integrity verification, test, and single-file publish script.
+    CoreSpec reproducible build, LixingComponents integrity verification, test, and single-file publish script.
 #>
 [CmdletBinding()]
 param(
@@ -12,7 +12,10 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $RepoRoot = [System.IO.Path]::GetFullPath((Split-Path -Parent $PSScriptRoot))
-$StagingDir = [System.IO.Path]::GetFullPath((Join-Path $RepoRoot 'obj\dist-staging'))
+$BuildId = [Guid]::NewGuid().ToString('N')
+$ObjDir = Join-Path $RepoRoot 'obj'
+$StagingRoot = Join-Path $ObjDir 'dist-staging'
+$StagingDir = Join-Path $StagingRoot $BuildId
 
 if ([string]::IsNullOrWhiteSpace($OutDir)) {
     $DistDir = [System.IO.Path]::GetFullPath((Join-Path $RepoRoot 'dist'))
@@ -30,67 +33,164 @@ if ([string]::IsNullOrWhiteSpace($OutDir)) {
 }
 
 $distPrefix = $DistDir.TrimEnd('\', '/') + '\'
-$stagingPrefix = $StagingDir.TrimEnd('\', '/') + '\'
+$stagingPrefix = $StagingRoot.TrimEnd('\', '/') + '\'
 if ($distPrefix.Equals($stagingPrefix, [System.StringComparison]::OrdinalIgnoreCase) -or
     $distPrefix.StartsWith($stagingPrefix, [System.StringComparison]::OrdinalIgnoreCase) -or
     $stagingPrefix.StartsWith($distPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
     throw "OutDir '$DistDir' must not equal, be inside, or contain staging directory '$StagingDir'."
 }
 
-function Test-IsFileLockException {
-    param([Parameter(Mandatory = $true)][System.Exception]$Exception)
-    $curr = $Exception
-    while ($null -ne $curr) {
-        if ($curr -is [System.IO.IOException] -or $curr -is [System.UnauthorizedAccessException]) {
-            return $true
-        }
-        $curr = $curr.InnerException
-    }
-    return $false
+function Open-CoreSpecBuildLock([string]$Directory) {
+    # Never truncate an existing file. DeleteOnClose releases the lock even on process exit.
+    $path = Join-Path $Directory '.corespec-build.lock'
+    return [IO.FileStream]::new($path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write,
+        [IO.FileShare]::None, 4096, [IO.FileOptions]::DeleteOnClose)
 }
 
-function Resolve-SameVolumeTempDir {
-    param([Parameter(Mandatory = $true)][string]$TargetDir)
+function Get-CoreSpecHash([string]$Path) {
+    return (Get-FileHash -Algorithm SHA256 -LiteralPath $Path -ErrorAction Stop).Hash.ToLowerInvariant()
+}
 
-    $targetFull = [System.IO.Path]::GetFullPath($TargetDir)
-    $targetRoot = [System.IO.Path]::GetPathRoot($targetFull)
-    $targetPrefix = $targetFull.TrimEnd('\', '/') + '\'
-
-    $candidates = @()
-    if (-not [string]::IsNullOrWhiteSpace($env:TEMP)) { $candidates += $env:TEMP }
-    if (-not [string]::IsNullOrWhiteSpace($env:TMP)) { $candidates += $env:TMP }
-    if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
-        $candidates += (Join-Path $env:LOCALAPPDATA 'Temp')
+function Read-CoreSpecBundleJson([IO.BinaryReader]$Reader, [long]$Offset, [long]$Size) {
+    if ($Offset -le 0 -or $Size -le 0 -or $Size -gt [int]::MaxValue -or $Offset -gt $Reader.BaseStream.Length - $Size) {
+        throw 'Invalid embedded runtime metadata location.'
     }
+    $Reader.BaseStream.Position = $Offset
+    return ([Text.Encoding]::UTF8.GetString($Reader.ReadBytes($Size)) | ConvertFrom-Json)
+}
 
-    $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-    foreach ($cand in $candidates) {
-        try {
-            $candFull = [System.IO.Path]::GetFullPath($cand)
-        } catch {
-            continue
-        }
-        if (-not $seen.Add($candFull)) { continue }
-
-        $candRoot = [System.IO.Path]::GetPathRoot($candFull)
-        if (-not [string]::Equals($targetRoot, $candRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
-            continue
-        }
-        if ($candFull.Equals($targetFull, [System.StringComparison]::OrdinalIgnoreCase) -or
-            $candFull.StartsWith($targetPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
-            continue
-        }
-        if (-not (Test-Path -LiteralPath $candFull)) {
-            try {
-                New-Item -ItemType Directory -Path $candFull -Force -ErrorAction Stop | Out-Null
-            } catch {
-                continue
+function Get-CoreSpecVerifiedRuntime([string]$Path) {
+    # Read the actual bundle, never a potentially stale file under bin/obj.
+    # dotnet/runtime v6.0.36: AppHost/HostWriter.cs (IsBundle) and bundle/header.h.
+    $project = Join-Path $RepoRoot 'src\CoreSpec.Host\CoreSpec.Host.csproj'
+    $patch = ([xml][IO.File]::ReadAllText($project)).SelectSingleNode('//CoreSpecRuntimePatch').InnerText
+    if (!$patch) { throw 'Expected a pinned CoreSpecRuntimePatch.' }
+    $latin1 = [Text.Encoding]::GetEncoding(28591)
+    $marker = $latin1.GetString([Convert]::FromBase64String('ixICuWphIDhye5MCFNegMhP1uebvrjMY7jstziSzaq4='))
+    $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($Path))
+    try {
+        $stream = $reader.BaseStream
+        do {
+            $start = $stream.Position
+            $chunk = $latin1.GetString($reader.ReadBytes(1MB))
+            $index = $chunk.IndexOf($marker, [StringComparison]::Ordinal)
+            if ($index -ge 0) { break }
+            if ($stream.Position -eq $stream.Length) { throw 'Missing .NET single-file signature.' }
+            $stream.Position -= $marker.Length - 1
+        } while ($true)
+        $stream.Position = $start + $index - 8
+        $stream.Position = $reader.ReadInt64()
+        if ($reader.ReadUInt32() -ne 6) { throw 'Unexpected .NET bundle format.' }
+        $stream.Position += 8 # minor version and file count
+        $null = $reader.ReadString() # bundle ID
+        $depsOffset = $reader.ReadInt64()
+        $depsSize = $reader.ReadInt64()
+        $configOffset = $reader.ReadInt64()
+        $configSize = $reader.ReadInt64()
+        $deps = Read-CoreSpecBundleJson $reader $depsOffset $depsSize
+        $conf = Read-CoreSpecBundleJson $reader $configOffset $configSize
+        foreach ($name in 'Microsoft.NETCore.App', 'Microsoft.WindowsDesktop.App') {
+            $versions = @($conf.runtimeOptions.includedFrameworks | Where-Object { $_.name -eq $name })
+            $packs = @($deps.libraries.PSObject.Properties.Name | Where-Object { $_ -like "runtimepack.$name.Runtime.win-x64/*" })
+            if ($versions.Count -ne 1 -or $versions[0].version -ne $patch -or
+                $packs.Count -ne 1 -or $packs[0] -ne "runtimepack.$name.Runtime.win-x64/$patch") {
+                throw "Bundle runtime mismatch: expected $name $patch; got $($versions.version) / $packs"
             }
         }
-        return $candFull
-    }
+        return $patch
+    } finally { $reader.Dispose() }
+}
 
-    return $null
+function Publish-CoreSpecPair([string]$Source, [string]$Output) {
+    # Stage on the destination volume. Only these two exact names are ever replaced.
+    $files = foreach ($name in @('CoreSpec.exe', 'build-receipt.json')) {
+        $dest = Join-Path $Output $name
+        if (Test-Path -LiteralPath $dest) {
+            $item = Get-Item -Force -LiteralPath $dest
+            if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw "Not a regular output file: $dest"
+            }
+        }
+        [pscustomobject]@{
+            Path = $dest
+            New = "$dest.tmp-$BuildId"
+            Backup = "$dest.bak-$BuildId"
+            Existed = [IO.File]::Exists($dest)
+            Installed = $false
+        }
+    }
+    $exe, $receipt = $files
+    $hash = Get-CoreSpecHash $Source
+    $info = Get-Item -LiteralPath $Source
+    $vi = $info.VersionInfo
+    if ($info.Length -le 0 -or $vi.ProductName -notlike '*CoreSpec*' -or !$vi.FileVersion) {
+        throw "Expected a versioned CoreSpec executable: $Source"
+    }
+    $metadata = [ordered]@{
+        artifact = 'CoreSpec.exe'
+        sizeBytes = $info.Length
+        sizeMb = [math]::Round($info.Length / 1MB, 2)
+        sha256 = $hash
+        productName = $vi.ProductName
+        fileDescription = $vi.FileDescription
+        companyName = $vi.CompanyName
+        fileVersion = $vi.FileVersion
+        runtimePatch = Get-CoreSpecVerifiedRuntime $Source
+        builtAt = (Get-Date).ToString('o')
+    }
+    try {
+        [IO.File]::Copy($Source, $exe.New, $false)
+        if ((Get-CoreSpecHash $exe.New) -ne $hash) { throw 'Staged executable hash mismatch.' }
+        $json = ($metadata | ConvertTo-Json -Depth 4) + [Environment]::NewLine
+        [IO.File]::WriteAllText($receipt.New, $json, [Text.UTF8Encoding]::new($false))
+        foreach ($file in $files) {
+            if ($file.Existed) {
+                [IO.File]::Replace($file.New, $file.Path, $file.Backup)
+            } else {
+                [IO.File]::Move($file.New, $file.Path)
+            }
+            $file.Installed = $true
+        }
+        if ([IO.File]::ReadAllText($receipt.Path) -cne $json -or (Get-CoreSpecHash $exe.Path) -ne $hash) {
+            throw 'Published receipt or executable does not match the verified candidate.'
+        }
+    } catch {
+        $cause = $_
+        foreach ($file in @($receipt, $exe)) {
+            try {
+                # ReplaceFile may create the backup even when its final rename fails.
+                if ([IO.File]::Exists($file.Backup)) {
+                    if ([IO.File]::Exists($file.Path)) {
+                        [IO.File]::Replace($file.Backup, $file.Path, "$($file.New).failed")
+                    } else {
+                        [IO.File]::Move($file.Backup, $file.Path)
+                    }
+                } elseif ($file.Installed -and !$file.Existed) {
+                    [IO.File]::Delete($file.Path)
+                }
+            } catch {
+                Write-Warning "Restore failed for '$($file.Path)'; preserve '$($file.Backup)': $_"
+            }
+        }
+        throw $cause
+    } finally {
+        foreach ($file in $files) {
+            foreach ($path in @($file.New, "$($file.New).failed")) {
+                try { [IO.File]::Delete($path) } catch { Write-Warning "Retained '$path': $_" }
+            }
+        }
+    }
+    # Backups are removed only after BOTH final files have been verified.
+    foreach ($file in $files) {
+        try { [IO.File]::Delete($file.Backup) } catch { Write-Warning "Retained '$($file.Backup)': $_" }
+    }
+    Write-Host "[4/4] Publish complete!" -ForegroundColor Green
+    Write-Host "  Artifact : $($exe.Path) ($($metadata.sizeMb) MB)"
+    Write-Host "  SHA-256  : $hash"
+    Write-Host "  FileVer  : $($vi.FileVersion)"
+    Write-Host "  Product  : $($vi.ProductName) v$($vi.ProductVersion)"
+    Write-Host "  Company  : $($vi.CompanyName)"
+    Write-Host "  Receipt  : $($receipt.Path)"
 }
 
 Write-Host "[1/4] Verifying locked LixingComponents & design-token SHA-256 integrity..." -ForegroundColor Cyan
@@ -125,189 +225,56 @@ if (-not $SkipDesignCheck) {
     Write-Host "  OK: definitionSHA256 aligned ($webDef)"
 }
 
-if (-not $SkipTests) {
-    Write-Host "[2/4] Running CoreSpec automated unit & isolated control tests..." -ForegroundColor Cyan
-    & dotnet test (Join-Path $RepoRoot 'tests\CoreSpec.Tests\CoreSpec.Tests.csproj') -p:Platform=x64 -v minimal
-    if ($LASTEXITCODE -ne 0) { throw "dotnet test failed with exit code $LASTEXITCODE" }
-}
-
-Write-Host "[3/4] Publishing self-contained single-file CoreSpec.exe (win-x64, Release) to staging..." -ForegroundColor Cyan
-if (Test-Path -LiteralPath $StagingDir) {
-    Remove-Item -LiteralPath $StagingDir -Recurse -Force
-}
-New-Item -ItemType Directory -Path $StagingDir -Force | Out-Null
-
-& dotnet publish (Join-Path $RepoRoot 'src\CoreSpec.Host\CoreSpec.Host.csproj') `
-    -c Release `
-    -r win-x64 `
-    -p:Platform=x64 `
-    -p:CoreSpecSingleFile=true `
-    -p:SelfContained=true `
-    -p:PublishSingleFile=true `
-    -p:IncludeNativeLibrariesForSelfExtract=true `
-    -p:EnableCompressionInSingleFile=true `
-    -p:PublishTrimmed=$(if ($DisableTrim) { 'false' } else { 'true' }) `
-    -o $StagingDir
-
-if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
-
-$stagedExe = Join-Path $StagingDir 'CoreSpec.exe'
-if (-not (Test-Path -LiteralPath $stagedExe)) {
-    throw "Expected single-file output missing in staging: $stagedExe"
-}
-
-Get-ChildItem -LiteralPath $StagingDir -Recurse -File |
-    Where-Object { $_.Extension -in '.pdb', '.xml' } |
-    Remove-Item -Force
-
-$stagedFiles = @(Get-ChildItem -LiteralPath $StagingDir -Recurse -File)
-if ($stagedFiles.Count -eq 0 -or -not (Test-Path -LiteralPath $stagedExe)) {
-    throw "Staged CoreSpec.exe missing after cleanup: $stagedExe"
-}
-
-if (-not (Test-Path -LiteralPath $DistDir)) {
-    New-Item -ItemType Directory -Path $DistDir -Force | Out-Null
-}
-
-$exePath = Join-Path $DistDir 'CoreSpec.exe'
-$movedOldExePath = $null
-
-if (Test-Path -LiteralPath $exePath) {
-    try {
-        Remove-Item -LiteralPath $exePath -Force -ErrorAction Stop
-    } catch {
-        if (-not (Test-IsFileLockException -Exception $_.Exception)) {
-            throw
-        }
-
-        $sameVolTempDir = Resolve-SameVolumeTempDir -TargetDir $DistDir
-        if ($null -eq $sameVolTempDir) {
-            $targetRoot = [System.IO.Path]::GetPathRoot([System.IO.Path]::GetFullPath($DistDir))
-            throw "Cannot replace locked '$exePath': no same-volume temporary directory found for volume '$targetRoot' (existing build-receipt.json preserved)."
-        }
-
-        $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-        $moveDest = Join-Path $sameVolTempDir "CoreSpec-prev-$stamp-$PID.exe"
-        if (Test-Path -LiteralPath $moveDest) {
-            $suffix = [Guid]::NewGuid().ToString('N').Substring(0, 6)
-            $moveDest = Join-Path $sameVolTempDir "CoreSpec-prev-$stamp-$PID-$suffix.exe"
-        }
-
-        Write-Host "  Locked CoreSpec.exe in use; relocating via same-volume NTFS rename to $moveDest" -ForegroundColor Yellow
-        try {
-            Move-Item -LiteralPath $exePath -Destination $moveDest -Force -ErrorAction Stop
-            $movedOldExePath = $moveDest
-        } catch {
-            if (Test-Path -LiteralPath $moveDest) {
-                Remove-Item -LiteralPath $moveDest -Force -ErrorAction SilentlyContinue
-            }
-            throw "Failed to relocate locked '$exePath' to '$moveDest' (existing build-receipt.json preserved): $($_.Exception.Message)"
-        }
-    }
-}
-
-$deployedFiles = [System.Collections.Generic.List[string]]::new()
-$deployedSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-$createdTmpFiles = [System.Collections.Generic.List[string]]::new()
-$receiptPath = Join-Path $DistDir 'build-receipt.json'
-$receiptTmp = Join-Path $DistDir "build-receipt.json.tmp-$PID"
-
+# Projects share bin/obj even with different -OutDir values. Other checkouts may
+# target this output directory too, so protect both resources for the entire build.
+[IO.Directory]::CreateDirectory($ObjDir) | Out-Null
+[IO.Directory]::CreateDirectory($DistDir) | Out-Null
+$repoLock = Open-CoreSpecBuildLock $ObjDir
+$outputLock = $null
+$createdStage = $false
 try {
-    foreach ($sf in $stagedFiles) {
-        $rel = $sf.FullName.Substring($StagingDir.Length).TrimStart('\', '/')
-        $dest = Join-Path $DistDir $rel
-        $destParent = Split-Path -Parent $dest
-        if (-not (Test-Path -LiteralPath $destParent)) {
-            New-Item -ItemType Directory -Path $destParent -Force | Out-Null
-        }
-        $tmpDest = "$dest.tmp-$PID"
-        $createdTmpFiles.Add($tmpDest)
-        Copy-Item -LiteralPath $sf.FullName -Destination $tmpDest -Force -ErrorAction Stop
-        Move-Item -LiteralPath $tmpDest -Destination $dest -Force -ErrorAction Stop
-        [void]$createdTmpFiles.Remove($tmpDest)
-        $deployedFiles.Add($dest)
-        [void]$deployedSet.Add([System.IO.Path]::GetFullPath($dest))
+    $outputLock = Open-CoreSpecBuildLock $DistDir
+    [IO.Directory]::CreateDirectory($StagingDir) | Out-Null
+    $createdStage = $true
+
+    if (-not $SkipTests) {
+        Write-Host "[2/4] Running CoreSpec automated unit & isolated control tests..." -ForegroundColor Cyan
+        & dotnet test (Join-Path $RepoRoot 'tests\CoreSpec.Tests\CoreSpec.Tests.csproj') -p:Platform=x64 -v minimal
+        if ($LASTEXITCODE -ne 0) { throw "dotnet test failed with exit code $LASTEXITCODE" }
     }
 
-    if (-not (Test-Path -LiteralPath $exePath)) {
-        throw "Expected single-file output missing after deployment: $exePath"
+    Write-Host "[3/4] Publishing self-contained single-file CoreSpec.exe (win-x64, Release) to staging..." -ForegroundColor Cyan
+    & dotnet publish (Join-Path $RepoRoot 'src\CoreSpec.Host\CoreSpec.Host.csproj') `
+        -c Release `
+        -r win-x64 `
+        -p:Platform=x64 `
+        -p:CoreSpecSingleFile=true `
+        -p:SelfContained=true `
+        -p:PublishSingleFile=true `
+        -p:IncludeNativeLibrariesForSelfExtract=true `
+        -p:EnableCompressionInSingleFile=true `
+        -p:CoreSpecDisableTrim=$($DisableTrim.IsPresent) `
+        -o $StagingDir
+
+    if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
+
+    $stagedExe = Join-Path $StagingDir 'CoreSpec.exe'
+    if (-not (Test-Path -LiteralPath $stagedExe)) {
+        throw "Expected single-file output missing in staging: $stagedExe"
     }
 
-    $exeItem = Get-Item -LiteralPath $exePath -ErrorAction Stop
-    $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $exePath -ErrorAction Stop).Hash.ToLowerInvariant()
-    $sizeBytes = $exeItem.Length
-    $sizeMb = [math]::Round($sizeBytes / 1MB, 2)
-    $vi = $exeItem.VersionInfo
-
-    $receipt = @{
-        artifact = 'CoreSpec.exe'
-        sizeBytes = $sizeBytes
-        sizeMb = $sizeMb
-        sha256 = $hash
-        productName = $vi.ProductName
-        fileDescription = $vi.FileDescription
-        companyName = $vi.CompanyName
-        fileVersion = $vi.FileVersion
-        builtAt = (Get-Date).ToString('o')
-    } | ConvertTo-Json -Depth 4
-
-    [System.IO.File]::WriteAllText($receiptTmp, $receipt + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
-    Move-Item -LiteralPath $receiptTmp -Destination $receiptPath -Force -ErrorAction Stop
-    [void]$deployedSet.Add([System.IO.Path]::GetFullPath($receiptPath))
-} catch {
-    $deployErr = $_
-    if (Test-Path -LiteralPath $receiptTmp) {
-        Remove-Item -LiteralPath $receiptTmp -Force -ErrorAction SilentlyContinue
+    $extras = @(Get-ChildItem -LiteralPath $StagingDir -Recurse -Force -File | Where-Object {
+        $_.FullName -ne $stagedExe -and $_.Extension -notin '.pdb', '.xml'
+    })
+    if ($extras.Count -gt 0) {
+        throw "Unexpected sidecar(s) in single-file publish: $($extras.FullName -join ', ')"
     }
-    foreach ($tmp in $createdTmpFiles) {
-        if (Test-Path -LiteralPath $tmp) {
-            Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
-        }
+    Publish-CoreSpecPair $stagedExe $DistDir
+} finally {
+    if ($createdStage) {
+        try { [IO.Directory]::Delete($StagingDir, $true) }
+        catch { Write-Warning "Retained private staging directory '$StagingDir': $_" }
     }
-    foreach ($dep in $deployedFiles) {
-        if (Test-Path -LiteralPath $dep) {
-            Remove-Item -LiteralPath $dep -Force -ErrorAction SilentlyContinue
-        }
-    }
-    if ($null -ne $movedOldExePath -and (Test-Path -LiteralPath $movedOldExePath) -and -not (Test-Path -LiteralPath $exePath)) {
-        try {
-            Move-Item -LiteralPath $movedOldExePath -Destination $exePath -Force -ErrorAction Stop
-        } catch {
-            Write-Warning "Rollback warning: failed to restore '$movedOldExePath' to '$exePath': $($_.Exception.Message)"
-        }
-    }
-    throw "Failed to deploy staged artifact or write build-receipt.json in '$DistDir' (rollback attempted, existing build-receipt.json preserved): $($deployErr.Exception.Message)"
+    if ($null -ne $outputLock) { $outputLock.Dispose() }
+    $repoLock.Dispose()
 }
-
-$stalePatterns = @(
-    'CoreSpec*.pdb',
-    'CoreSpec*.xml',
-    'Microsoft.Web.WebView2.*.xml',
-    'CoreSpec.exe.old',
-    'CoreSpec.exe.tmp-*',
-    'build-receipt.json.tmp-*'
-)
-$staleFiles = @(Get-ChildItem -LiteralPath $DistDir -File | Where-Object {
-    $full = [System.IO.Path]::GetFullPath($_.FullName)
-    if ($deployedSet.Contains($full)) { return $false }
-    $name = $_.Name
-    foreach ($pat in $stalePatterns) {
-        if ($name -like $pat) { return $true }
-    }
-    return $false
-})
-foreach ($stale in $staleFiles) {
-    try {
-        Remove-Item -LiteralPath $stale.FullName -Force -ErrorAction Stop
-    } catch {
-        Write-Warning "Could not remove stale CoreSpec artifact '$($stale.FullName)': $($_.Exception.Message)"
-    }
-}
-
-Write-Host "[4/4] Publish complete!" -ForegroundColor Green
-Write-Host "  Artifact : $exePath ($sizeMb MB)"
-Write-Host "  SHA-256  : $hash"
-Write-Host "  FileVer  : $($vi.FileVersion)"
-Write-Host "  Product  : $($vi.ProductName) v$($vi.ProductVersion)"
-Write-Host "  Company  : $($vi.CompanyName)"
-Write-Host "  Receipt  : $receiptPath"

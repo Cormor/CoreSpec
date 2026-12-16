@@ -1,4 +1,4 @@
-using System.Runtime.InteropServices;
+using System.Buffers.Binary;
 using CoreSpec.Native;
 using Microsoft.Win32;
 
@@ -6,171 +6,157 @@ namespace CoreSpec.Telemetry;
 
 public static class CpuTopologyDetector
 {
-    public static unsafe CpuTopology Detect()
+    public static CpuTopology Detect() => Detect(out _);
+
+    internal static CpuTopology Detect(out ProcessorGroupPlan plan)
     {
-        string brand = ReadCpuBrand();
-
-        // 1. Read SYSTEM_CPU_SET_INFORMATION first to obtain true full-machine logical core count
-        // (Environment.ProcessorCount in .NET 6 reflects current process affinity mask, which may be restricted!)
-        var rawCores = ReadCpuSets();
-        int logicalCount = rawCores.Count > 0 ? rawCores.Count : Math.Max(1, Environment.ProcessorCount);
-
-        // 2. Read nominal MaxMhz for ALL machine logical cores via CallNtPowerInformation(11)
-        uint[] maxMhzByCore = ReadNominalMaxMhz(logicalCount);
-
-        if (rawCores.Count == 0)
-        {
-            // Safe fallback if API unavailable on older SKU
-            var fallback = new List<CoreTopologyInfo>(logicalCount);
-            for (int i = 0; i < logicalCount; i++)
-            {
-                uint mhz = i < maxMhzByCore.Length ? maxMhzByCore[i] : 3000;
-                fallback.Add(new CoreTopologyInfo(i, i, 0, CoreClusterType.Unified, $"C{i}", mhz, 0u, (ushort)(i / 64), i % 64, 0));
-            }
-            double baseGhzFallback = fallback.Count > 0 ? Math.Round(fallback.Max(c => c.NominalMaxMhz) / 1000.0, 2) : 3.0;
-            return new CpuTopology(brand, logicalCount, logicalCount, false, 0, 0, baseGhzFallback, fallback);
-        }
-
-        // Group by EfficiencyClass: if >1 distinct values, highest EfficiencyClass = P-Core, others = E-Core
-        var distinctClasses = rawCores.Select(c => c.EfficiencyClass).Distinct().OrderBy(x => x).ToList();
-        bool isHeterogeneous = distinctClasses.Count > 1;
-        byte maxEffClass = distinctClasses[^1];
-
-        var sorted = rawCores.OrderBy(c => c.LogicalIndex).ToList();
-        var cores = new List<CoreTopologyInfo>(sorted.Count);
-        int pIdx = 0;
-        int eIdx = 0;
-
-        foreach (var item in sorted)
-        {
-            CoreClusterType cluster;
-            string label;
-            if (isHeterogeneous)
-            {
-                if (item.EfficiencyClass == maxEffClass)
-                {
-                    cluster = CoreClusterType.Performance;
-                    label = $"P{pIdx++}";
-                }
-                else
-                {
-                    cluster = CoreClusterType.Efficiency;
-                    label = $"E{eIdx++}";
-                }
-            }
-            else
-            {
-                cluster = CoreClusterType.Unified;
-                label = $"C{item.LogicalIndex}";
-            }
-
-            uint mhz = item.LogicalIndex < maxMhzByCore.Length ? maxMhzByCore[item.LogicalIndex] : 3000;
-            cores.Add(new CoreTopologyInfo(
-                item.LogicalIndex, item.CoreIndex, item.EfficiencyClass, cluster, label, mhz,
-                CpuSetId: item.Id, Group: item.Group, LogicalProcessorIndex: item.LocalLogicalIndex, LastLevelCacheIndex: item.LastLevelCacheIndex));
-        }
-
-        int physicalCores = sorted.Select(c => (c.Group, c.CoreIndex)).Distinct().Count();
-        if (physicalCores <= 0) physicalCores = cores.Count;
-
-        double baseGhz = cores.Count > 0 ? Math.Round(cores.Max(c => c.NominalMaxMhz) / 1000.0, 2) : 3.0;
-        if (baseGhz <= 0.1) baseGhz = 3.0;
-
-        return new CpuTopology(
-            CpuBrand: brand,
-            LogicalCoreCount: cores.Count,
-            PhysicalCoreCount: physicalCores,
-            IsHeterogeneous: isHeterogeneous,
-            PCoreCount: pIdx,
-            ECoreCount: eIdx,
-            BaseClockGhz: baseGhz,
-            Cores: cores);
+        plan = ProcessorGroupPlan.Detect();
+        return Build(ReadCpuBrand(), plan, ReadCpuSets(), ReadPowerInformation(plan), Environment.ProcessorCount);
     }
 
-    private readonly record struct RawCpuSet(uint Id, ushort Group, int LogicalIndex, int LocalLogicalIndex, int CoreIndex, byte LastLevelCacheIndex, byte EfficiencyClass);
-
-    private static unsafe List<RawCpuSet> ReadCpuSets()
+    internal static CpuTopology Build(string brand, ProcessorGroupPlan plan, ReadOnlySpan<byte> records,
+        ReadOnlySpan<PROCESSOR_POWER_INFORMATION> power, int fallbackCount)
     {
-        var result = new List<RawCpuSet>();
-        Kernel32Api.GetSystemCpuSetInformation(IntPtr.Zero, 0, out uint needed, IntPtr.Zero, 0);
-        if (needed == 0 || needed > 4 * 1024 * 1024)
-            return result;
-
-        IntPtr buf = Marshal.AllocHGlobal((int)needed);
-        try
+        var raw = ParseCpuSets(records, plan);
+        var nominal = MapNominalMhz(plan, power);
+        bool verified = raw.Count > 0 && plan.GroupCount > 0;
+        if (raw.Count == 0)
         {
-            if (!Kernel32Api.GetSystemCpuSetInformation(buf, needed, out uint returned, IntPtr.Zero, 0))
-                return result;
+            // No physical-core grouping or writable identity can be inferred from counts.
+            foreach (var segment in plan.Segments)
+                for (int bit = 0; bit < segment.Count; bit++)
+                    raw.Add(new RawCpuSet(0, segment.Group, bit, -1, 0, 0));
 
-            byte* ptr = (byte*)buf;
-            uint offset = 0;
-            while (offset + 24 <= returned)
+            if (raw.Count == 0)
             {
-                uint size = *(uint*)(ptr + offset);
-                uint type = *(uint*)(ptr + offset + 4);
-                if (size < 24 || offset + size > returned)
-                    break;
-
-                if (type == 0) // CpuSetInformation
-                {
-                    // Exact Windows SDK SYSTEM_CPU_SET_INFORMATION layout:
-                    // +0 Size (4), +4 Type (4), +8 Id (4), +12 Group (2),
-                    // +14 LogicalProcessorIndex (1), +15 CoreIndex (1),
-                    // +16 LastLevelCacheIndex (1), +17 NumaNodeIndex (1), +18 EfficiencyClass (1)
-                    uint id = *(uint*)(ptr + offset + 8);
-                    ushort group = *(ushort*)(ptr + offset + 12);
-                    byte logicalIdx = *(ptr + offset + 14);
-                    byte coreIdx = *(ptr + offset + 15);
-                    byte llcIdx = *(ptr + offset + 16);
-                    byte effClass = *(ptr + offset + 18);
-                    int globalLogical = group * 64 + logicalIdx;
-                    result.Add(new RawCpuSet(id, group, globalLogical, logicalIdx, coreIdx, llcIdx, effClass));
-                }
-
-                offset += size;
+                // Capacity only. Without verified active groups, class 8 is unavailable.
+                int capacity = Math.Clamp(fallbackCount, 1, ushort.MaxValue * 64);
+                for (int i = 0; i < capacity; i++)
+                    raw.Add(new RawCpuSet(0, (ushort)(i / 64), i % 64, -1, 0, 0));
             }
         }
-        finally
+
+        byte maxClass = raw.Max(c => c.EfficiencyClass);
+        bool mixed = raw.Any(c => c.EfficiencyClass != maxClass);
+        int p = 0, e = 0;
+        var cores = new List<CoreTopologyInfo>(raw.Count);
+        for (int slot = 0; slot < raw.Count; slot++)
         {
-            Marshal.FreeHGlobal(buf);
+            var item = raw[slot];
+            CoreClusterType cluster = !mixed ? CoreClusterType.Unified :
+                item.EfficiencyClass == maxClass ? CoreClusterType.Performance : CoreClusterType.Efficiency;
+            string label = cluster switch
+            {
+                CoreClusterType.Performance => $"P{p++}",
+                CoreClusterType.Efficiency => $"E{e++}",
+                _ => $"C{item.LogicalIndex}"
+            };
+            cores.Add(new CoreTopologyInfo(item.LogicalIndex, item.CoreIndex, item.EfficiencyClass,
+                cluster, label, nominal.Length == 0 ? 0u : nominal[slot], verified ? item.Id : 0u,
+                item.Group, item.Bit, item.LastLevelCacheIndex));
         }
 
+        int physical = raw[0].CoreIndex < 0 ? 0 : raw.Select(c => (c.Group, c.CoreIndex)).Distinct().Count();
+        double baseGhz = nominal.Length == 0 ? 0 : Math.Round(nominal.Max() / 1000.0, 2);
+        return new CpuTopology(brand, cores.Count, physical, mixed, p, e, baseGhz, cores);
+    }
+
+    private readonly record struct RawCpuSet(uint Id, ushort Group, int Bit, int CoreIndex,
+        byte LastLevelCacheIndex, byte EfficiencyClass)
+    {
+        internal int LogicalIndex => Group * 64 + Bit;
+    }
+
+    private static List<RawCpuSet> ParseCpuSets(ReadOnlySpan<byte> data, ProcessorGroupPlan plan)
+    {
+        var rows = new List<RawCpuSet>();
+        var ids = new HashSet<uint>();
+        while (!data.IsEmpty)
+        {
+            if (data.Length < 8) return new();
+            uint size = BinaryPrimitives.ReadUInt32LittleEndian(data);
+            if (size < 8 || size > data.Length) return new();
+            // Unknown future record types are skipped by their declared size.
+            if (BinaryPrimitives.ReadUInt32LittleEndian(data[4..]) == 0)
+            {
+                if (size < 32) return new();
+                uint id = BinaryPrimitives.ReadUInt32LittleEndian(data[8..]);
+                ushort group = BinaryPrimitives.ReadUInt16LittleEndian(data[12..]);
+                if (id == 0 || !ids.Add(id) || data[14] >= 64 || data[15] >= 64) return new();
+                rows.Add(new RawCpuSet(id, group, data[14], data[15], data[16], data[18]));
+            }
+            data = data[(int)size..];
+        }
+
+        if (plan.GroupCount != 0 && rows.Count != plan.LogicalProcessorCount) return new();
+        rows.Sort(static (a, b) => a.LogicalIndex.CompareTo(b.LogicalIndex));
+        int groupIndex = 0, bit = 0;
+        foreach (var row in rows)
+        {
+            if (row.Group != groupIndex)
+            {
+                if (bit == 0 || row.Group != groupIndex + 1) return new();
+                groupIndex++;
+                bit = 0;
+            }
+            if (row.Bit != bit++) return new();
+            if (plan.GroupCount != 0 &&
+                (groupIndex >= plan.GroupCount || row.Bit >= plan.Segments[groupIndex].Count)) return new();
+        }
+        return rows;
+    }
+
+    private static unsafe byte[] ReadCpuSets()
+    {
+        try
+        {
+            Kernel32Api.GetSystemCpuSetInformation(IntPtr.Zero, 0, out uint needed, IntPtr.Zero, 0);
+            if (needed == 0 || needed > 4 * 1024 * 1024) return Array.Empty<byte>();
+            byte[] buffer = new byte[needed];
+            fixed (byte* ptr = buffer)
+            {
+                if (!Kernel32Api.GetSystemCpuSetInformation((IntPtr)ptr, needed, out uint returned, IntPtr.Zero, 0)
+                    || returned > needed) return Array.Empty<byte>();
+                return returned == needed ? buffer : buffer[..(int)returned];
+            }
+        }
+        catch (Exception ex) when (ex is EntryPointNotFoundException or DllNotFoundException)
+        {
+            return Array.Empty<byte>();
+        }
+    }
+
+    private static unsafe PROCESSOR_POWER_INFORMATION[] ReadPowerInformation(ProcessorGroupPlan plan)
+    {
+        // This API supplies Number but not Group. Never assume its numbering
+        // matches group * 64 + bit or even a dense cross-group ordering.
+        if (plan.GroupCount != 1) return Array.Empty<PROCESSOR_POWER_INFORMATION>();
+        var records = new PROCESSOR_POWER_INFORMATION[plan.LogicalProcessorCount];
+        try
+        {
+            fixed (PROCESSOR_POWER_INFORMATION* buffer = records)
+            {
+                uint bytes = checked((uint)(records.Length * sizeof(PROCESSOR_POWER_INFORMATION)));
+                if (NtApi.CallNtPowerInformation(NativeConstants.ProcessorInformation, IntPtr.Zero, 0,
+                    (IntPtr)buffer, bytes) == NativeConstants.STATUS_SUCCESS)
+                    return records;
+            }
+        }
+        catch (Exception ex) when (ex is EntryPointNotFoundException or DllNotFoundException) { }
+        return Array.Empty<PROCESSOR_POWER_INFORMATION>();
+    }
+
+    private static uint[] MapNominalMhz(ProcessorGroupPlan plan, ReadOnlySpan<PROCESSOR_POWER_INFORMATION> power)
+    {
+        if (plan.GroupCount != 1 || power.Length != plan.LogicalProcessorCount) return Array.Empty<uint>();
+        var result = new uint[power.Length];
+        foreach (var record in power)
+        {
+            if (record.Number >= result.Length || record.MaxMhz == 0 || result[record.Number] != 0)
+                return Array.Empty<uint>();
+            result[record.Number] = record.MaxMhz;
+        }
         return result;
-    }
-
-    private static unsafe uint[] ReadNominalMaxMhz(int logicalCount)
-    {
-        uint[] res = new uint[logicalCount];
-        int structSize = sizeof(PROCESSOR_POWER_INFORMATION);
-        uint bufSize = (uint)(logicalCount * structSize);
-        IntPtr buf = Marshal.AllocHGlobal((int)bufSize);
-        try
-        {
-            int status = NtApi.CallNtPowerInformation(
-                NativeConstants.ProcessorInformation,
-                IntPtr.Zero,
-                0,
-                buf,
-                bufSize);
-
-            if (status == NativeConstants.STATUS_SUCCESS)
-            {
-                var arr = (PROCESSOR_POWER_INFORMATION*)buf;
-                for (int i = 0; i < logicalCount; i++)
-                {
-                    uint idx = arr[i].Number;
-                    if (idx < (uint)logicalCount)
-                        res[idx] = arr[i].MaxMhz;
-                    else
-                        res[i] = arr[i].MaxMhz;
-                }
-            }
-        }
-        finally
-        {
-            Marshal.FreeHGlobal(buf);
-        }
-        return res;
     }
 
     private static string ReadCpuBrand()
@@ -185,6 +171,6 @@ public static class CpuTopologyDetector
         catch
         {
         }
-        return $"x64 Processor ({Environment.ProcessorCount} Logical Cores)";
+        return "x64 Processor";
     }
 }

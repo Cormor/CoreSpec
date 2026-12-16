@@ -13,6 +13,8 @@ public sealed class GpuTelemetrySampler : IDisposable
     private const double BytesPerMiB = 1024.0 * 1024.0;
     private readonly Func<IReadOnlyList<ProcessEntry>> _processProvider;
     private readonly Func<CancellationToken, GpuTelemetry>? _customSampleStep;
+    private readonly Func<CancellationToken, INvmlSource?> _openNvml;
+    private INvmlSource? _activeNvml;
     private readonly object _gate = new();
 
     private bool _active, _disposed;
@@ -25,16 +27,19 @@ public sealed class GpuTelemetrySampler : IDisposable
     public GpuTelemetrySampler(Func<IReadOnlyList<ProcessEntry>>? processProvider = null)
         : this(processProvider, null) { }
 
-    internal GpuTelemetrySampler(Func<IReadOnlyList<ProcessEntry>>? processProvider, Func<CancellationToken, GpuTelemetry>? customSampleStep)
+    internal GpuTelemetrySampler(Func<IReadOnlyList<ProcessEntry>>? processProvider,
+        Func<CancellationToken, GpuTelemetry>? customSampleStep, Func<CancellationToken, INvmlSource?>? openNvml = null)
     {
         _processProvider = processProvider ?? (() => Array.Empty<ProcessEntry>());
         _customSampleStep = customSampleStep;
+        _openNvml = openNvml ?? (_ => NvmlReader.Open());
     }
 
     public GpuTelemetry Latest => _active && !_disposed ? _latest : GpuTelemetry.Disabled;
     public bool HasActiveHandles => Volatile.Read(ref _openHandleCount) > 0;
     public bool IsLoopRunning => Volatile.Read(ref _loopRunning) != 0;
     public long SampledFrames => Volatile.Read(ref _sampledFrames);
+    internal NvmlProcessIdentity NvmlWorker => Volatile.Read(ref _activeNvml)?.Worker ?? default;
 
     public void SetActive(bool active)
     {
@@ -73,8 +78,7 @@ public sealed class GpuTelemetrySampler : IDisposable
             if (_disposed || !IsOwner(ownerId) || _latest.Enabled) return;
             Thread.Sleep(15);
         }
-        if (IsOwner(ownerId) && !_latest.Enabled)
-            TryPublish(ownerId, new GpuTelemetry(true, Array.Empty<GpuDeviceTelemetry>(), DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), false, Array.Empty<GpuProcessEntry>()));
+        // A deadline is not a reading. Only the owning sampler publishes frames.
     }
 
     public async Task<bool> WaitForResourcesReleasedAsync(int timeoutMs = 3000)
@@ -107,7 +111,7 @@ public sealed class GpuTelemetrySampler : IDisposable
             Interlocked.Exchange(ref _loopRunning, 1);
             IntPtr gpuQuery = IntPtr.Zero, hEng = IntPtr.Zero, hAdDed = IntPtr.Zero, hAdShr = IntPtr.Zero, hPrDed = IntPtr.Zero, hPrShr = IntPtr.Zero, arrayBuf = IntPtr.Zero;
             uint arrayBufSize = 0;
-            NvmlReader? nvml = null;
+            INvmlSource? nvml = null;
             bool pdhWarmed = false;
             IReadOnlyList<DxgiPhysicalAdapter> adapters = Array.Empty<DxgiPhysicalAdapter>();
             long lastEnumTick = 0;
@@ -127,12 +131,13 @@ public sealed class GpuTelemetrySampler : IDisposable
                 }
                 adapters = DxgiAdapterReader.EnumeratePhysicalAdapters();
                 lastEnumTick = Environment.TickCount64;
-                if (adapters.Any(a => a.VendorId == 0x10DEu))
+                if (!ct.IsCancellationRequested && adapters.Any(a => a.VendorId == 0x10DEu))
                 {
-                    nvml = new NvmlReader();
-                    if (nvml.TryInitialize()) Interlocked.Increment(ref _openHandleCount);
-                    else { nvml.Dispose(); nvml = null; }
+                    nvml = _openNvml(ct);
+                    Volatile.Write(ref _activeNvml, nvml);
+                    if (nvml != null) Interlocked.Increment(ref _openHandleCount);
                 }
+                if (ct.IsCancellationRequested) return;
                 if (PdhApi.PdhOpenQueryW(null, IntPtr.Zero, out gpuQuery) == 0 && gpuQuery != IntPtr.Zero)
                 {
                     Interlocked.Increment(ref _openHandleCount);
@@ -169,18 +174,16 @@ public sealed class GpuTelemetrySampler : IDisposable
             {
                 if (gpuQuery != IntPtr.Zero) { PdhApi.PdhCloseQuery(gpuQuery); Interlocked.Decrement(ref _openHandleCount); }
                 if (arrayBuf != IntPtr.Zero) { Marshal.FreeHGlobal(arrayBuf); Interlocked.Decrement(ref _openHandleCount); }
-                if (nvml != null) { nvml.Dispose(); Interlocked.Decrement(ref _openHandleCount); }
-                if (_customSampleStep == null && !_active)
+                if (nvml != null)
                 {
-                    try
+                    try { nvml.Dispose(); }
+                    finally
                     {
-                        System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
-                        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
-                        GC.WaitForPendingFinalizers();
-                        Kernel32Api.SetProcessWorkingSetSizeEx(Kernel32Api.GetCurrentProcess(), unchecked((nuint)(nint)(-1)), unchecked((nuint)(nint)(-1)), 0);
+                        Volatile.Write(ref _activeNvml, null);
+                        Interlocked.Decrement(ref _openHandleCount);
                     }
-                    catch { }
                 }
+                // This sampler owns the handles above, not the live process working set.
                 Interlocked.Exchange(ref _loopRunning, 0);
             }
         }
@@ -192,7 +195,7 @@ public sealed class GpuTelemetrySampler : IDisposable
     }
 
     private GpuTelemetry BuildGpuSnapshot(
-        IReadOnlyList<DxgiPhysicalAdapter> adapters, NvmlReader? nvml, bool pdhOk, bool pdhWarmed,
+        IReadOnlyList<DxgiPhysicalAdapter> adapters, INvmlSource? nvml, bool pdhOk, bool pdhWarmed,
         IntPtr hEng, IntPtr hAdDed, IntPtr hAdShr, IntPtr hPrDed, IntPtr hPrShr,
         ref IntPtr buf, ref uint bufSize)
     {
@@ -230,7 +233,7 @@ public sealed class GpuTelemetrySampler : IDisposable
             ReadProcMem(hPrShr, luidToDev, procMem, isShared: true, ref buf, ref bufSize);
         }
 
-        var nvmlSnaps = nvml != null && nvml.IsAvailable ? nvml.ReadAll() : Array.Empty<NvmlGpuSnapshot>();
+        var nvmlSnaps = nvml?.ReadAll() ?? Array.Empty<NvmlGpuSnapshot>();
         var devices = new List<GpuDeviceTelemetry>(adapters.Count);
         foreach (var a in adapters)
         {
@@ -265,8 +268,9 @@ public sealed class GpuTelemetrySampler : IDisposable
                 maxUtil, busiest, dedUsed, dedTotal, shrUsed, shrLimit, engines, sensors));
         }
 
-        var procLookup = new Dictionary<uint, (string Name, long CreateTime)>();
-        foreach (var p in _processProvider()) procLookup[p.Pid] = (p.Name, p.CreateTime);
+        var snapshot = _processProvider();
+        var procLookup = new Dictionary<uint, ProcessEntry>(snapshot.Count);
+        foreach (var p in snapshot) procLookup[p.Pid] = p;
 
         var procBestEng = new Dictionary<(string DevId, uint Pid), (string Engine, double Util)>();
         foreach (var kv in procEng)
@@ -287,8 +291,9 @@ public sealed class GpuTelemetrySampler : IDisposable
             double? ded = hasMem ? SanitizeGpuMemMb(pm.Ded, dev?.DedicatedTotalMb, 131072.0) : null;
             double? shr = hasMem ? SanitizeGpuMemMb(pm.Shr, dev?.SharedLimitMb, 262144.0) : null;
             if ((util ?? 0) < 0.05 && (ded ?? 0) < 1.0 && (shr ?? 0) < 1.0) continue;
-            var info = procLookup.TryGetValue(k.Pid, out var pi) ? pi : ($"PID {k.Pid}", 0L);
-            procs.Add(new GpuProcessEntry(k.Pid, info.Item2, info.Item1, k.DevId, hasEng ? be.Engine : "", util, ded, shr));
+            procLookup.TryGetValue(k.Pid, out var info);
+            procs.Add(new GpuProcessEntry(k.Pid, info?.CreateTime ?? 0, info?.Name ?? $"PID {k.Pid}", k.DevId,
+                hasEng ? be.Engine : "", util, ded, shr, info?.RiskLevel, info?.IsCritical, info?.IsSelfOrOwned));
         }
         procs.Sort((a, b) =>
         {

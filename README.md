@@ -1,227 +1,227 @@
 <div align="center">
 
-<img src="assets/corespec-logo.svg" alt="核鉴 CoreSpec Logo" width="76" height="76" />
+<img src="assets/corespec-logo.svg" alt="" width="68" height="68" />
 
 # 核鉴 · CoreSpec
 
-**超低自耗 Windows 精密系统监视器、显卡驾驶舱与智能进程治理台**
+**卡顿已经过去了，还能回到那一秒。**
 
-> 把任务管理器的直观、Process Lasso 级的持续调度，装进一个 **20 MB 免安装单文件**——后台驻留近乎零存在感，开窗即见 3D 异构核晶格，且**默认 0 显存占用，绝不抢占游戏、渲染与本地 AI 推理资源**。
+Windows 托盘里的系统监视器。平时看趋势，忙时找进程，想弄清原因再展开主控台。
 
-[![Release](https://img.shields.io/github/v/release/Cormor/CoreSpec?style=flat-square&color=1f9db0&label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC)](https://github.com/Cormor/CoreSpec/releases/latest)
-![Platform](https://img.shields.io/badge/Windows%2010%2F11-x64%20%E5%8D%95%E6%96%87%E4%BB%B6%E5%85%8D%E5%AE%89%E8%A3%85-0e7490?style=flat-square)
-![Overhead](https://img.shields.io/badge/%E6%89%98%E7%9B%98%E9%A9%BB%E7%95%99-0.03%25%20CPU%20%C2%B7%2014.8%20MB-0f766e?style=flat-square)
-![ZeroGPU](https://img.shields.io/badge/%E4%B8%BB%E6%8E%A7%E5%8F%B0%E6%98%BE%E5%AD%98-0%20MiB%20(%E5%BC%BA%E5%88%B6%E8%BD%AF%E6%B8%B2)-155e75?style=flat-square)
-![SignedUpdate](https://img.shields.io/badge/%E6%9B%B4%E6%96%B0%E6%A0%A1%E9%AA%8C-RSA--3072%20%E7%AD%BE%E5%90%8D%E9%AA%8C%E7%AD%BE-334155?style=flat-square)
+[![最新公开版本](https://img.shields.io/github/v/release/Cormor/CoreSpec?style=flat-square&color=1f9db0&label=Release)](https://github.com/Cormor/CoreSpec/releases/latest)
+![系统](https://img.shields.io/badge/Windows%2010%20%2F%2011-x64-166572?style=flat-square)
+![架构](https://img.shields.io/badge/WinForms-WebView2%20on%20demand-334155?style=flat-square)
 
-[**立即下载最新版**](https://github.com/Cormor/CoreSpec/releases/latest) · [**30 秒快速上手**](#-30-秒快速上手) · [**真机界面实拍**](#-核心能力与实拍导览) · [**高频实战指南**](#-高频实战场景指南) · [**性能实测**](#-实测占用与诚实边界) · [**模块文档 (`docs/ue/`)**](docs/ue/README.md)
-
-<br />
+[**下载公开版**](https://github.com/Cormor/CoreSpec/releases/latest) · [快速上手](#快速上手) · [回看负载](#回看负载) · [定位进程](#定位进程) · [实际开销](#实际开销) · [开发文档](docs/ue/README.md)
 
 <picture>
-  <source media="(prefers-color-scheme: light)" srcset="docs/images/hero-overview-light.png" />
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-overview-dark.png" />
-  <img src="docs/images/hero-overview-dark.png" alt="核鉴 CoreSpec 主控台：3D 异构核晶格、物理/虚拟提交双账本、60 秒回放与单进程实时网速" width="100%" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/overview-light-22.png" />
+  <img src="docs/images/overview-dark-22.png" alt="核鉴主控台：逐核负载、物理内存和提交量、读写与网速、最近一分钟时间轴及进程列表" />
 </picture>
 
-<sub>自动跟随 GitHub 深浅主题切换预览 · 支持「冷青」「黑金」「铂白」与色觉友好主题 · 以上均为 Windows 真机实拍，非概念效果图</sub>
+[冷青深色](docs/images/overview-dark-22.png) · [黑金深色](docs/images/overview-gold-22.png) · [铂白浅色](docs/images/overview-light-22.png)
 
 </div>
 
----
+> 本页介绍仓库版本 **2.3.0**。公开下载以 [Releases](https://github.com/Cormor/CoreSpec/releases) 的版本和说明为准。图中是生产页面与原生快览控件，使用示例工作站数据演示，没有展示真实用户的程序和路径。
 
-## 为什么选择 核鉴 · CoreSpec？
+**这一版，关窗也能接着记。** 只留托盘时，磁盘读写、网卡收发和环回接口仍按原来的节奏采集。打开主控台能接上关窗时那段曲线。想知道是谁在忙，看[负载对照](#回看负载)；想核实系统进程的调度设置，看[只读检查器](#只读检查器)。
 
-常规监控软件要么功能简陋看不到细账，要么常驻吃 CPU、占几百 MB 显存，甚至悄悄塞入高危未签名内核驱动。**核鉴 · CoreSpec** 从底层重写了 Windows 遥测与治理链路：
+## 快速上手
 
-| 痛点对比 | 传统任务管理器 / 常规监控工具 | 核鉴 · CoreSpec v2.0 |
-| --- | --- | --- |
-| **常驻开销** | Web/Electron 面板常驻动辄 150–400 MB、持续占显存 | **冷态 0.033% CPU / 26.6 MB**；关闭主窗热退场后 **0.038% CPU / 14.8 MB**、**0 WebView2** |
-| **显卡零干扰** | 界面硬件加速与全屏游戏/渲染/本地大模型争抢显存 | 主控台默认 `--disable-gpu --disable-gpu-compositing`，**零硬件 GPU 子进程** |
-| **单进程实时网速** | 看不清具体哪个进程在跑流量或只给粗略总值 | 原生 P/Invoke ETW 实时单进程网速 + 60 秒双线波形 + 吸顶连接明细 |
-| **显卡到底被谁吃了** | 只有一个笼统百分比，查不到引擎与进程显存明细 | **专属显卡驾驶舱**：物理卡去重、3D/编解码引擎趋势、专用/共享显存与活跃进程一键调度 |
-| **异构大小核调优** | 手算十六进制亲和力掩码（如 `0xC03C3`），极易配错 | **可视化 P-Core / E-Core 拓扑核心矩阵**，点选分组即刻生效，告别手算掩码 |
-| **系统安全边界** | 依赖 WinRing0 等高危第三方驱动，易触发反作弊拦截 | **零第三方内核驱动**；纯标准 Windows 只读接口 + L0–L3 四级护栏防误杀关键进程 |
-
----
-
-## 核心能力与实拍导览
-
-### 1. 三层渐进架构：轻看一眼不打扰，点开即深度掌控
-
-- **L0 托盘微图标**：常驻任务栏实时映射系统状态，后台零 WebView2、零磁盘/温度 IOCTL 唤醒。
-- **L1 纯原生无焦点飞出 HUD**：单击托盘瞬时弹出，**绝不抢占全屏游戏或文档焦点**，一眼看完核心负载、高虚拟提交预警与 Top 5 占用进程，并支持一键定位。
-- **L2 3D 光学主控台**：按需唤醒、关闭自动释放进程回归托盘极省态；提供冷青 / 黑金 / 铂白与色觉友好配色。
+1. 在对应发行页下载 `CoreSpec-v版本号-win-x64.exe`，放进固定的本地目录，双击运行。单文件内置 .NET，主控台另需 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/)。托盘与快览是原生界面，不需要先打开浏览器。
+2. 关掉窗口，核鉴会留在通知区。**单击**图标看快览，**双击**打开主控台，**右键**暂停、切换图标、设置自启或退出。只想静默启动可用 `CoreSpec.exe --minimized`。
+3. 按 `Ctrl+K`，试试输入进程名、PID、“显卡”或“高虚拟提交”。右上角「视图」能换冷青、黑金、铂白或跟随系统，另有色觉友好模式。
 
 <table>
-  <tr>
-    <td width="34%" align="center">
-      <img src="docs/images/l1-flyout-hud.png" alt="L1 纯原生无焦点托盘飞出 HUD" width="100%" />
-      <br /><sub><b>L1 原生无焦点 HUD</b>：零 WebView2、不抢焦点、一眼看清 P/E 核与 Top 5</sub>
-    </td>
-    <td width="66%" align="center">
-      <img src="docs/images/hero-overview-light.png" alt="L2 铂白浅色主控台" width="100%" />
-      <br /><sub><b>L2 铂白浅色主题</b>：3D 异构核负载晶格、物理/虚拟提交双账本与 60s 时间轴回放</sub>
-    </td>
-  </tr>
+<tr>
+<td width="42%"><img src="docs/images/tray-preview-22.png" alt="托盘快览：四项负载、逐核占用、前五名和上一段高负载的时间" /></td>
+<td>
+
+**瞄一眼，不抢输入焦点**
+
+点处理器、内存、磁盘或网络卡片切换排行。鼠标移到列表上，名次就定住，其他数字继续更新。点一行，在主控台定位这个实例。
+
+**看见尖峰，先记下时间**
+
+图标边缘会提示压力。快览底部的「回看」带你回到最近一次记录；不需要一直盯着监视器。
+
+**用完，关窗就好**
+
+默认先挂起主控台，短时间重开可复用；空闲 20 秒后释放浏览器。也可以在「设置与记录」选立即释放、10 秒或一直挂起。
+
+治理规则改了一半，要先去忙别的？点 × 时，如果这次关窗会清掉编辑，核鉴会告诉你何时清掉。选「最小化保留」可以稍后接着改，不会倒计时，也不会自动提交。没改过或已改回原值，照常收起。
+
+平时喜欢秒开，临时又想腾出内存？收起窗口后，右键托盘选择「释放已收起的主控台」。只对这次有效，原来的保留时间和网络记录偏好不变。页面有未提交的编辑时，菜单会让你明确选择是否舍弃。
+
+</td>
+</tr>
 </table>
 
----
+## 回看负载
 
-### 2. 进程深度检查器：实时单进程网速 + 四组优先级一键调度
+**举个例子：渲染时画面顿了一下，打开监视器时 CPU 已经回落。**
 
-点击任意进程滑出右侧深度检查器，**无需翻找多级右键菜单**：
-- **四组统一优先级面板**：同屏直接调节 **CPU / I/O / 内存 / WDDM GPU 优先级**（对齐 Process Lasso，GPU 支持 0–5 档且高危档位带二次确认与一键还原，永久规则硬锁安全上限 0–3）。
-- **独立网络与服务页签**：单进程 4 项网络 KPI、60 秒收发双线波形与吸顶连接列表；支持安全挂起（带崩溃恢复账本）、效率模式、修剪工作集及「保存当前配置为永久规则」。
+点「回顾 60s」或快览里的「回看」。选一个平稳时刻设为基准，再点曲线、峰值或上一段压力。五条曲线会一起移到同一刻，不必分别猜时间。
 
-<div align="center">
-  <img src="docs/images/process-drawer.png" alt="进程深度检查器抽屉：四组优先级、网络 KPI 与快捷处置" width="96%" />
-</div>
+![负载对照：选中 14:03:17，CPU 达 93%，磁盘读写达 151 MiB/s，两项的同期首位进程不同](docs/images/load-review-22.png)
 
----
+图中 14:03:17 的 CPU 比基准高 **73 个百分点**，磁盘读写也上升了 **123 MiB/s**。CPU 排在前面的是 RenderStudio，进程 I/O 最高的却是 FrameEncoder。点「回看此刻」查看留下的进程记录，或用「复制摘要」留给下一次对比。
 
-### 3. 硬件全景四象限 & 显卡驾驶舱：看清每一瓦功耗与每一块显存
+- **同期首位**只在当时留存的进程中比较。进程 I/O 不等于物理磁盘读写，排行是排查线索，不足以单独判定原因。
+- **托盘异常后短时观测**默认开启。主窗和快览都收起时，遇到 CPU、内存、提交或磁盘高负载，才短暂查看随后仍繁忙的进程。界面区分事后观测与同期记录；可在设置中关闭。
+- 缺数据的时间段留空，不用现在的数字补历史。回放只读。回到实时后，控制操作还需核对进程身份。
 
-切入「硬件性能」页才按需启动硬件采集链，离开即刻释放全部句柄（不拖累常驻）：
-- **全景四象限**：单屏同时浏览 20+ 异构核心热力、去重物理显卡、8 格精细内存分区（活跃/修改页/备用缓存/分页池）与带温度/IOPS/延迟队列的紧凑磁盘表。
-- **显卡专属驾驶舱**：自动滤除虚拟显示节点还原物理独显，实时展示 **3D 渲染 / 显存复制 / 编解码等引擎占用**、专用与共享显存条、温度/功耗/频率/风扇传感器，以及 **活跃 GPU 进程排行**（点击「调度」直达抽屉定位）。
+**为什么有时还会留白？** 曲线按采集时间连线。刚启动、主动暂停、设备暂时没有返回有效值时，不会跨过空档连线，也不把单个读数画成散点。已有有效值就先显示数字，等到连续的第二笔才有一段线。连续测得的零速率是一条平线。
+
+顶栏设置的是界面刷新间隔。磁盘约每秒取得一次速率，网卡按刷新档位约每 0.25、0.5 或 1 秒取一次。最近一分钟按秒保留摘要，快档另保留实际的速率采样。收起窗口不改变这套节奏。进程级网速是另一项功能，取决于权限、采集通道和你的[记录设置](#常用按键和设置)。
+
+## 定位进程
 
 <table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="docs/images/hardware-overview.png" alt="硬件性能全景四象限" width="100%" />
-      <br /><sub><b>硬件全景概览</b>：异构核、物理显卡、8 格内存与磁盘温度/IOPS 同屏尽览</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="docs/images/gpu-cockpit.png" alt="显卡专属驾驶舱" width="100%" />
-      <br /><sub><b>显卡驾驶舱</b>：引擎趋势、显存分布、板卡传感器与活跃 GPU 进程一键调度</sub>
-    </td>
-  </tr>
+<tr>
+<td width="48%"><img src="docs/images/process-group-22.png" alt="五个同名浏览器进程，按 PID、CPU 与私有工作集对比" /></td>
+<td>
+
+**同名进程多，也能找对那一个**
+
+`Ctrl+K` 搜到一组同名进程时，按回车展开。对比组内 CPU、私有工作集和 PID，再进入检查器。也可以直接输入 PID。
+
+展开的是一次快照，条长相对本组最大值。定位时核对 PID 和创建时间；目标已退出时不会选中后来占用相同 PID 的程序。
+
+</td>
+</tr>
 </table>
 
----
+- **新进程的第一笔读数**：整机 CPU 与进程 CPU 可以在不同时间就绪。首次打开或恢复采样时，可以先看内存、选择进程，CPU 和读写速率在有前后两次计数后才显示。空白处的「—」与真正的 0 不是一回事。
+- **进程总览**：按应用、浏览器、开发、服务或高虚拟提交等条件缩小范围。点表头排序，用「列配置」调整显示内容；CPU 看时间占比与等效核数，内存分开看物理用量和虚拟提交。
+- **检查器**：查看单个进程的趋势、连接和文件信息。系统支持且权限足够时，可调整优先级、效率模式、CPU 亲和性和 CPU Sets。选核器按实际拓扑提供选项。
+- **智能治理**：可把一次设置保存为持续规则，或用 ProBalance、限流和看门狗处理重复负载。优先限定到具体文件路径；同名规则影响范围更大。同一进程命中多条永久规则时，列表靠前的优先生效，可在「永久规则」表里拖动整行或用 ↑ ↓ 调整优先级。临时调整与恢复结果可在记录中核对。**只监视无需开启治理。**
+- **选核与规则**：在多处理器组上区分组号和组内编号。只改旧规则的优先级时，原来的「仅 P 核」仍会跟随机器拓扑，不会悄悄变成一串固定核号。无法确认目标时，会跳过相应的选核动作，不自动改成硬亲和性。
+- **启动与服务**：查看启动来源、目标是否存在及签名。服务宿主和实际服务 DLL 分开判断，可隐藏 Microsoft 签名项聚焦第三方程序。选中服务表里带下划线的 PID，按 Enter 或空格打开所属进程，Esc 回到原按钮；服务已换进程时回到服务搜索。
 
-### 4. 智能持续治理 & 可视化 P/E 拓扑选核：彻底告别手算掩码
+控制分为普通应用、桌面外壳、系统服务和关键进程四级。部分操作要二次确认或长按；`dwm.exe` 和系统关键进程禁止挂起或结束。检查器、右键菜单和挂起清单共享正在处理的操作。等待同一进程的结束结果时，切页或换入口也不会再发起一次。超时或切换到管理员都不会自动重发。
 
-- **持续治理引擎**：内置 **ProBalance 动态响应保护**（自动压制抢占 CPU 的后台进程，支持真实「排除前台进程」防误伤当前游戏/工作窗）、**SmartTrim 智能内存修剪**、**性能模式电源方案联动**与 **Watchdog 看门狗**（支持按负载自动降 CPU/I/O 优先级，并在负载回稳连续 **5 秒后自动恢复**，附带可审计恢复账本）。
-- **永久规则零门槛配置**：智能目标选择器直接从运行中进程或 `.exe` 文件选取；**可视化 CPU 拓扑核心矩阵** 自动识别本机 P-Core / E-Core 分组与超线程配对，一键「仅性能核」「仅能效核」「避开 Core 0」，十六进制掩码自动折叠收纳在高级区。
+### 只读检查器
+
+[![核鉴自身的检查器：可以复制 CPU、I/O、内存、GPU 调度状态与效率模式，不能修改](docs/images/readonly-22.png)](docs/images/readonly-22.png)
+
+点进程，在「概览与处置」看调度状态，按「复制读数」留档；切到「核亲和性」查看可用的掩码和 CPU Sets。**只读限制修改，不隐藏系统允许查询的结果。** 某一项被 Windows 拒绝时，会标明原因，其余项仍然可读。若只保护 GPU 档位，其他操作仍按该进程的实际风险和权限判断。
+
+对于允许修改的进程，已选档位和复制内容都以最近一次核实的值为准。应用中的目标单独提示，提交成功后重新读取；写入失败不把目标档位显示成结果。
+
+## 硬件和网络
+
+[![硬件性能页：处理器与内存、磁盘、网卡、显卡概览](docs/images/hardware-overview-22.png)](docs/images/hardware-overview-22.png)
+
+- **处理器与内存**：逐核查看用户态和内核态负载；有混合核拓扑时可分别看 P 核和 E 核。总览左表盘按物理容量算占比，右表盘按提交上限算。右侧的黄色指针标出物理容量在提交表盘上的位置，越过它不等于物理内存用尽。
+- **读数空缺时**：核鉴按组汇总 CPU 时间。少一组、正在重新建立基线或没有可用的频率计数器时，对应位置显示「—」，趋势线留空。时间占比、效用率和估算频率分别取值，缺一项不会用另一项顶替。进程的效用率是估算，CPU 时间占比不靠这项估算。
+- **磁盘与网络**：一起看吞吐和延迟；区分网卡流量、进程流量与环回通信。普通权限可看整机读数。环回只统计系统接口报告的字节；有些本机通信不计入，所以这里的 0 不代表没有本机连接。单进程网速需要管理员权限和可用的 ETW 通道。
+- **显卡**：在「硬件性能 → 显卡」按引擎筛选进程，结合显存、温度和功耗排查。支持的传感器因显卡与驱动而异；读不到时显示缺失，不冒充零值。界面硬件加速与显卡监测是两个独立选项。
+
+[![显卡页：利用率、引擎、显存、功耗和进程](docs/images/gpu-cockpit-22.png)](docs/images/gpu-cockpit-22.png)
+
+### 哪个进程在联网？
 
 <table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="docs/images/governance-engine.png" alt="智能治理引擎：ProBalance、SmartTrim 与顶置统一保存栏" width="100%" />
-      <br /><sub><b>智能治理总控</b>：顶栏唯一状态保存条、ProBalance & SmartTrim 排除前台真开关</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="docs/images/core-picker-matrix.png" alt="可视化异构 P/E 拓扑核心选择器矩阵" width="100%" />
-      <br /><sub><b>可视化拓扑选核</b>：自动分出 P-Core / E-Core 物理核组，点选即生成精准亲和力</sub>
-    </td>
-  </tr>
+<tr>
+<td width="38%"><img src="docs/images/focus-traffic-22.png" alt="浏览器进程：近一分钟下行实线、上行虚线，以及每条连接的协议、网络域、地址和端口" /></td>
+<td>
+
+在进程列表里选一个实例，打开检查器的「网络」。**上面看速率，下面查去向。** 连接表独立滚动，表头固定，较长的 IPv6 地址和端口另起一行。
+
+- 普通权限也能查看可读的连接。显示至多 200 条；超过时同时列出显示数和总数。主网络页的搜索不会筛掉这里的连接。
+- **只读也能查网络**。对可核实的外部进程，当前账户支持切换时，可在这里主动切换管理员权限。「文件/路径」里遇到系统拒读启动命令行，也可以切换后重试。核鉴会重启，原进程仍受保护，系统仍可能拒绝读取。
+- 有单进程网速时，进到这个标签才开始累积该实例的曲线，最长 60 秒。总速率不含环回；单向峰值取上行或下行的最高值。
+- 只有一笔读数时先看数字，有了相邻的第二笔再连线。还没成线时，图区会说明是在等待采样、已暂停，还是暂时读不到这个进程的网速。当前速率读不到时仍能看这次采到的峰值；离开后重开，不沿用上次的曲线。
+
+</td>
+</tr>
 </table>
 
----
+## 常用按键和设置
 
-### 5. 开机启动项、系统服务验签 & 四级进程安全护栏
-
-- **开机启动项 & 系统服务双页签**：一键「隐藏 Microsoft 签名」快速聚焦第三方驻留项；基于 Windows 原生 `WinVerifyTrust` 区分 **宿主 EXE** 与 **服务 DLL** 真实签名（`svchost` 缺失 `ServiceDll` 绝不借壳冒充有效签名），自带断链检测与本地化说明。
-- **L0–L3 四级防误杀护栏**：
-  - `L0 普通应用`：支持挂起、效率模式、核亲和、四组优先级与安全结束。
-  - `L1 桌面外壳`（如 `explorer.exe`）：引导「安全重启外壳」，强杀需二次确认。
-  - `L2 系统服务`（如 `svchost` / `vmmemWSL`）：建议先挂起观察，结束需长按 `1.2s`。
-  - `L3 核心保护`（`dwm.exe` 及所有 `IsProcessCritical` 进程）：**永久锁定禁止挂起或结束**，全部操作绑定 `(PID, CreateTime)` 防止 PID 复用误杀。
-
----
-
-## 30 秒快速上手
-
-### 第一步：下载并直接运行（零安装、零运行库依赖）
-
-1. 前往 [**GitHub Releases**](https://github.com/Cormor/CoreSpec/releases/latest) 下载单文件可执行程序 `CoreSpec-v2.0.1-win-x64.exe`（约 `20.4 MB`，已自包含 `.NET 6` 运行时，仅复用系统自带 WebView2）。
-2. 将文件放到任意固定目录（例如 `D:\Tools\CoreSpec\CoreSpec.exe`）双击即可运行，**无需安装**。
-   - **普通权限即可使用**：系统遥测、硬件监控、显卡驾驶舱、L1 托盘 HUD 与普通应用调度。
-   - **按需一键提权**：如需查看**单进程实时网速（ETW）**、调整系统进程优先级或管理开机管理员自启，点击主控台顶栏「**切换管理员**」即可无损无缝移交当前视图现场。
-
-### 第二步：记住 3 个最顺手的日常入口
-
-- **单击托盘图标** → 弹出 **L1 原生无焦点 HUD**（瞄一眼负载、不打断全屏游戏或输入）。
-- **点击 HUD 底部「打开主控台」** 或 **右键托盘** → 进入 **L2 3D 主控台**；关窗后自动释放浏览器进程回到极省托盘态。
-- **主控台内按 `Ctrl+K`** → 打开全局快捷命令面板（直接键入「冷青」「铂白」「显卡」「启动项」「高虚拟提交」直达目标）。
-
----
-
-## 高频实战场景指南
-
-| 你想解决什么问题 | 在 CoreSpec 里怎么做（3 步搞定） |
+| 目的 | 操作 |
 | --- | --- |
-| **玩游戏 / 剪辑时后台程序突然拉满 CPU 卡顿** | 进入左侧 **智能治理 → 引擎总控** → 开启 **ProBalance** 并确认 **「排除前台进程」** 已开 → 点击右上角 **「应用更改」** 并打开 **「治理引擎总开关」**。 |
-| **给大型编译 / 下载器限制只跑能效核（E-Core），把性能核留给前台** | 在 **进程总览** 点击目标进程打开抽屉 → 切到 **核亲和性** 点 **「仅能效核 (E)」** 即时生效；若想以后每次启动自动生效，点 **「保存当前配置为永久规则」**。 |
-| **风扇狂转 / 显存爆满，想知道谁在偷偷用显卡** | 进入 **硬件性能 → 显卡** → 顶部看总占用与功耗温度，右侧点击忙碌引擎（如「3D 渲染」「视频解码」）自动筛选下方进程 → 点击目标行 **「调度」** 直达抽屉处理。 |
-| **后台某程序偶发狂吃磁盘 I/O 拖慢整机** | 进入 **智能治理 → 限流与看门狗** → 新建规则选择进程（直接下拉选或浏览 `.exe`）→ 动作选 **「降低 I/O 优先级」** 并指定目标档位；负载回落稳定 **5 秒后自动恢复原优先级**。 |
+| 找进程、命令、页面 / 查当前页 | `Ctrl+K` / `Ctrl+F` 或 `/`。编辑规则时，查找会回到当前目标进程框，不会切走草稿 |
+| 切换页面 | `1` 总览、`2` 硬件、`3` 网络、`4` 启动与服务、`5` 设置、`6` 关于、`7` 智能治理。窄窗会同时收起临时导航栏 |
+| 暂停或恢复采样 | `Space`，按住只切换一次；不在输入框或正在操作的控件里触发 |
+| 逐点回看 | `[`、`]`；时间轴聚焦时用方向键、`Home` 和 `End` |
+| 收起最上层、退出回放 / 显示键盘速查 | `Esc` / `?` |
+| 改刷新速度 | 点顶栏实时状态，或聚焦后按回车、用 `Tab` 选择预设，`Esc` 收起。也可到「设置与记录」调到 0.1–5 秒；小于 0.5 秒时优先加快波形与速率，不把所有采集都提到 10 Hz |
+| 登录后自动驻留 | 「开机自动启动」初始关闭，可选标准或管理员权限；「手动打开时默认以管理员权限运行」是另一个独立开关，初始也关闭 |
+| 看清关窗后还有什么在运行 | 「设置与记录 → 空闲界面自动释放」会按当前设置说明本次关窗行为和进程网速记录策略。保留界面仍会占用内存，持续记录进程网速也可能增加后台开销 |
 
----
+## 实际开销
 
-## 实测占用与诚实边界
+**关窗后的宿主、打开的主控台和纯采样基准是三笔不同的账。** 默认使用软件绘制；浏览器、显卡和传感器的实际占用受缩放、硬件、驱动和当前页面影响。
 
-以下均为单文件正式版独立 35 秒压测实测数据（无人工修饰）：
+| 进程总览刷新间隔 | 2.1.1 对照 | 2.2.0 | 整机 CPU 占比相对变化 | 2.2.0 私有工作集 |
+| --- | ---: | ---: | ---: | ---: |
+| 0.1 秒（各 4 次） | 3.32% | 2.81% | 降低 15.4% | 201.34 MiB |
+| 0.8 秒（各 2 次） | 1.41% | 1.40% | 降低 0.7% | 192.87 MiB |
+| 1 秒（各 4 次） | 1.37% | 1.22% | 降低 11.3% | 192.06 MiB |
+| 5 秒（各 2 次） | 0.57% | 0.59% | 上升 3.8%（+0.02 百分点） | 189.38 MiB |
 
-| 运行阶段 | 平均 CPU 占用 | 峰值工作集 (MaxWS) | 单帧采样 P95 | WebView2 残留 | 硬件 GPU 子进程 |
-| --- | --- | --- | --- | --- | --- |
-| **冷启动托盘驻留（35s）** | **0.033%** | **26.6 MB**（私有 21.3 MB） | **0.78 ms** | **0** | **0** |
-| **开窗遍历硬件/显卡页后热退场（35s）** | **0.038%** | **14.8 MB**（私有 12.1 MB） | **0.38 ms** | **0** | **0** |
+同一台 20 逻辑处理器的 Windows 电脑，普通权限、隔离桌面，实际 WebView2，视口 1253 × 783，默认软件绘制。直接使用两版交付单文件按交替顺序（`ONNONOON` / `ONNO` / `NOONONNO` / `NOON`）各测 25 秒实时刷新。上表取宿主和浏览器进程树合计占整机 CPU 的平均值，变化用未舍入值计算；工作集取每段结束值。后台负载会变化，结果不代表所有机器。
 
-**诚实数据边界（绝不造假）**：
-- 严禁安装 WinRing0 等未签名或高危内核驱动；仅使用标准只读接口（`NtQuerySystemInformation`、PDH、DXGI/D3DKMT、NVML、原生存储 IOCTL、可选 HWiNFO 只读共享内存）。
-- 当普通权限无法开启内核网络 ETW 会话或主板未暴露温度传感器时，界面如实显示 `—` 并给出说明，绝不伪造 `0 B/s` 或假温度。
+另用**铂白、1 秒刷新、数字图标、允许硬件加速、保持挂起、持续记录进程网速**的常用偏好交替复测，两版基于同源配置补丁各测 4 次。总览实时刷新时，整棵进程树的平均 CPU 占比从 2.1.1 的 1.09% 降至 2.2.0 的 0.96%（相对下降约 12.1%，段末私有工作集 213.74 → 219.38 MiB）。这是普通权限运行结果，未开启管理员 ETW。
 
----
+| 关窗后的状态 | 2.1.1 对照 | 2.2.0 | 看的是谁 |
+| --- | ---: | ---: | --- |
+| 默认释放后，观察 120 秒（各 2 次交替） | 0.0196% · 40.65 MiB | 0.0472% · 42.14 MiB | 打开过主控台的宿主，6 个浏览器进程已退出 |
+| 铂白偏好收起后保留，4 次各 22 秒 | 0.0683% · 182.29 MiB | 0.1082% · 192.55 MiB | 宿主与保留的 6 个浏览器进程合计（段末工作集） |
+| 单独运行 5 分钟采样基准（2.2.0） | — | 0.0224% · 24.05 MiB | 采样和托盘图标绘制，不创建主控台，不在通知区注册图标 |
 
-## 安全更新、校验、构建与卸载
+- **默认释放与持续采样**：2.2.0 关窗 1 秒内热重开平均 51 毫秒（2.1.1 为 61 毫秒）；再次关窗约 20.8 秒后 6 个浏览器进程全部退出（报告 `IsSuspended=true`，恢复后回到 `false`）。释放后 120 秒对照中，2.2.0 私有提交均值 46.39 MiB（2.1.1 为 45.69 MiB）；多出的约 0.028 个百分点 CPU 与 1.5 MiB 内存用于关窗期间不降采样，持续按原节奏记录磁盘与物理/环回网卡速率。
+- **保持挂起与单次释放**：铂白偏好测试保留了一份未提交的编辑。2.2.0 恢复到原草稿平均 19.8 毫秒（2.1.1 为 17.0 毫秒）；从托盘单次释放浏览器（平均 762 毫秒）后再冷重开到页面就绪平均 578 毫秒（2.1.1 为 563 毫秒）。更在意常驻内存与显存占用时，可用默认的 20 秒自动释放，或从托盘只释放这一次。
+- **长期静置与句柄**：5 分钟采样基准（`--self-bench=300`）段末私有提交 32.17 MiB，GDI、USER 与内核句柄净增长均为 0；3 分钟基准（`--self-bench=180`）平均 CPU 0.0275%、平均私有工作集 22.48 MiB。
+- **实测留痕与重算**：本机交付目录附带完整的 `性能对照.zip`，解开后运行 `python recalc.py` 即可按实际运行顺序复算全部均值、中位数与取值范围。
 
-CoreSpec 在「**关于与说明**」页内置按需签名检查更新（托盘驻留态零网络连接与零后台轮询）：下载更新前严格通过内置 `Lixing Release Signing 2026` RSA-3072 公钥证书验签，并校验 `update-trust` 防降级/防篡改锚点，确认后执行无窗同卷原子替换重启。
+## 更新和校验
+
+「关于与说明 → 检查更新」按需访问 [GitHub Releases](https://github.com/Cormor/CoreSpec/releases)。检查、下载、安装并重启是分开的操作。应用核对签名清单、版本、文件长度和 SHA-256；GitHub API 受限时也不跳过验签。
+
+下载时可以把主控台收起到托盘，重新打开「关于与说明」即可看进度、取消下载或安装已校验的版本。取消下载不用退出核鉴，想继续时需重新下载。校验通过不会自动安装。重新检查时，若签名清单没变且已下载的文件仍通过校验，本次运行中不用再下一遍。如果已设置为关窗退出，请用最小化。
 
 <details>
-<summary><b>展开：首次安装离线完整性校验（SHA-256 与 RSA-3072 签名核验命令）</b></summary>
+<summary>首次下载，如何在不运行 EXE 的情况下验签？</summary>
 
-- **内置发布公钥证书 SHA-256 指纹**：`18433d307b60c6962508c20e35e36206851bf69e2683a24fa43b2ec689ae69ca`
-- **核对安装包摘要**（与 Release 中的 `SHA256SUMS.txt` 一致）：
-  ```powershell
-  Get-FileHash -Algorithm SHA256 .\CoreSpec-v2.0.1-win-x64.exe
-  ```
-- **使用仓库公钥证书离线核验 `lixing-update-manifest.json` 与 `lixing-update-manifest.sig`**：
-  ```powershell
-  $cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new((Resolve-Path .\assets\release-certificate.cer))
-  $certHash = [Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($cert.RawData)).ToLowerInvariant()
-  if ($certHash -ne '18433d307b60c6962508c20e35e36206851bf69e2683a24fa43b2ec689ae69ca') { throw 'Certificate fingerprint mismatch' }
-  $rsa = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($cert)
-  $ok = $rsa.VerifyData(
-    [IO.File]::ReadAllBytes('.\lixing-update-manifest.json'),
-    [IO.File]::ReadAllBytes('.\lixing-update-manifest.sig'),
-    [Security.Cryptography.HashAlgorithmName]::SHA256,
-    [Security.Cryptography.RSASignaturePadding]::Pkcs1
-  )
-  Write-Host "Manifest signature verified: $ok"
-  ```
+从同一发行页把原名 EXE、`lixing-update-manifest.json` 和 `lixing-update-manifest.sig` 放在同一个本地目录。**从可信的项目源码目录**运行 [校验脚本](scripts/verify-release.ps1)，把路径和版本换成实际值，例如：
+
+```powershell
+.\scripts\verify-release.ps1 -Directory 'D:\Downloads\CoreSpec' -Version 2.3.0
+```
+
+返回 `Verified: True` 表示文件与指定版本的 RSA-3072 签名清单一致，不判断该版本是否最新，也不是 Windows Authenticode 签名。公钥证书 [release-certificate.cer](assets/release-certificate.cer) 的 SHA-256 为 `18433d307b60c6962508c20e35e36206851bf69e2683a24fa43b2ec689ae69ca`。
 
 </details>
 
-<details>
-<summary><b>展开：从源码自行构建、数据目录与一键卸载清理</b></summary>
+## 从源码构建
 
-- **环境要求**：Windows 10/11 x64、.NET 6.0 SDK（`win-x64`）。
-- **一键构建单文件 `dist/CoreSpec.exe`**（内置组件哈希校验 + 全量自动化测试 + 程序集级裁剪）：
-  ```powershell
-  .\scripts\build.ps1
-  # 可选：关闭 IL 裁剪构建
-  .\scripts\build.ps1 -DisableTrim
-  ```
-- **数据与缓存目录**（跨运行目录共享配置，方便升级）：
-  - 用户配置、规则、挂起账本与更新信任锚：`%USERPROFILE%\.lixing\corespec\`
-  - WebView2 缓存、恢复账本、更新暂存与轮转日志：`%LOCALAPPDATA%\Lixing\CoreSpec\`
-- **免安装彻底清理**：运行 `CoreSpec.exe --uninstall`（支持 `--no-uac`）或在「设置与记录」页点击「清理自启与本机缓存」，将自动移除自启注册表、计划任务与双套 WebView2 缓存（默认保留你的配置目录）。
+Windows x64，.NET 6 SDK，Windows PowerShell。默认脚本核验共享组件、运行测试、构建并核对单文件内的运行时及版本。前端使用内嵌资源，不需要部署 Node.js 或启动本地网站。
 
-</details>
+```powershell
+.\scripts\build.ps1               # dist\CoreSpec.exe 和 build-receipt.json
+.\scripts\build.ps1 -DisableTrim  # 可选：不裁剪程序集
+dotnet test CoreSpec.sln         # 单独运行 .NET 测试
+```
 
----
+当前项目固定 `net6.0-windows`，单文件内置 6.0.36。[.NET 6 已结束上游支持](https://dotnet.microsoft.com/en-us/platform/support/policy/dotnet-core)。固定补丁便于复现，不代表仍能收到运行时安全修复。
+
+无头交互与布局测试另用 Node.js 20+ 和锁定的 Playwright：
+
+```powershell
+npm ci
+npx playwright install chromium
+npm test
+```
+
+### 本机数据与退出
+
+- 配置、规则和挂起账本：`%USERPROFILE%\.lixing\corespec\`；界面缓存、暂存和运行日志位于 `%LOCALAPPDATA%\Lixing\CoreSpec\`。
+- 免安装版在所放的目录运行。采用固定目录部署时，当前入口为 `%LOCALAPPDATA%\Programs\CoreSpec\app\CoreSpec.exe`，同目录的 `version.json` 记录版本与文件摘要；仍兼容早期直接放在 `Programs\CoreSpec\` 下的安装。**手动升级前先从托盘菜单退出核鉴**，再替换文件、从原入口启动。旧版驻留时，双击新文件只会唤醒旧实例；直接覆盖运行中的文件可能导致旧进程崩溃。见[固定目录的离线换版](docs/ue/tray-and-lifecycle.md#22--固定目录的离线换版)。
+- 退出用托盘右键「退出核鉴」。不再使用时，先恢复需保留的挂起进程并退出，再运行 `CoreSpec.exe --uninstall` 清理自启与缓存，默认保留配置。`--no-uac` 不请求提权，可能无法清理管理员任务。仅「清理界面缓存」不等于卸载。
 
 ## 模块级需求与设计文档（开发者入口）
 
@@ -229,11 +229,11 @@ CoreSpec 在「**关于与说明**」页内置按需签名检查更新（托盘�
 
 - **[docs/ue/README.md](docs/ue/README.md)** — 模块总索引与交付基线
   - [遥测采集、指标口径与 60s 环形回放契约](docs/ue/telemetry-and-metrics.md)
-  - [L0 托盘、L1 原生无焦点 HUD 与 L2 生命周期契约](docs/ue/tray-and-lifecycle.md)
-  - [L2 全功能 3D 光学主控台、L2 共享部件真相源与人因交互契约](docs/ue/main-console-and-viz.md)
+  - [托盘、原生快览、主控台的启动与释放](docs/ue/tray-and-lifecycle.md)
+  - [主控台布局、读数可视化、动效与键鼠交互](docs/ue/main-console-and-viz.md)
   - [进程控制安全护栏、启动项、服务与开机自启契约](docs/ue/process-control-and-governance.md)
   - [进程持续治理引擎、持久化规则、ProBalance 与动作审计契约](docs/ue/process-governance-and-rules.md)
-- 项目协作与构建维护规则见 [AGENTS.md](AGENTS.md)；公共控件消费锁定 `LixingComponents 0.3.2`（提交 `4441098`），归属见 [ui/vendor/lixing-components/NOTICE.txt](ui/vendor/lixing-components/NOTICE.txt)。
+- 项目协作与构建维护规则见 [AGENTS.md](AGENTS.md)；公共控件消费锁定 `LixingComponents 0.3.3`（提交 `0017813`），归属见 [ui/vendor/lixing-components/NOTICE.txt](ui/vendor/lixing-components/NOTICE.txt)。
 
 ---
 

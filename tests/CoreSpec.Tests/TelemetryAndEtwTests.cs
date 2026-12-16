@@ -303,7 +303,8 @@ public class TelemetryAndEtwTests
         Assert.DoesNotContain("NTSTATUS", sysDetail.CommandLine);
 
         uint selfPid = (uint)Environment.ProcessId;
-        var selfDetail = cache.InspectProcessDetail(selfPid, 0, "dotnet.exe", "L3", false, Array.Empty<NetworkConnectionEntry>());
+        using var self = System.Diagnostics.Process.GetCurrentProcess();
+        var selfDetail = cache.InspectProcessDetail(selfPid, self.StartTime.ToFileTimeUtc(), "dotnet.exe", "L3", false, Array.Empty<NetworkConnectionEntry>());
         Assert.Equal("none", selfDetail.CommandLineDenyReason);
     }
 
@@ -328,7 +329,7 @@ public class TelemetryAndEtwTests
         Assert.Equal(1_000_000.0, cr.DownBytesSec);
 
         // 1000ms rolling byte window smooths a 1s ETW FlushTimer burst across 10 x 100ms Layer 1 ticks (~1 MB/s, zero 0/10x sawtooth)
-        var win = new SystemTelemetryEngine.EtwRollingByteWindow();
+        var win = new EtwRollingByteWindow();
         win.Push(pidBatch1, 1000, 100);
         for (int t = 1100; t <= 1900; t += 100)
         {
@@ -427,7 +428,7 @@ public class TelemetryAndEtwTests
     [Fact]
     public void EtwRollingByteWindow_Jittered1sPeriod_MaintainsSteadyRateWithoutHalfDrop()
     {
-        var win = new SystemTelemetryEngine.EtwRollingByteWindow();
+        var win = new EtwRollingByteWindow();
         EtwPidDeltaBatch MakeBatch(long bytes, long t0) => new(
             new Dictionary<uint, PidDeltaBytes> { [777u] = new PidDeltaBytes(bytes, 0, 0) },
             10, 0);

@@ -25,6 +25,9 @@
     root.chrome.webview.addEventListener('message', (ev) => {
       const msg = typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data;
       if (!msg || typeof msg !== 'object') return;
+      // A closed document, completed call or timed-out download no longer
+      // owns the progress UI, even if its host transfer is still finishing.
+      if (msg.type === 'update.progress' && pending.get(msg.reqId)?.cmd !== 'update.download') return;
 
       if (msg.type === 'reply' && msg.reqId && pending.has(msg.reqId)) {
         const entry = pending.get(msg.reqId);
@@ -66,7 +69,7 @@
         }
       }, timeoutMs);
 
-      pending.set(reqId, { resolve, timer });
+      pending.set(reqId, { cmd, resolve, timer });
       try {
         root.chrome.webview.postMessage({ reqId, cmd, payload: payload || {} });
       } catch (err) {

@@ -1,6 +1,6 @@
-# LixingComponents Web 速查清单 (v0.3.2 · design 3.0.0)
+# LixingComponents Web 速查清单 (v0.3.3 · design 3.0.0)
 
-> 自动生成自 `definitions.json`（提交 `4441098`，定义 SHA-256 `54a4d1840caa`）；禁止消费仓手改，消费端写界面前必查此表。
+> 自动生成自 `definitions.json`（提交 `0017813`，定义 SHA-256 `54a4d1840caa`）；禁止消费仓手改，消费端写界面前必查此表。
 
 ## C01–C40 公共控件速查
 

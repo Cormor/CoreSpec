@@ -8,6 +8,7 @@ using Xunit;
 
 namespace CoreSpec.Tests;
 
+[Collection("WinForms UI")]
 public sealed class HostAndDesignTests
 {
     private static string Hex(Color c) => $"#{c.R:X2}{c.G:X2}{c.B:X2}";
@@ -23,10 +24,10 @@ public sealed class HostAndDesignTests
         "#33302A", "#8F8674", "#38D4E6", "#F59E0B", "#F5D47A", "#262930")]
     [InlineData("telemetry", "light", "standard",
         "#EEF3F7", "#FFFFFF", "#E3ECF2", "#00647A", "#BD1737", "#994800", "#046A46",
-        "#C2D1DC", "#566A7E", "#00839E", "#C75B00", "#005D73", "#DCE6EE")]
+        "#C2D1DC", "#566A7E", "#006B83", "#A54B00", "#005D73", "#DCE6EE")]
     [InlineData("gold", "light", "standard",
         "#EEF3F7", "#FFFFFF", "#E3ECF2", "#00647A", "#BD1737", "#994800", "#046A46",
-        "#C2D1DC", "#566A7E", "#00839E", "#C75B00", "#005D73", "#DCE6EE")]
+        "#C2D1DC", "#566A7E", "#006B83", "#A54B00", "#005D73", "#DCE6EE")]
     [InlineData("telemetry", "dark", "color-vision",
         "#070B11", "#0D131D", "#151F2E", "#56B4E9", "#FF7AC2", "#F0C419", "#56B4E9",
         "#243142", "#6688AA", "#56B4E9", "#FF9A5C", "#74C5F2", "#1C293B")]
@@ -47,7 +48,7 @@ public sealed class HostAndDesignTests
         var assets = new EmbeddedAssetStore();
         var p = DesignTokenPaletteLoader.Load(assets, palette, theme, a11y);
 
-        // Exact Hex parity with v11-final-spec.md §2.2 & embedded corespec-theme-overrides.css
+        // Exact Hex parity with the embedded CoreSpec theme used by both renderers.
         Assert.Equal(expCanvas, Hex(p.Canvas));
         Assert.Equal(expSurface, Hex(p.Surface));
         Assert.Equal(expSurfaceRaised, Hex(p.SurfaceRaised));
@@ -74,6 +75,10 @@ public sealed class HostAndDesignTests
         Assert.True(DesignTokenPaletteLoader.ContrastRatio(p.OnAccentFill, p.AccentFill) >= 4.5);
         Assert.True(DesignTokenPaletteLoader.ContrastRatio(p.OnAccentFill, p.PrimaryHover) >= 4.5);
         Assert.True(DesignTokenPaletteLoader.ContrastRatio(p.OnSelection, p.Selection) >= 4.5);
+        // These tokens are not only strokes: the gauges and scopes also use them for small labels.
+        foreach (var ink in new[] {p.VizCpuP, p.VizCpuE, p.VizCpuKernel, p.VizMemPhys, p.VizMemCommit,
+            p.VizDiskRead, p.VizDiskWrite, p.VizNetDown, p.VizNetUp})
+            Assert.True(DesignTokenPaletteLoader.ContrastRatio(ink, p.Canvas) >= 4.5, Hex(ink));
 
         // Opaque Health Pill & Status Contrast (>= 4.5:1 on both Surface and pill background)
         Color pillBg = p.IsLight ? p.Surface : p.SurfaceRaised;

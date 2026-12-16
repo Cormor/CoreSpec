@@ -9,6 +9,7 @@ using Xunit.Abstractions;
 
 namespace CoreSpec.Tests;
 
+[Collection("WinForms UI")]
 public class ElevationAndAutoStartTests
 {
     private const string ValidTestSid = "S-1-5-21-1234567890-2345678901-3456789012-1001";
@@ -131,6 +132,7 @@ public class ElevationAndAutoStartTests
 
     private sealed class FakeElevatedStoreAndRunner : IElevatedTaskStore, IElevatedTaskOpRunner
     {
+        public Action? BeforeInstall { get; set; }
         public bool Exists { get; set; }
         public bool Enabled { get; set; } = true;
         public string? Command { get; set; }
@@ -148,6 +150,7 @@ public class ElevationAndAutoStartTests
         public ControlActionResult Install(string userSid, string exePath)
         {
             InstallCalls++;
+            BeforeInstall?.Invoke();
             if (SimulateUacCancelOnInstall)
                 return ControlActionResult.Fail("UAC_CANCELLED", 1223, "已取消权限确认");
             Exists = true;
@@ -165,6 +168,65 @@ public class ElevationAndAutoStartTests
             Command = null;
             return ControlActionResult.Success("ok");
         }
+    }
+
+    // Only fake stores and a controlled barrier: no registry, COM or UAC.
+    internal sealed class DelayedAutoStart : IDisposable
+    {
+        private readonly FakeElevatedStoreAndRunner _runner = new();
+        private readonly TaskCompletionSource<bool> _entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly ManualResetEventSlim _resume = new();
+        internal AutoStartManager Manager { get; }
+        internal int InstallCalls => _runner.InstallCalls;
+
+        internal DelayedAutoStart(bool cancel = false, bool fail = false)
+        {
+            _runner.SimulateUacCancelOnInstall = cancel;
+            _runner.BeforeInstall = () =>
+            {
+                _entered.TrySetResult(true);
+                if (!_resume.Wait(TimeSpan.FromSeconds(8))) throw new TimeoutException("fake install blocked");
+                if (fail) throw new IOException("fake write failure");
+            };
+            Manager = new AutoStartManager(new FakeStandardStore(), _runner, _runner,
+                () => ElevationCapability.CanElevateSameUser, () => ValidTestSid, _ => true);
+        }
+
+        internal Task WaitForWriteAsync() => _entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        internal void Resume() => _resume.Set();
+        public void Dispose()
+        {
+            _resume.Set();
+            _resume.Dispose();
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task AutoStartWriteIsSingleFlightWithoutBlockingReads(bool cancel, bool fail)
+    {
+        using var gate = new DelayedAutoStart(cancel, fail);
+        var manager = gate.Manager;
+        var first = manager.SetModeAsync("elevated");
+        try
+        {
+            await gate.WaitForWriteAsync();
+            var duplicate = manager.SetModeAsync("elevated");
+            Assert.True(duplicate.IsCompletedSuccessfully);
+            Assert.Equal("AUTOSTART_BUSY", (await duplicate).ErrorCode);
+            var other = manager.SetEnabled(false);
+            Assert.Equal("AUTOSTART_BUSY", other.ErrorCode);
+            Assert.Null(other.Data);
+            Assert.Equal("off", manager.GetStatus().Mode);
+            Assert.Equal(1, gate.InstallCalls);
+        }
+        finally { gate.Resume(); }
+        if (fail) await Assert.ThrowsAsync<IOException>(() => first);
+        else Assert.Equal(cancel ? "UAC_CANCELLED" : "OK", (await first).ErrorCode);
+        Assert.True(manager.SetMode("off").Ok);
+        Assert.Equal(1, gate.InstallCalls);
     }
 
     [Fact]

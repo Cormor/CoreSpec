@@ -8,6 +8,8 @@
   <link rel="stylesheet" href="vendor/lixing-components/components.css">
   <link rel="stylesheet" href="corespec-theme-overrides.css">
   <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="compact.css">
+  <link rel="stylesheet" href="guide.css">
 </head>
 <body>
   <div class="app-shell" id="appShell" data-stream-mode="live">
@@ -16,13 +18,28 @@
       <div class="brand-group">
         <img class="brand-logo" src="assets/corespec-logo.svg" alt="核鉴 CoreSpec">
         <div>
-          <div class="brand-title">核鉴 · CoreSpec</div>
+          <div class="brand-title">核鉴 <span>CoreSpec</span></div>
           <div class="brand-sub mono" id="cpuBrandLabel">正在读取处理器信息...</div>
         </div>
       </div>
 
       <div class="topbar-mid">
         <button type="button" class="status-pill live mono" id="streamStatusPill" aria-haspopup="dialog" aria-expanded="false">● 实时 · 1s ▾</button>
+        <button type="button" class="tool-btn" id="btnFreeze" aria-pressed="false" aria-keyshortcuts="Space"><span id="btnFreezeLabel">暂停</span><kbd class="freeze-key-hint">Space</kbd></button>
+        <button type="button" class="suspended-pill" id="btnSuspendedPill" aria-expanded="false" aria-haspopup="dialog" hidden>
+          <span class="suspended-pill-prefix">■ 已挂起</span><span class="suspended-pill-compact">■ 挂起</span> <span class="mono" id="suspendedPillCount">0</span> <span class="suspended-pill-unit">项</span>
+        </button>
+      </div>
+
+      <div class="topbar-search">
+        <button type="button" class="tool-btn" id="btnCmdPalette" aria-label="找进程、页面或命令，Ctrl+K" aria-keyshortcuts="Control+k" aria-haspopup="dialog" aria-controls="cmdModal" title="查找页面、命令或进程 (Ctrl+K)">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="6.7" cy="6.7" r="4.8"/><path d="M10.3 10.3 14 14"/></svg><span>找进程、页面或命令</span><kbd>Ctrl+K</kbd></button>
+      </div>
+
+      <div class="topbar-actions">
+        <div class="self-guard-pill mono" id="selfGuardPill" tabindex="0">
+          自身占用 <strong id="selfCpuVal">—</strong> · <strong id="selfTotalMemVal">—</strong>
+        </div>
         <button type="button" class="priv-pill standard" id="btnPrivilegePill" aria-haspopup="dialog" aria-expanded="false">
           <span class="priv-pill-icon" aria-hidden="true">
             <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
@@ -31,35 +48,21 @@
           </span>
           <span class="priv-pill-label">切换管理员</span>
         </button>
-        <div class="self-guard-pill mono" id="selfGuardPill" tabindex="0">
-          自身占用 <strong id="selfCpuVal">--</strong> · <strong id="selfTotalMemVal">--</strong>
-        </div>
-        <button type="button" class="suspended-pill" id="btnSuspendedPill" hidden>
-          <span class="suspended-pill-prefix">■ 已挂起</span><span class="suspended-pill-compact">■ 挂起</span> <span class="mono" id="suspendedPillCount">0</span> <span class="suspended-pill-unit">项</span>
+        <button type="button" class="tool-btn topbar-view-menu-btn" id="btnTopViewMenu" aria-label="视图、配色与快捷键" aria-haspopup="menu" aria-expanded="false">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path fill="currentColor" stroke="none" d="M8 2a6 6 0 0 1 0 12Z"/></svg>视图 ▾
         </button>
-      </div>
-
-      <div class="topbar-actions">
-        <button type="button" class="tool-btn" id="btnFreeze" aria-pressed="false"><span id="btnFreezeLabel">暂停</span><span class="freeze-key-hint"> Space</span></button>
-        <div class="seg-group" role="group" aria-label="配色主题">
-          <button type="button" class="seg-btn" id="themeCyan" data-theme-preset="cyan" aria-pressed="true">冷青</button>
-          <button type="button" class="seg-btn" id="themeGold" data-theme-preset="gold" aria-pressed="false">黑金</button>
-          <button type="button" class="seg-btn" id="themeLight" data-theme-preset="light" aria-pressed="false">铂白</button>
-        </div>
-        <button type="button" class="tool-btn topbar-low-priority" id="btnA11y" aria-pressed="false">色觉友好</button>
-        <button type="button" class="tool-btn topbar-low-priority" id="btnReducedMotion" aria-pressed="false">减弱动效</button>
-        <button type="button" class="tool-btn topbar-view-menu-btn" id="btnTopViewMenu" aria-haspopup="menu" aria-expanded="false">视图 ▾</button>
-        <button type="button" class="tool-btn" id="btnCmdPalette">Ctrl+K</button>
       </div>
     </header>
 
     <!-- Left Navigation Rail -->
+    <div class="rail-sleeve">
     <nav class="nav-rail" id="navRail" aria-label="主功能导航">
       <div class="rail-top-row">
-        <button type="button" class="rail-toggle-btn" id="btnToggleRail" aria-label="收折或展开导航栏" aria-expanded="true">
+        <button type="button" class="rail-toggle-btn" id="btnToggleRail" aria-label="收起导航栏" aria-controls="navRail" aria-expanded="true">
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M10 3.5L5.5 8L10 12.5"/>
           </svg>
+          <span>收起导航</span>
         </button>
       </div>
 
@@ -73,7 +76,7 @@
           </svg>
           <span class="nav-label">进程总览</span>
         </span>
-        <span class="nav-badge mono" id="badgeProcCount">--</span>
+        <span class="nav-badge mono" id="badgeProcCount">—</span>
       </button>
 
       <button type="button" class="nav-item" data-view="hardware" data-nav-label="硬件性能">
@@ -85,7 +88,7 @@
           </svg>
           <span class="nav-label">硬件性能</span>
         </span>
-        <span class="nav-badge mono" id="badgeCoreCount">--</span>
+        <span class="nav-badge mono" id="badgeCoreCount">—</span>
       </button>
 
       <button type="button" class="nav-item" data-view="network" data-nav-label="网络活动">
@@ -96,7 +99,7 @@
           </svg>
           <span class="nav-label">网络活动</span>
         </span>
-        <span class="nav-badge mono" id="badgeNetConn">--</span>
+        <span class="nav-badge mono" id="badgeNetConn">—</span>
       </button>
 
       <button type="button" class="nav-item" data-view="startup" data-nav-label="启动与服务">
@@ -107,7 +110,7 @@
           </svg>
           <span class="nav-label">启动与服务</span>
         </span>
-        <span class="nav-badge mono" id="badgeStartup">--</span>
+        <span class="nav-badge mono" id="badgeStartup">—</span>
       </button>
 
         <button type="button" class="nav-item" data-view="governance" data-nav-label="智能治理">
@@ -118,7 +121,7 @@
             </svg>
             <span class="nav-label">智能治理</span>
           </span>
-          <span class="nav-badge mono" id="badgeGovActive">--</span>
+          <span class="nav-badge mono" id="badgeGovActive">—</span>
         </button>
 
       <button type="button" class="nav-item" data-view="settings" data-nav-label="设置与记录">
@@ -142,15 +145,17 @@
         </span>
       </button>
 
-      <div class="rail-footer" id="railFooter" tabindex="0">
-        <div class="health-line health-healthy" id="railHealthTitle"><span class="health-symbol" aria-hidden="true">◆</span><span class="health-text">运行平稳</span></div>
-        <div class="rail-footer-desc" id="railHealthDesc">等待遥测数据...</div>
-          <div class="rail-gov">
-            <span>响应度</span><strong id="railResponse">预热中</strong>
-            <span id="railBalance">治理待机</span>
-          </div>
-      </div>
+      <button type="button" class="rail-footer" id="railFooter" aria-label="回顾压力与尖峰"
+              aria-haspopup="dialog" aria-controls="reviewDialog" aria-describedby="railHealthDesc railResponse railBalance">
+        <span class="health-line health-healthy" id="railHealthTitle"><span class="health-symbol" aria-hidden="true">◆</span><span class="health-text">运行平稳</span></span>
+        <span class="rail-footer-desc" id="railHealthDesc">等待遥测数据…</span>
+        <span class="rail-gov">
+          <span>响应度</span><strong id="railResponse">预热中</strong>
+          <span id="railBalance">治理待机</span>
+        </span>
+      </button>
     </nav>
+    </div>
 
     <!-- Main Content Workspace -->
     <main class="main-area is-overview" id="mainArea">
@@ -177,35 +182,36 @@
                   </div>
                 </div>
                 <div class="kpi-inline">
-                  <span class="kpi-big mono" id="kpiCpuTime">--%</span>
+                  <span class="kpi-big mono" id="kpiCpuTime">—</span>
                   <span class="kpi-meta mono" id="kpiCpuSub">效用 --% · 用户 --% · 内核 --% · DPC --%</span>
                 </div>
               </div>
               <div class="viz-canvas-wrap" id="core3dWrap">
-                <canvas id="canvasCore3D"></canvas>
+                <canvas id="canvasCore3D" tabindex="0" role="slider" aria-label="浏览逻辑核心，方向键移动，回车切换候选进程" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0"></canvas>
               </div>
             </div>
 
             <!-- Memory & Virtual Commit -->
-            <div class="card">
+            <div class="card memory-overview">
               <div class="card-head card-head-stacked">
                 <div class="card-head-top">
                   <div class="card-title">
                     <span>内存与虚拟提交</span>
-                    <span class="tag warn mono" id="memInversionTag" hidden>0 高提交</span>
                   </div>
                   <div class="card-head-actions">
                     <button type="button" class="tool-btn" id="btnFilterInversion">高虚拟提交</button>
                   </div>
                 </div>
-                <div class="kpi-inline">
-                  <span class="kpi-big mono" id="kpiMemPhys">--%</span>
-                  <span class="kpi-meta mono" id="kpiMemSub">物理 --/--G · 提交 --/--G</span>
+                <div class="kpi-inline memory-kpis">
+                  <span class="kpi-big mono" id="kpiMemPhys">—</span>
+                  <span class="kpi-meta mono" id="kpiMemSub">提交 —</span>
+                  <span class="memory-headroom">可用 <b class="mono" id="kpiMemAvailable">—</b></span>
+                  <span class="memory-headroom">提交余量 <b class="mono" id="kpiMemRemaining">—</b></span>
                 </div>
               </div>
-              <div class="viz-canvas-wrap" id="memChamberWrap">
-                <canvas id="canvasMemChamber"></canvas>
-              </div>
+              <button class="viz-canvas-wrap memory-open" type="button" id="memChamberWrap" aria-label="查看内存与虚拟提交详情">
+                <canvas id="canvasMemChamber" aria-hidden="true"></canvas>
+              </button>
             </div>
 
             <!-- Disk & Network Stacked Scopes -->
@@ -214,7 +220,7 @@
                 <div class="card-head">
                   <div class="card-title">
                     <span>磁盘读写</span>
-                    <span class="card-sub mono" id="kpiDiskMini">-- MB/s</span>
+                    <span class="card-sub mono" id="kpiDiskMini">-- MiB/s</span>
                   </div>
                   <div class="card-head-actions">
                     <div class="seg-group" id="overviewHeaderModeSeg" role="group" aria-label="顶部仪表区密度">
@@ -232,7 +238,7 @@
               <div class="card">
                 <div class="card-head">
                   <div class="card-title">网络流量</div>
-                  <span class="card-sub mono" id="kpiNetMini">-- Mbps</span>
+                  <span class="card-sub mono" id="kpiNetMini">—</span>
                 </div>
                 <div class="viz-canvas-wrap" id="netSpecWrap">
                   <canvas id="canvasNetSpec"></canvas>
@@ -252,7 +258,7 @@
                     </svg>
                     <span>CPU</span>
                   </span>
-                  <span class="collapsed-metric-val mono" id="collapsedCpuVal">--%</span>
+                  <span class="collapsed-metric-val mono" id="collapsedCpuVal">—</span>
                 </span>
                 <span class="lx-meter-track"><span class="lx-meter-fill" id="collapsedCpuFill" style="transform:scaleX(0)"></span></span>
               </button>
@@ -264,7 +270,7 @@
                     </svg>
                     <span>内存</span>
                   </span>
-                  <span class="collapsed-metric-val mono" id="collapsedMemVal">--%</span>
+                  <span class="collapsed-metric-val mono" id="collapsedMemVal">—</span>
                 </span>
                 <span class="lx-meter-track"><span class="lx-meter-fill" id="collapsedMemFill" style="transform:scaleX(0)"></span></span>
               </button>
@@ -276,7 +282,7 @@
                     </svg>
                     <span>磁盘</span>
                   </span>
-                  <span class="collapsed-metric-val mono" id="collapsedDiskVal">-- MB/s</span>
+                  <span class="collapsed-metric-val mono" id="collapsedDiskVal">-- MiB/s</span>
                 </span>
                 <span class="lx-meter-track"><span class="lx-meter-fill" id="collapsedDiskFill" style="transform:scaleX(0)"></span></span>
               </button>
@@ -288,7 +294,7 @@
                     </svg>
                     <span>网络</span>
                   </span>
-                  <span class="collapsed-metric-val mono" id="collapsedNetVal">-- Mbps</span>
+                  <span class="collapsed-metric-val mono" id="collapsedNetVal">—</span>
                 </span>
                 <span class="lx-meter-track"><span class="lx-meter-fill" id="collapsedNetFill" style="transform:scaleX(0)"></span></span>
               </button>
@@ -306,7 +312,7 @@
 
         <!-- Row 2: 60s Single-Row Multi-Metric Timeline Scrubber (44px) -->
         <div class="card timeline-card" id="timelineCard">
-          <span class="timeline-label mono">60s</span>
+          <button id="btnReview" type="button" class="tool-btn timeline-label" aria-haspopup="dialog" aria-controls="reviewDialog" title="对照近一分钟各项负载">回顾<span> 60s</span></button>
           <div class="seg-group" id="timelineMetricSeg" role="group" aria-label="回放指标">
             <button type="button" class="seg-btn" data-metric="cpu" aria-pressed="true">CPU</button>
             <button type="button" class="seg-btn" data-metric="net" aria-pressed="false">网速</button>
@@ -314,11 +320,12 @@
             <button type="button" class="seg-btn" data-metric="disk" aria-pressed="false">磁盘</button>
           </div>
           <div class="timeline-canvas-wrap">
-            <canvas id="timelineCanvas"></canvas>
+            <canvas id="timelineCanvas" tabindex="0" role="slider" aria-label="历史采样" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" title="拖动或按左右方向键回溯，Home / End 跳到首尾"></canvas>
           </div>
           <div class="timeline-right">
+            <button class="tool-btn history-peak" id="historyPeak" type="button" disabled><svg width="16" height="14" viewBox="0 0 16 14" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M1 11 5 6 7 8 10 2 15 11"/></svg>峰值 <strong class="mono">—</strong></button>
             <span class="timeline-hint mono" id="timelineHint">点击或拖动回溯</span>
-            <button type="button" class="tool-btn" id="btnExitReplay" hidden>返回实时 Esc</button>
+            <button type="button" class="tool-btn" id="btnExitReplay" hidden>返回实时</button>
           </div>
         </div>
 
@@ -327,7 +334,7 @@
           <div class="deck-toolbar">
             <div class="deck-search-wrap">
               <div class="search-input-wrap" id="procSearchWrap">
-                <input class="lx-input search-input mono" id="procSearch" type="search" placeholder="搜索进程名 / PID / 服务名 / :端口 (/)">
+                <input class="lx-input search-input mono" id="procSearch" type="search" aria-label="按进程名、PID、服务名或 :端口搜索，向下键浏览结果" aria-controls="procTableBody" title="按进程名、PID、服务名或 :端口搜索（/），按 ↓ 浏览结果" placeholder="进程名 / PID">
                 <button type="button" class="search-clear-btn" id="btnClearProcSearch" aria-label="清除搜索" hidden>×</button>
               </div>
             </div>
@@ -388,6 +395,7 @@
               </div>
             </div>
             <div class="table-footer-bar" id="procFooterBar">
+              <span id="procRowLocator" class="row-locator mono" aria-hidden="true" hidden><b></b><span></span></span>
               <span class="table-footer-summary mono" id="procFooterSummary">正在加载进程列表...</span>
               <button type="button" class="table-footer-action" id="btnUnlockNetSpeed" hidden>切换管理员解锁网速</button>
             </div>
@@ -403,23 +411,23 @@
             <div class="hw-thermal-items">
               <button type="button" class="hw-thermal-item hw-thermal-jump" data-hw-jump="gpu" title="点击切换到显卡详情">
                 <span class="hw-thermal-label">显卡</span>
-                <span class="hw-thermal-val mono" id="hwThermalGpuVal">--</span>
+                <span class="hw-thermal-val mono" id="hwThermalGpuVal">—</span>
               </button>
               <span class="hw-thermal-sep" aria-hidden="true">·</span>
               <button type="button" class="hw-thermal-item hw-thermal-jump" data-hw-jump="disk" title="点击切换到磁盘详情">
                 <span class="hw-thermal-label">磁盘</span>
-                <span class="hw-thermal-val mono" id="hwThermalDiskVal">--</span>
+                <span class="hw-thermal-val mono" id="hwThermalDiskVal">—</span>
               </button>
               <span class="hw-thermal-sep" aria-hidden="true">·</span>
               <button type="button" class="hw-thermal-item hw-thermal-jump" data-hw-jump="cpu" title="点击切换到处理器详情">
                 <span class="hw-thermal-label">处理器</span>
-                <span class="hw-thermal-val mono" id="hwThermalCpuVal">--</span>
+                <span class="hw-thermal-val mono" id="hwThermalCpuVal">—</span>
               </button>
             </div>
           </div>
           <div class="hw-thermal-meta">
             <span class="tag mono" id="hwThermalSourceTag">按需探测中</span>
-            <button type="button" class="tool-btn hw-thermal-help-btn" id="btnHwThermalHelp" hidden>温度说明</button>
+            <button type="button" class="tool-btn hw-thermal-help-btn" id="btnHwThermalHelp" aria-expanded="false" aria-haspopup="dialog" hidden>温度说明</button>
           </div>
         </div>
 
@@ -440,7 +448,7 @@
               <div class="card-head">
                 <div class="card-title">内存分配</div>
                 <div class="card-head-actions">
-                  <span class="card-sub mono" id="hwMemSplitNote">--</span>
+                  <span class="card-sub mono" id="hwMemSplitNote">—</span>
                   <button type="button" class="tool-btn hw-detail-jump" data-hw-jump="memory">详单 →</button>
                 </div>
               </div>
@@ -470,7 +478,7 @@
             <div class="card-head">
               <div class="card-title">磁盘读写与延迟</div>
               <div class="card-head-actions">
-                <span class="card-sub mono" id="hwDiskCount">--</span>
+                <span class="card-sub mono" id="hwDiskCount">—</span>
                 <button type="button" class="tool-btn hw-detail-jump" data-hw-jump="disk">全表 →</button>
                 <button type="button" class="tool-btn" id="btnHwDisksColConfig">列配置</button>
               </div>
@@ -529,7 +537,7 @@
             <div class="card-head">
               <div class="card-title">处理器核心</div>
               <div class="card-head-actions">
-                <span class="card-sub mono" id="hwCpuSummary">--</span>
+                <span class="card-sub mono" id="hwCpuSummary">—</span>
                 <button type="button" class="tool-btn hw-detail-jump" data-hw-jump="cpu">全核 →</button>
                 <button type="button" class="tool-btn" id="btnHwCoresColConfig">列配置</button>
               </div>
@@ -579,14 +587,18 @@
           <div class="card-head net-adapters-head">
             <div class="card-title">网络适配器</div>
             <div class="card-head-actions net-adapters-actions">
-              <span class="card-sub mono net-adapter-summary" id="netAdapterSummary">--</span>
-              <button type="button" class="tool-btn" id="btnToggleNetAdapters" hidden>展开全部 ▾</button>
+              <span class="card-sub mono net-adapter-summary" id="netAdapterSummary"><span id="netSummaryPhysical">—</span> · <span id="netSummaryLoop">—</span> · <span id="netSummaryPeers">—</span></span>
+              <button type="button" class="tool-btn" id="btnToggleNetAdapters" aria-controls="netAdaptersGrid" aria-expanded="false" hidden>
+                <span>展开全部</span>
+                <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="m4 6 4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.7"/></svg>
+              </button>
             </div>
           </div>
           <div class="three-col-grid" id="netAdaptersGrid"></div>
         </div>
 
         <div class="card">
+          <div class="lx-status elev-recovery-bar" id="netTraceFailure" data-tone="warning" role="status" hidden></div>
           <div class="lx-status elev-recovery-bar" id="netElevationBanner" data-tone="info" role="alert" hidden>
             <span class="elev-recovery-msg">当前为标准权限，仅显示活跃连接。切换为管理员后可查看单进程与单连接实时网速。</span>
             <div class="elev-recovery-actions">
@@ -785,7 +797,7 @@
               <input class="lx-input" id="govRuleSearch" type="search" placeholder="搜索目标或规则内容" aria-label="搜索永久规则">
               <button type="button" class="tool-btn primary" data-new-rule="Rule">+ 新建进程规则</button>
             </div>
-            <div class="card-sub">匹配优先级：完整路径 ＞ 进程名 ＞ 通配符。启用治理引擎后自动应用。</div>
+            <div class="card-sub">同一进程命中多条规则时，「优先级」数字小（靠前）的规则优先生效；可拖动行或用 ↑ ↓ 调整。启用治理引擎后自动应用。</div>
             <div class="table-scroll lx-table-scroll" id="govRulesScroll">
               <table class="proc-table lx-table lx-table--sticky lx-table--compact" id="govRulesTable" data-table-id="govRules" aria-label="永久进程规则">
                 <colgroup><col class="col-filler"></colgroup>
@@ -825,7 +837,8 @@
         </section>
 
       <!-- SETTINGS & SPIKE ARCHIVE -->
-        <section class="view-section" id="view-settings">
+      <section class="view-section" id="view-settings">
+        <div id="settingsSessionNotice" class="lx-status" data-tone="warning" role="status" hidden>原配置暂时无法安全写入。设置只在本次运行中生效，原文件已保留。</div>
         <div class="two-col-grid">
           <div class="card">
             <div class="card-head">
@@ -866,10 +879,21 @@
             <button type="button" role="switch" class="lx-button lx-switch setting-switch-row" id="btnToggleGpuAccel" aria-checked="false" data-lx-component="C19">
               <span class="setting-switch-copy">
                 <span class="setting-title">界面硬件加速</span>
-                <span class="setting-desc">关闭可省去独立 GPU 进程，约省 100~200 MB 内存，推荐日常关闭；修改后重新打开主窗口生效</span>
+                <span class="setting-desc">默认用软件绘制，减少显卡干扰。切换后关闭再打开主窗口生效，不影响显卡监测。</span>
               </span>
               <span class="setting-switch-ctrl">
                 <span class="setting-switch-state" id="gpuAccelStateLabel">已关闭</span>
+                <span class="lx-switch__track" aria-hidden="true"></span>
+              </span>
+            </button>
+
+            <button type="button" role="switch" class="lx-button lx-switch setting-switch-row" id="btnTrayFollowUp" aria-checked="true" data-lx-component="C19">
+              <span class="setting-switch-copy">
+                <span class="setting-title">托盘异常后短时观测</span>
+                <span class="setting-desc">仅在 CPU、内存、提交或磁盘出现高负载时，短暂查看哪些进程仍占用较高。只保留最近 60 个采样点，不写入文件。</span>
+              </span>
+              <span class="setting-switch-ctrl">
+                <span class="setting-switch-state" id="trayFollowUpLabel">已开启</span>
                 <span class="lx-switch__track" aria-hidden="true"></span>
               </span>
             </button>
@@ -878,7 +902,7 @@
             <button type="button" role="switch" class="lx-button lx-switch setting-switch-row" id="btnToggleNetTraceMode" aria-checked="false" data-lx-component="C19">
               <span class="setting-switch-copy">
                 <span class="setting-title">后台持续记录 60s 网速</span>
-                <span class="setting-desc">关闭主窗口退回托盘后继续记录单进程网速；关闭时仅在打开窗口期间记录</span>
+                <span class="setting-desc">需要管理员权限和可用的采集通道。关闭后，主窗口与快览都收起 20 秒即停止记录。</span>
               </span>
               <span class="setting-switch-ctrl">
                 <span class="setting-switch-state" id="netTraceStateLabel">仅开窗</span>
@@ -899,13 +923,16 @@
             </button>
 
             <!-- C12 LixingSelect: 空闲界面自动释放 -->
-            <div class="setting-row">
-              <div>
+            <div class="setting-row setting-idle">
+              <div class="setting-row-copy">
                 <div class="setting-title">空闲界面自动释放</div>
-                <div class="setting-desc">关闭主窗口退回托盘后，按设定时间自动释放界面内存</div>
+                <div class="setting-desc" id="idleSummary" role="status">
+                  <div id="idleCloseEffect"></div>
+                  <div id="idleNetPolicy"></div>
+                </div>
               </div>
               <div class="lx-select-host" id="selIdleDisposeHost" data-lx-component="C12">
-                <select class="lx-select mono" id="selIdleDispose" aria-label="空闲界面自动释放">
+                <select class="lx-select mono" id="selIdleDispose" aria-label="空闲界面自动释放" aria-describedby="idleSummary">
                   <option value="0">立即释放</option>
                   <option value="10">空闲 10 秒</option>
                   <option value="20" selected>空闲 20 秒（默认）</option>
@@ -942,7 +969,7 @@
             <div class="setting-row">
               <div>
                 <div class="setting-title">网速单位</div>
-                <div class="setting-desc">切换进程列表与连接明细的网速显示格式</div>
+                <div class="setting-desc">同步主控台与托盘快览。1 MB/s = 8 Mbps，每级进位 1000。</div>
               </div>
               <div class="lx-segments setting-segments" id="segNetRateUnit" role="radiogroup" aria-label="网速单位" data-lx-component="C20">
                 <label class="lx-choice"><input type="radio" name="netRateUnit" value="bytes" checked><span>KB/s · MB/s</span></label>
@@ -991,7 +1018,7 @@
                 <div class="setting-title">清理界面缓存</div>
                 <div class="setting-desc">将暂时关闭主窗口以释放缓存，您的设置与列配置不受影响</div>
               </div>
-              <button type="button" class="tool-btn danger" id="btnClearCache">清理界面缓存</button>
+              <button type="button" class="tool-btn danger" id="btnClearCache" aria-expanded="false" aria-haspopup="dialog">清理界面缓存</button>
             </div>
           </div>
 
@@ -1030,27 +1057,50 @@
 
       <!-- VIEW 6: ABOUT & TRANSPARENCY -->
       <section class="view-section" id="view-about">
-        <div class="two-col-grid">
-          <div class="card">
-            <div class="card-head">
-              <div class="card-title">核鉴 · CoreSpec 指标说明</div>
-              <span class="tag info mono" id="aboutVersionTag">v2.0.1</span>
-            </div>
-            <div style="display:flex;flex-direction:column;gap:8px;color:var(--text-muted);font-size:12.5px;line-height:1.6;">
-              <div><strong style="color:var(--text);">1. 处理器负载与效用：</strong>主百分比反映处理器真实时间片占用，副指标同步展示系统睿频效用以及用户、内核与驱动中断占比，悬停可查看白话说明。</div>
-              <div><strong style="color:var(--text);">2. 物理内存与虚拟提交：</strong>严格区分进程当前占用的物理内存与向系统申请的虚拟提交量，自动标记虚拟提交远高于物理内存的进程，方便排查内存膨胀。</div>
-              <div><strong style="color:var(--text);">3. 诚实数据边界：</strong>严禁安装未签名或有风险的内核驱动；仅在硬件页按需只读探测 Windows 原生存储温度、NVML 显卡温度及可选 HWiNFO 只读共享内存桥接，无法读取或需更高权限时如实标为 <span class="mono">-</span> 或引导提权；普通权限下不伪造单进程网速。</div>
-              <div><strong style="color:var(--text);">4. 低干扰设计：</strong>不监听本地网络端口，界面默认关闭显卡硬件加速，后台托盘驻留零磁盘与温度 IOCTL，不干扰后台游戏、渲染或大模型推理任务。</div>
-            </div>
+        <div class="card getting-started">
+          <div class="card-head">
+            <div class="card-title">核鉴 · CoreSpec <span class="tag info mono" id="aboutVersionTag">v2.3.0</span></div>
+            <button type="button" class="tool-btn" id="aboutKeys" aria-haspopup="dialog" aria-controls="shortcutDialog">快捷键 <kbd>?</kbd></button>
           </div>
+          <div class="guide-paths">
+            <button type="button" id="aboutTray">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="15" rx="3"/><path d="M8 21h8M5 14h14m-4-6v3m3-5v5"/></svg>
+              <strong>留在托盘</strong><span>单击看快览，双击打开主控台。右键可暂停采样或退出。</span>
+              <b>选托盘样式 →</b>
+            </button>
+            <button type="button" id="aboutReview" aria-haspopup="dialog" aria-controls="reviewDialog">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8a9 9 0 1 1 0 8M4 4v4h4M2 13h6l2-4 3 7 2-4h4"/></svg>
+              <strong>刚才为什么卡？</strong><span>选中压力时刻，比较五项读数。设一个基准，再看当时哪些进程排在前面。</span>
+              <b>对照最近负载 →</b>
+            </button>
+            <button type="button" id="aboutFind" aria-haspopup="dialog" aria-controls="cmdModal">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6M7 10h6M10 7v6"/></svg>
+              <strong>定位进程或页面</strong><span>按 Ctrl+K，输入名称、PID 或 GPU。同名进程可以展开比较，不用清空筛选。</span>
+              <b>快速定位 →</b>
+            </button>
+          </div>
+        </div>
 
-          <div class="card">
-            <div class="card-head"><div class="card-title">四级进程安全护栏</div></div>
-            <div style="display:flex;flex-direction:column;gap:8px;color:var(--text-muted);font-size:12.5px;line-height:1.6;">
-              <div><span class="tag ok">◆ L0 普通应用</span> 支持挂起、恢复、效率模式、核亲和性、优先级调整及结束进程 / 结束进程树。</div>
-              <div><span class="tag info">■ L1 桌面外壳</span> 如 <span class="mono">explorer.exe</span>，推荐「安全重启外壳」；强制结束需长按确认。</div>
-              <div><span class="tag warn">▲ L2 系统服务</span> 如 <span class="mono">svchost / vmmemWSL / audiodg</span>，建议先挂起观察，结束需长按 1.2 秒防误操作。</div>
-              <div><span class="tag danger">● L3 核心保护</span> 系统核心进程，已锁定禁止挂起或结束；所有处置操作前会核对进程启动时间，防止误操作同名新进程。</div>
+        <div class="about-fold" id="aboutIndicators">
+          <button type="button" class="lx-disclosure" id="aboutIndicatorsToggle" data-lx-component="C03" aria-expanded="false" aria-controls="aboutIndicatorsBody">
+            <svg class="about-fold-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h6a3 3 0 0 1 3 3v14a3 3 0 0 0-3-3H3zM21 4h-6a3 3 0 0 0-3 3v14a3 3 0 0 1 3-3h6z"/></svg>
+            <span>读懂指标与四级进程保护</span>
+            <svg class="lx-icon lx-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
+          </button>
+          <div id="aboutIndicatorsBody" role="region" aria-labelledby="aboutIndicatorsToggle" hidden>
+            <div class="lx-disclosure-body guide-readings">
+              <div>
+                <p><strong>处理器</strong>　主读数是 CPU 忙碌时间占比。效用还考虑了频率变化，睿频时可能超过 100%。</p>
+                <p><strong>内存</strong>　进程的物理内存取私有工作集，虚拟提交是系统承诺提供的容量。提交 ≥500 MiB，且达到私有工作集的 3 倍或工作集为零时，标记高提交。它不等于内存泄漏。</p>
+                <p><strong>磁盘与网络</strong>　进程 I/O 不等同于磁盘访问。网卡总速率与进程非环回流量的统计范围不同。部分本机通信不经过环回接口计数，因此环回显示 0 不代表没有本机通信。单进程网速需要管理员权限和可用的跟踪通道。</p>
+                <p><strong>传感器</strong>　硬件页按需读取系统支持的存储温度、NVML 和可选的 HWiNFO 共享信息。不安装内核驱动；未采集的读数不是零。</p>
+              </div>
+              <div>
+                <p><span class="tag ok">◆ L0 普通应用</span> 可查看详情，按需调整优先级、核亲和性和效率模式，或挂起、恢复和结束。</p>
+                <p><span class="tag info">■ L1 桌面外壳</span> 例如 explorer.exe。优先使用安全重启外壳，强制结束需要长按确认。</p>
+                <p><span class="tag warn">▲ L2 系统服务</span> 操作可能影响声音、网络或虚拟机。先核实用途，结束需要长按确认。</p>
+                <p><span class="tag danger">● L3 核心保护</span> 不允许挂起或结束。核鉴核对 PID 与创建时间，不把已退出进程的操作转给新实例。</p>
+              </div>
             </div>
           </div>
         </div>
@@ -1060,7 +1110,7 @@
           <div class="card-head">
             <div class="about-update-title-group">
               <div class="card-title">版本与检查更新</div>
-              <span class="tag info mono" id="aboutUpdateVersionTag">v2.0.1</span>
+              <span class="tag info mono" id="aboutUpdateVersionTag">v2.3.0</span>
               <span class="tag mono about-cert-tag" id="aboutCertFingerprintTag" title="内置发布证书 SHA-256 指纹：18433d307b60c6962508c20e35e36206851bf69e2683a24fa43b2ec689ae69ca">证书指纹 18433d30…ae69ca</span>
             </div>
             <div class="card-head-actions">
@@ -1071,21 +1121,37 @@
             </div>
           </div>
           <div class="about-update-body">
-            <div class="about-update-status" id="aboutUpdateStatus">按需连接 GitHub 官方发布通道（Cormor/CoreSpec），仅在通过内置 RSA-3072 公钥证书验签与防降级校验后允许下载与应用。</div>
-            <div class="about-update-progress" id="aboutUpdateProgressWrap" hidden>
+            <div class="about-update-status" id="aboutUpdateStatus" role="status">按需连接 GitHub 官方发布通道（Cormor/CoreSpec），仅在通过内置 RSA-3072 公钥证书验签与防降级校验后允许下载与应用。</div>
+            <div class="about-update-progress" id="aboutUpdateProgressWrap" role="progressbar" aria-label="更新包下载与校验" aria-valuemin="0" aria-valuemax="100" hidden>
               <div class="about-update-progress-track">
                 <div class="about-update-progress-fill" id="aboutUpdateProgressFill"></div>
               </div>
               <span class="mono about-update-progress-text" id="aboutUpdateProgressText">0%</span>
             </div>
-            <div class="about-update-notice" id="aboutUpdateNotice" hidden></div>
-            <details class="lx-disclosure about-release-history" id="aboutReleaseHistoryDisclosure" data-lx-component="C03" hidden>
-              <summary>
-                <span id="aboutReleaseHistoryTitle">版本历史与更新说明</span>
+            <div class="about-update-notice" id="aboutUpdateNotice" role="alert" hidden></div>
+            <div class="about-fold about-release-history" id="aboutReleaseHistoryDisclosure">
+              <button type="button" class="lx-disclosure" id="aboutReleaseHistoryToggle" data-lx-component="C03" aria-expanded="false" aria-controls="aboutReleaseHistoryPanel">
+                <svg class="about-fold-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10a8 8 0 1 1 2 8M4 5v5h5M12 8v5l3 2"/></svg>
+                <span id="aboutReleaseHistoryTitle">本版说明</span>
                 <svg class="lx-icon lx-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
-              </summary>
-              <div class="lx-disclosure-body" id="aboutReleaseHistoryBody"></div>
-            </details>
+              </button>
+              <div id="aboutReleaseHistoryPanel" role="region" aria-labelledby="aboutReleaseHistoryToggle" hidden>
+                <div class="lx-disclosure-body">
+                  <div id="aboutLocalNotes">
+                    <strong>本机版本 · 使用提示</strong>
+                    <ul>
+                      <li>单击托盘图标看快览。收起主控台后，磁盘和网络仍按原节奏记录。</li>
+                      <li>打开「回看」对照峰值。曲线留白表示缺少连贯读数，不代表流量为零。</li>
+                      <li>选中受保护的进程，也能查看和复制系统允许读取的调度信息。</li>
+                    </ul>
+                  </div>
+                  <div id="aboutVerifiedReleases" hidden>
+                    <strong>已验签的发布记录</strong>
+                    <div id="aboutReleaseHistoryBody"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -1125,46 +1191,50 @@
         </div>
 
         <!-- C03 Disclosure: Technical Details & Runtime Diagnostics -->
-        <details class="lx-disclosure" id="aboutTechDisclosure" data-lx-component="C03">
-          <summary>
+        <div class="about-fold" id="aboutTechDisclosure">
+          <button type="button" class="lx-disclosure" id="aboutTechToggle" data-lx-component="C03" aria-expanded="false" aria-controls="aboutTechPanel">
+            <svg class="about-fold-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>
             <span>技术口径与运行诊断</span>
             <svg class="lx-icon lx-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
-          </summary>
-          <div class="lx-disclosure-body" id="aboutTechDisclosureBody">
-            <div class="kv-grid">
-              <div class="kv-box">
-                <div class="kv-label">采样引擎耗时</div>
-                <div class="kv-val mono" id="diagSampleStats">-- ms (P95 --)</div>
+          </button>
+          <div id="aboutTechPanel" role="region" aria-labelledby="aboutTechToggle" hidden>
+            <div class="lx-disclosure-body" id="aboutTechDisclosureBody">
+              <div class="kv-grid">
+                <div class="kv-box">
+                  <div class="kv-label">采样引擎耗时</div>
+                  <div class="kv-val mono" id="diagSampleStats">-- ms (P95 --)</div>
+                </div>
+                <div class="kv-box">
+                  <div class="kv-label">单进程网络追踪 (ETW)</div>
+                  <div class="kv-val mono" id="diagEtwStats">—</div>
+                </div>
+                <div class="kv-box">
+                  <div class="kv-label">界面通信与句柄</div>
+                  <div class="kv-val mono" id="diagIpcStats">—</div>
+                </div>
+                <div class="kv-box">
+                  <div class="kv-label">权限与运行模式</div>
+                  <div class="kv-val mono" id="diagRuntimeStats">—</div>
+                </div>
               </div>
-              <div class="kv-box">
-                <div class="kv-label">单进程网络追踪 (ETW)</div>
-                <div class="kv-val mono" id="diagEtwStats">--</div>
-              </div>
-              <div class="kv-box">
-                <div class="kv-label">界面通信与句柄</div>
-                <div class="kv-val mono" id="diagIpcStats">--</div>
-              </div>
-              <div class="kv-box">
-                <div class="kv-label">权限与运行模式</div>
-                <div class="kv-val mono" id="diagRuntimeStats">--</div>
-              </div>
+              <div><strong style="color:var(--text);">底层采样接口：</strong>CPU 时间片经 <span class="mono">NtQuerySystemInformation(8)</span> 采集，睿频效用经英文不变量 <span class="mono">PdhAddEnglishCounterW</span> 采集；进程快照经 <span class="mono">SYSTEM_PROCESS_INFORMATION</span> 获取；单进程网速由独立实时 ETW 会话（<span class="mono">Microsoft-Windows-Kernel-Network</span>）按连接精确归属；硬件页按需只读查询 <span class="mono">nvml.dll</span>、存储 <span class="mono">IOCTL_STORAGE_QUERY_PROPERTY</span> 与 <span class="mono">Global\HWiNFO_SENS_SM2</span>。</div>
+              <div><strong style="color:var(--text);">安全校验机制：</strong>单句柄强绑定 <span class="mono">(PID, CreateTime)</span> 复核，阻止 PID 复用引发的误操作；所有界面资源经虚拟主机从程序集内嵌加载，无本地监听端口。</div>
+              <button type="button" class="tool-btn" id="aboutCopyStats">复制诊断读数</button>
             </div>
-            <div><strong style="color:var(--text);">底层采样接口：</strong>CPU 时间片经 <span class="mono">NtQuerySystemInformation(8)</span> 采集，睿频效用经英文不变量 <span class="mono">PdhAddEnglishCounterW</span> 采集；进程快照经 <span class="mono">SYSTEM_PROCESS_INFORMATION</span> 获取；单进程网速由独立实时 ETW 会话（<span class="mono">Microsoft-Windows-Kernel-Network</span>）按连接精确归属；硬件页按需只读查询 <span class="mono">nvml.dll</span>、存储 <span class="mono">IOCTL_STORAGE_QUERY_PROPERTY</span> 与 <span class="mono">Global\HWiNFO_SENS_SM2</span>。</div>
-            <div><strong style="color:var(--text);">安全校验机制：</strong>单句柄强绑定 <span class="mono">(PID, CreateTime)</span> 复核，阻止 PID 复用引发的误操作；所有界面资源经虚拟主机从程序集内嵌加载，无本地监听端口。</div>
           </div>
-        </details>
+        </div>
       </section>
     </main>
   </div>
 
-  <!-- Right 5-Tab Process Deep Inspector Drawer -->
-  <div class="drawer-backdrop" id="drawerBackdrop"></div>
-  <aside class="inspector-drawer" id="inspectorDrawer" aria-label="进程深度检查器">
+  <!-- Right 6-Tab Process Deep Inspector Drawer -->
+  <div class="drawer-backdrop" id="drawerBackdrop" aria-hidden="true"></div>
+  <aside inert class="inspector-drawer" id="inspectorDrawer" role="dialog" tabindex="-1" aria-label="进程深度检查器" aria-describedby="drawerProcName">
     <div class="drawer-head">
       <div style="min-width:0;">
         <div style="display:flex;align-items:center;gap:8px;">
           <span class="risk-dot risk-L0" id="drawerRiskDot"></span>
-          <strong style="font-size:15px;" id="drawerProcName">--</strong>
+          <strong style="font-size:15px;" id="drawerProcName">—</strong>
           <span class="tag mono" id="drawerRiskTag">L0</span>
         </div>
         <div class="mono" style="font-size:11.5px;color:var(--text-muted);margin-top:3px;" id="drawerProcSub">PID --</div>
@@ -1184,25 +1254,139 @@
       <button type="button" class="drawer-tab lx-tab" id="dtabDiag" role="tab" data-tab="dtab-diag" data-dtab="diag" aria-selected="false">诊断与权限</button>
     </div>
 
+    <div class="drawer-read-status" id="drawerReadStatus" role="status" hidden></div>
     <div class="drawer-body" id="drawerBody"></div>
   </aside>
 
-  <!-- Ctrl+K Command Palette -->
-  <div class="cmd-modal" id="cmdModal" role="dialog" aria-modal="true" aria-label="快捷命令面板">
-    <div class="cmd-dialog">
-      <div style="padding:10px 12px;border-bottom:1px solid var(--border);">
-        <input class="lx-input search-input" id="cmdInput" placeholder="输入命令或视图名（如：暂停、冷青、黑金、铂白、网络、启动项、高虚拟提交）...">
-      </div>
-      <div class="cmd-list" id="cmdList"></div>
+  <dialog data-lx-self-styled id="draftDialog" class="draft-guard" aria-labelledby="draftTitle" aria-describedby="draftKinds draftEffect">
+    <header>
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6"/>
+        <path d="m10 11 8-8a2.12 2.12 0 0 1 3 3l-8 8-4 1zM16 5l3 3"/>
+      </svg>
+      <h2 id="draftTitle">还有未提交的修改</h2>
+    </header>
+    <section>
+      <p id="draftKinds"></p>
+      <p id="draftEffect"></p>
+    </section>
+    <footer>
+      <button type="button" id="draftContinue" class="tool-btn primary" data-dialog-close>继续编辑</button>
+      <button type="button" id="draftMinimize" class="tool-btn" title="窗口留在任务栏，不启动释放计时">最小化保留</button>
+      <button type="button" id="draftProceed" class="tool-btn danger"></button>
+    </footer>
+  </dialog>
+
+  <dialog data-lx-self-styled id="shortcutDialog" class="shortcut-sheet" aria-labelledby="shortcutTitle">
+    <header>
+      <h2 id="shortcutTitle">键盘速查</h2>
+      <button type="button" class="tool-btn" data-dialog-close aria-label="关闭键盘速查">Esc</button>
+    </header>
+    <div class="shortcut-groups">
+      <section>
+        <h3>主控台</h3>
+        <dl>
+          <div><dt>快速定位</dt><dd><kbd>Ctrl</kbd> + <kbd>K</kbd></dd></div>
+          <div><dt>查找</dt><dd><kbd>Ctrl</kbd> + <kbd>F</kbd> 或 <kbd>/</kbd></dd></div>
+          <div><dt>暂停 / 恢复采样</dt><dd><kbd>Space</kbd></dd></div>
+          <div><dt>关闭上层或退出回放</dt><dd><kbd>Esc</kbd></dd></div>
+          <div><dt>键盘速查</dt><dd><kbd>?</kbd></dd></div>
+        </dl>
+      </section>
+      <section>
+        <h3>时间轴与回放</h3>
+        <dl>
+          <div><dt>前一刻 / 后一刻</dt><dd><kbd>[</kbd> <kbd>]</kbd></dd></div>
+          <div><dt>沿时间轴移动</dt><dd><kbd>←</kbd> <kbd>→</kbd></dd></div>
+          <div><dt>前后跳 10 点</dt><dd><kbd>PgDn</kbd> <kbd>PgUp</kbd></dd></div>
+          <div><dt>最早 / 最新</dt><dd><kbd>Home</kbd> <kbd>End</kbd></dd></div>
+        </dl>
+        <p>后面三项在时间轴获得焦点时使用。</p>
+      </section>
+      <section>
+        <h3>进程与表头</h3>
+        <dl>
+          <div><dt>选择进程</dt><dd><kbd>↑</kbd> <kbd>↓</kbd></dd></div>
+          <div><dt>查看进程 / 表头排序</dt><dd><kbd>Enter</kbd></dd></div>
+          <div><dt>选择表头</dt><dd><kbd>←</kbd> <kbd>→</kbd></dd></div>
+          <div><dt>调整列宽</dt><dd><kbd>Shift</kbd> + <kbd>←</kbd> <kbd>→</kbd></dd></div>
+          <div><dt>列菜单</dt><dd><kbd>Shift</kbd> + <kbd>F10</kbd></dd></div>
+        </dl>
+      </section>
+      <section>
+        <h3>切换页面</h3>
+        <div class="shortcut-pages">
+          <span><kbd>1</kbd> 进程总览</span><span><kbd>2</kbd> 硬件性能</span>
+          <span><kbd>3</kbd> 网络活动</span><span><kbd>4</kbd> 启动与服务</span>
+          <span><kbd>5</kbd> 设置与记录</span><span><kbd>6</kbd> 关于与说明</span>
+          <span><kbd>7</kbd> 智能治理</span>
+        </div>
+      </section>
     </div>
-  </div>
+    <footer>仅在核鉴窗口内生效。编辑文字或操作按钮时，空格优先交给当前控件。</footer>
+  </dialog>
+
+  <dialog data-lx-self-styled id="reviewDialog" class="load-review" aria-labelledby="reviewTitle">
+    <header>
+      <div><h2 class="review-title" id="reviewTitle">负载对照</h2><span class="review-period mono" id="reviewPeriod"></span></div>
+      <span id="reviewReference" class="review-reference mono" hidden></span>
+      <output id="reviewClock" class="review-clock mono"></output>
+      <button type="button" class="tool-btn" data-dialog-close aria-label="关闭负载对照">Esc</button>
+    </header>
+    <div class="review-sheet">
+      <div id="reviewEvents" class="review-events" hidden>
+        <span class="review-event-reading" id="reviewEventReading"></span>
+        <span id="reviewEventCount" class="review-event-count mono"></span>
+        <button type="button" class="tool-btn" id="reviewPrev" aria-label="上一段压力或尖峰">← 上一段</button>
+        <button type="button" class="tool-btn" id="reviewNext" aria-label="下一段压力或尖峰">下一段 →</button>
+      </div>
+      <div class="review-line review-head">
+        <span>指标</span><span>采样趋势</span><span>选中值</span><span id="reviewCompare">平均</span><span>峰值 ↙</span>
+        <span class="review-leader" title="该时刻留存样本中各项读数最高的进程">同期进程 · 留存首位</span>
+      </div>
+      <div class="review-rows" id="reviewRows"></div>
+      <input type="range" min="0" step="1" id="reviewCursor" class="review-cursor lx-range" aria-label="对照采样时刻">
+      <div class="review-caption">
+        <span>拖动曲线或点峰值，方向键逐点查看。速率按行缩放。</span>
+        <span class="review-scope" id="reviewScope">仅比较留存进程，采样可能滞后。内存取私有工作集，进程 I/O 不等于磁盘读写。</span>
+      </div>
+      <div id="reviewFollowUp" class="review-follow-up" hidden>
+        <span class="mono"></span><b></b><span></span><span>仅作线索</span>
+      </div>
+    </div>
+    <footer>
+      <button type="button" class="review-pin tool-btn" id="reviewPin" aria-pressed="false">设为基准</button>
+      <button type="button" class="review-peers tool-btn" id="reviewPeers" aria-pressed="false" aria-controls="reviewRows">同期进程</button>
+      <span role="status" class="review-status" id="reviewStatus"></span>
+      <button type="button" class="tool-btn" id="reviewCopy">复制摘要</button>
+      <button type="button" class="review-go tool-btn" id="reviewGo">回看此刻</button>
+    </footer>
+  </dialog>
+
+  <!-- Ctrl+K Command Palette -->
+  <dialog data-lx-self-styled class="cmd-dialog" id="cmdModal" aria-label="快速定位">
+    <div class="cmd-query">
+      <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M12.5 12.5 18 18"/></svg>
+      <input data-command-search id="cmdInput" maxlength="128" autocomplete="off" spellcheck="false" aria-label="查找命令、进程名或 PID" placeholder="查找命令、进程名或 PID，试试 GPU">
+      <button type="button" data-dialog-close aria-label="关闭快速定位">Esc</button>
+    </div>
+    <div class="cmd-group" hidden>
+      <button type="button" class="tool-btn" data-cmd-back aria-label="返回上次搜索" title="返回上次搜索（输入框为空时按退格）">← 返回</button>
+      <strong></strong>
+      <button type="button" class="tool-btn" data-cmd-prev title="上一页 (PageUp)">上一页</button>
+      <button type="button" class="tool-btn" data-cmd-next title="下一页 (PageDown)">下一页</button>
+    </div>
+    <div class="cmd-columns" aria-hidden="true"><span>实例快照</span><span>CPU</span><span>私有工作集</span></div>
+    <div data-command-results class="cmd-list" id="cmdList"></div>
+    <footer><span data-search-status role="status"></span><span>↑ ↓ 选择　↵ 打开</span></footer>
+  </dialog>
 
   <!-- Toast Stack (z-index: 100) -->
-  <div class="toast-stack" id="toastStack" aria-live="polite"></div>
+  <div id="toastStack"></div>
 
   <!-- Global Floating Portal (Menus/Popovers: 80, Tooltips: 90) -->
   <div id="floating-portal">
-    <div class="hover-tooltip mono" id="core3dTooltip"></div>
+    <div class="hover-tooltip mono" id="core3dTooltip"><strong></strong><span></span><div></div><div></div></div>
     <div class="portal-tooltip" id="portalTooltip"></div>
   </div>
 
@@ -1214,6 +1398,15 @@
   <script src="modules/gpu.js"></script>
   <script src="modules/core-picker.js"></script>
   <script src="modules/rule-editor.js"></script>
+  <script src="modules/quick-find.js"></script>
+  <script src="modules/history-tools.js"></script>
+  <script src="modules/setting-writes.js"></script>
+  <script src="modules/live-samples.js"></script>
+  <script src="modules/inspector-net.js"></script>
+  <script src="modules/draft-guard.js"></script>
+  <script src="modules/process-actions.js"></script>
+  <script src="modules/suspended-list.js"></script>
+  <script src="modules/update-session.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

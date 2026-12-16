@@ -1,0 +1,10 @@
+{
+  "name": "corespec-ui-checks",
+  "private": true,
+  "scripts": {
+    "test": "node scripts/run-ui-tests.cjs"
+  },
+  "devDependencies": {
+    "playwright": "1.65.1"
+  }
+}

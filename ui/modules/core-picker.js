@@ -63,7 +63,7 @@
     return raw.map((c, i) => {
       const lp = numOr(c?.logicalProcessorIndex, numOr(c?.logicalIndex, numOr(c?.index, i)));
       const group = numOr(c?.group, 0);
-      const coreIndex = numOr(c?.coreIndex, lp);
+      const coreIndex = topology?.physicalCoreCount === 0 ? -1 : numOr(c?.coreIndex, -1);
       const cluster = normalizeCluster(c?.cluster, c?.efficiencyClass);
       const seq = cluster === 'P' ? pSeq++ : (cluster === 'E' ? eSeq++ : lp);
       const rawLabel = typeof c?.label === 'string' ? c.label.trim() : '';
@@ -72,7 +72,8 @@
         : `${cluster === 'U' ? 'C' : cluster}${seq}`;
       return {
         key: `${group}:${lp}`,
-        cpuSetId: c?.cpuSetId ?? (256 + i),
+        cpuSetId: c?.cpuSetId ?? 0,
+        logicalIndex: numOr(c?.logicalIndex, numOr(c?.index, i)),
         group,
         logicalProcessorIndex: lp,
         coreIndex,
@@ -82,13 +83,34 @@
     });
   }
 
+  // The detector's all-zero ID fallback is only a display estimate. Check
+  // original keys instead of trusting IDs or bit positions added for layout.
+  function selectionSupport(topology, cores) {
+    const raw = topology?.cores || [];
+    const mapped = raw.length === cores.length && raw.length === (topology?.logicalCoreCount ?? raw.length)
+      && raw.some(c => Number.isInteger(c.cpuSetId) && c.cpuSetId > 0)
+      && new Set(cores.map(c => c.key)).size === raw.length
+      && raw.every((c, i) => {
+        const group = c.group ?? 0;
+        const bit = c.logicalProcessorIndex ?? (group === 0 ? c.logicalIndex : null);
+        return Number.isInteger(group) && group >= 0 && group <= 65535 &&
+          Number.isInteger(bit) && bit >= 0 && bit < 64 && cores[i].key === group + ':' + bit;
+      });
+    const ids = new Set(raw.map(c => c.cpuSetId));
+    const canUseSets = mapped && ids.size === raw.length && raw.every((c, i) =>
+      Number.isInteger(c.cpuSetId) && c.cpuSetId > 0 && c.cpuSetId <= 0xffffffff && c.cpuSetId === cores[i].cpuSetId);
+    return { mapped, canUseSets, ids };
+  }
+
   function mountCoreGrid(container, opts = {}) {
     const cores = normalizeCores(opts.topology);
     const groups = [...new Set(cores.map(c => c.group))].sort((a, b) => a - b);
     const hasHetero = cores.some(c => c.cluster === 'P') && cores.some(c => c.cluster === 'E');
-    const hasSmt = cores.length > new Set(cores.map(c => `${c.group}:${c.coreIndex}`)).size;
+    const physicalKnown = cores.every(c => c.coreIndex >= 0);
+    const hasSmt = physicalKnown && cores.length > new Set(cores.map(c => `${c.group}:${c.coreIndex}`)).size;
     const minSelected = Math.max(0, numOr(opts.minSelected, 0));
-    const showPresets = opts.showPresets !== false;
+    const readOnly = Boolean(opts.readOnly);
+    const showPresets = !readOnly && opts.showPresets !== false;
     const showClear = opts.showClear != null ? Boolean(opts.showClear) : (minSelected === 0);
     const showSummary = opts.showSummary !== false;
     const presetIds = opts.presetIds || {};
@@ -98,7 +120,7 @@
     const allowedMaskParsed = opts.allowedMask != null ? parseMaskBigInt(opts.allowedMask) : { ok: true, value: 0n };
     const allowedMask = allowedMaskParsed.ok ? allowedMaskParsed.value : 0n;
 
-    let isDisabled = Boolean(opts.disabled);
+    let isDisabled = readOnly || Boolean(opts.disabled);
     let showMaskInSummary = Boolean(opts.showMaskInSummary);
     const selected = new Set();
 
@@ -118,7 +140,7 @@
         cores.forEach(c => { if (idSet.has(c.cpuSetId)) selected.add(c.key); });
       } else if (Array.isArray(opts.selectedIndices)) {
         const idxSet = new Set(opts.selectedIndices.map(Number));
-        cores.forEach(c => { if (idxSet.has(c.logicalProcessorIndex)) selected.add(c.key); });
+        cores.forEach(c => { if (idxSet.has(c.logicalIndex)) selected.add(c.key); });
       } else if (opts.selectedMask != null) {
         const parsed = parseMaskBigInt(opts.selectedMask);
         const g = numOr(opts.maskGroup, 0);
@@ -156,7 +178,7 @@
         count: selectedCores.length,
         total: cores.length,
         cpuSetIds: selectedCores.map(c => c.cpuSetId),
-        logicalIndices: selectedCores.map(c => c.logicalProcessorIndex),
+        logicalIndices: selectedCores.map(c => c.logicalIndex),
         groups: chosenGroups,
         group: chosenGroups[0] ?? 0,
         mask,
@@ -184,7 +206,7 @@
         ['all', presetLabels.all || '全选核心'],
         ...(hasHetero ? [['p', presetLabels.p || '仅性能核 (P)'], ['e', presetLabels.e || '仅能效核 (E)']] : []),
         ...(hasSmt ? [['phys', presetLabels.phys || '仅物理核']] : []),
-        ['no0', presetLabels.no0 || '避开 Core 0'],
+        ...(physicalKnown ? [['no0', presetLabels.no0 || '避开 Core 0']] : []),
         ...(showClear ? [['clear', presetLabels.clear || '清空']] : [])
       ];
       const presetsBar = el('div', 're-presets');
@@ -251,7 +273,7 @@
           if (!byPhys.has(c.coreIndex)) byPhys.set(c.coreIndex, []);
           byPhys.get(c.coreIndex).push(c);
         });
-        const secHasSmt = [...byPhys.values()].some(ts => ts.length > 1);
+        const secHasSmt = physicalKnown && [...byPhys.values()].some(ts => ts.length > 1);
         const grid = el('div', secHasSmt ? 'affinity-grid re-smt-grid' : 'affinity-grid');
         if (!secHasSmt) {
           for (const c of list) grid.append(makeCoreBtn(c, c.label));
@@ -300,6 +322,7 @@
       }
     }
 
+    if (readOnly) hostWrap.classList.add('core-map-readonly');
     hostWrap.append(matrixWrap);
     container.replaceChildren(hostWrap);
 
@@ -309,6 +332,7 @@
         const on = selected.has(core.key);
         btn.classList.toggle('checked', on);
         btn.setAttribute('aria-pressed', String(on));
+        if (readOnly) btn.setAttribute('aria-label', btn.title + (on ? '，已选' : '，未选'));
         btn.disabled = isDisabled || !isCoreAllowed(core);
       }
       for (const { btn, threads } of smtHeads) {
@@ -357,7 +381,7 @@
       setSelectedIndices(indices, { silent = true } = {}) {
         const idxSet = new Set((indices || []).map(Number));
         selected.clear();
-        cores.forEach(c => { if (idxSet.has(c.logicalProcessorIndex)) selected.add(c.key); });
+        cores.forEach(c => { if (idxSet.has(c.logicalIndex)) selected.add(c.key); });
         syncUi();
         if (!silent) onChange(computeState(), { source: 'api' });
       },
@@ -369,7 +393,7 @@
         if (!silent) onChange(computeState(), { source: 'api' });
       },
       setDisabled(flag) {
-        isDisabled = Boolean(flag);
+        isDisabled = readOnly || Boolean(flag);
         syncUi();
       },
       setShowMaskInSummary(flag) {
@@ -383,12 +407,79 @@
     };
   }
 
+  // The overview is a read-only navigator, not a mask editor. Moving across
+  // cores never changes a process filter until Enter or Space confirms it.
+  function bindCoreCursor(canvas, readCores, preview, toggle) {
+    const hint = el('span', 'core-cursor-hint');
+    hint.hidden = true;
+    hint.setAttribute('aria-hidden', 'true');
+    canvas.after(hint);
+    let index = 0;
+    function move(next, refresh = false) {
+      const cores = readCores();
+      if (!cores?.length) return;
+      index = Math.min(cores.length - 1, Math.max(0, next));
+      const core = cores[index];
+      const label = (core.label || 'CPU ' + core.index) + ' · ' + core.totalPct.toFixed(1) + '%';
+      if (canvas.getAttribute('aria-valuemax') !== String(cores.length - 1)) canvas.setAttribute('aria-valuemax', String(cores.length - 1));
+      if (canvas.getAttribute('aria-valuenow') !== String(index)) canvas.setAttribute('aria-valuenow', String(index));
+      if (hint.textContent !== label) {
+        canvas.setAttribute('aria-valuetext', label);
+        hint.textContent = label;
+      }
+      hint.hidden = false;
+      if (!refresh) preview(core.index);
+    }
+    function hide() {
+      if (hint.hidden) return;
+      hint.hidden = true;
+      preview(null);
+    }
+    canvas.addEventListener('focus', () => { if (canvas.matches(':focus-visible')) move(index); });
+    canvas.addEventListener('blur', hide);
+    canvas.addEventListener('pointerdown', hide);
+    canvas.addEventListener('pointermove', hide, true);
+    canvas.addEventListener('keydown', event => {
+      if (event.ctrlKey || event.altKey || event.metaKey) return;
+      const next = { Home: 0, End: Infinity, ArrowLeft: index - 1, ArrowDown: index - 1,
+        ArrowRight: index + 1, ArrowUp: index + 1, PageUp: index + 8, PageDown: index - 8 };
+      if (Object.prototype.hasOwnProperty.call(next, event.key)) move(next[event.key]);
+      else if (event.key === 'Enter' || event.key === ' ') {
+        if (!event.repeat) {
+          const core = readCores()?.[index];
+          if (core) { move(index); toggle(core.index); }
+        }
+      } else return;
+      event.preventDefault();
+      event.stopPropagation();
+    });
+    return () => {
+      const missing = canvas.getAttribute('aria-disabled') === 'true';
+      if (!readCores()?.length) {
+        if (missing) return;
+        hide();
+        hint.textContent = '';
+        canvas.setAttribute('aria-disabled', 'true');
+        canvas.setAttribute('aria-valuemax', '0');
+        canvas.setAttribute('aria-valuenow', '0');
+        canvas.setAttribute('aria-valuetext', '暂无核心负载数据');
+      } else if (missing) {
+        canvas.removeAttribute('aria-disabled');
+        canvas.removeAttribute('aria-valuetext');
+        canvas.setAttribute('aria-valuemax', String(readCores().length - 1));
+        if (canvas.matches(':focus-visible')) move(index);
+      } else if (!hint.hidden) move(index, true);
+    };
+  }
+
   root.CoreSpecCorePicker = Object.freeze({
     MAX_U64,
     formatHexMask,
     parseMaskBigInt,
     normalizeCluster,
     normalizeCores,
+    selectionSupport,
+    bindCoreCursor,
     mountCoreGrid
   });
 })(window);

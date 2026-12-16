@@ -5,6 +5,116 @@ namespace CoreSpec.Tests;
 
 public class ProcessSortAndStabilizerTests
 {
+    [Theory]
+    [InlineData(600, 0.5, 1200d, true)]
+    [InlineData(2, 0.25, 8d, false)]
+    [InlineData(600, 0, null, true)]
+    [InlineData(0, 0, null, false)]
+    [InlineData(0, 4, 0d, false)]
+    [InlineData(600, 200, 3d, true)]
+    [InlineData(499, 1, 499d, false)]
+    public void CommitRatio_DoesNotInventPhysicalMemory(double commit, double resident, double? expected, bool high)
+    {
+        var value = SystemTelemetryEngine.EvaluateCommit(commit, resident);
+        Assert.Equal(expected, value.Ratio);
+        Assert.Equal(high, value.High);
+    }
+
+    [Theory]
+    [InlineData("commitRatio", true)]
+    [InlineData("commitRatio", false)]
+    [InlineData("cpuUtil", true)]
+    [InlineData("cpuUtil", false)]
+    public void MissingReading_FollowsNumericValuesInEitherDirection(string key, bool desc)
+    {
+        var rows = new[]
+        {
+            MakeProc(1, "Missing") with { CommitRatio = null, CpuUtilityPct = null },
+            MakeProc(2, "Zero") with { CommitRatio = 0, CpuUtilityPct = 0 },
+            MakeProc(3, "High") with { CommitRatio = 1200, CpuUtilityPct = 28 }
+        };
+        var filter = new TelemetryViewFilterSnapshot("all", "", key, desc, "", -1, 40,
+            "overview", Array.Empty<string>(), false);
+        var expected = desc ? new uint[] { 3, 2, 1 } : new uint[] { 2, 3, 1 };
+        Assert.Equal(expected, ProcessProjectionStabilizer.SortProcesses(rows, key, desc).Select(p => p.Pid));
+        var (visible, _) = new ProcessProjectionStabilizer().Project(rows, filter);
+        Assert.Equal(expected, visible.Select(p => p.Pid));
+    }
+
+    [Fact]
+    public void Termination_BlocksOldCaptureFromTopPinnedAndTail_ButNotNewPidOwnerOrReplay()
+    {
+        var rows = Enumerable.Range(101, 21).Select(i => MakeProc((uint)i, "job.exe")).ToArray();
+        var state = new ProcessProjectionStabilizer();
+        var filter = new TelemetryViewFilterSnapshot("all", "", "pid", false, "", -1, 20, "overview", Array.Empty<string>(), false);
+        state.Project(rows, filter);
+        state.NotifyProcessTerminated(101, rows[0].CreateTime);
+        var (locked, tail) = state.Project(rows, filter with { PinnedKeys = new[] { rows[0].Key } });
+        Assert.DoesNotContain(locked, p => p.Pid == 101);
+        Assert.Equal(20, tail.FilteredMatchedCount);
+        Assert.Equal(0, tail.ProcessCount);
+        Assert.DoesNotContain(state.Project(rows, filter).Selected, p => p.Pid == 101);
+        Assert.Contains(state.Project(rows, filter, isReplay: true).Selected, p => p.Pid == 101);
+        rows[0] = MakeProc(101, "reused.exe", createTime: 1300);
+        Assert.Contains(state.Project(rows, filter).Selected, p => p.Key == rows[0].Key);
+    }
+
+    [Fact]
+    public void RotatingTop80_LetsMatchingRowsAgeOut_AndPinsBeyondRow100()
+    {
+        long now = 20_000;
+        var state = new ProcessProjectionStabilizer(() => now);
+        var filter = new TelemetryViewFilterSnapshot("all", "", "cpu", true, "", -1, 80, "overview", Array.Empty<string>(), false);
+        ProcessEntry[] At(int t) => Enumerable.Range(0, 177).Select(i =>
+            MakeProc((uint)(i + 100), "job.exe", cpu: i >= t && i < t + 80 ? 1 : 0)).ToArray();
+        for (int t = 0; t < 97; t++, now += 100) state.Project(At(t), filter);
+        var last = At(97);
+        var (moving, _) = state.Project(last, filter);
+        Assert.InRange(moving.Count, 101, 106);
+        var keys = moving.Select(p => p.Key).ToArray();
+        now += 200;
+        var (pinned, _) = state.Project(last, filter with { PinnedKeys = keys });
+        Assert.Equal(keys, pinned.Select(p => p.Key));
+        now += 2301;
+        var (stable, tail) = state.Project(last, filter);
+        Assert.Equal(80, stable.Count);
+        Assert.Equal(97, tail.ProcessCount);
+        Assert.Equal(177, tail.FilteredMatchedCount);
+    }
+
+    [Fact]
+    public void MatchingButDroppedFromTop_ExpiresOnce_AndReentryEarnsFreshGrace()
+    {
+        long now = 100_000;
+        var rows = Enumerable.Range(101, 20).Select(i => MakeProc((uint)i, "job.exe", cpu: 2)).ToArray();
+        var shifted = rows.Prepend(MakeProc(100, "added.exe")).ToArray();
+        var state = new ProcessProjectionStabilizer(() => now);
+        var filter = new TelemetryViewFilterSnapshot("all", "", "pid", false, "", -1, 20, "overview", Array.Empty<string>(), false);
+        Assert.Equal(20, state.Project(rows, filter).Selected.Count);
+        for (int round = 0; round < 2; round++)
+        {
+            now += 200;
+            var (pending, noTail) = state.Project(shifted, filter);
+            Assert.Equal(21, pending.Count);
+            Assert.Equal("grace_leaving", pending.Single(p => p.Pid == 120).RowState);
+            Assert.Equal(0, noTail.ProcessCount);
+            now += 2100;
+            Assert.Equal(21, state.Project(shifted, filter).Selected.Count);
+            if (round == 0)
+            {
+                now += 200;
+                Assert.Equal("normal", state.Project(rows, filter).Selected.Single(p => p.Pid == 120).RowState);
+            }
+        }
+        now += 401;
+        var (expired, tail) = state.Project(shifted, filter);
+        Assert.Equal(20, expired.Count);
+        Assert.DoesNotContain(expired, p => p.Pid == 120);
+        Assert.Equal(1, tail.ProcessCount);
+        Assert.Equal(2.0, tail.CpuPct);
+        Assert.Equal(21, tail.FilteredMatchedCount);
+    }
+
     private static ProcessEntry MakeProc(
         uint pid,
         string name,
@@ -172,16 +282,77 @@ public class ProcessSortAndStabilizerTests
         Assert.Equal(new uint[] { 1, 2 }, r4.Select(p => p.Pid).ToArray());
     }
 
+    internal static CpuTopology SingleGroupTopology(int count = 4)
+    {
+        var cores = Enumerable.Range(0, count).Select(i => new CoreTopologyInfo(
+            i, i, 0, i % 2 == 0 ? CoreClusterType.Performance : CoreClusterType.Efficiency,
+            $"CPU{i}", 3800, CpuSetId: (uint)(100 + i), LogicalProcessorIndex: i)).ToArray();
+        return new CpuTopology("Synthetic", count, count, true, count / 2, count / 2, 3.8, cores);
+    }
+
+    [Fact]
+    public void ClusterMatchesKnownAffinityNotEcoModeAndReplayHasNoActivityGrace()
+    {
+        var topo = SingleGroupTopology();
+        var projection = new ProcessProjectionStabilizer(() => 100, topo);
+        var filter = new TelemetryViewFilter { ClusterFilter = "p" }.ToSnapshot();
+        var rows = new[]
+        {
+            MakeProc(1, "eco.exe", cpu: 0.05, eco: true, affinityMask: 4),
+            MakeProc(2, "busy.exe", cpu: 10, affinityMask: 2),
+            MakeProc(3, "all.exe", affinityMask: 15),
+            MakeProc(4, "unknown.exe", cpu: 10),
+            MakeProc(5, "idle.exe", cpu: 0, eco: true, affinityMask: 15),
+            MakeProc(6, "unverified.exe", createTime: 0, affinityMask: 15)
+        };
+        Assert.True(topo.AffinityFilterSupported);
+        var json = System.Text.Json.JsonSerializer.SerializeToElement(topo,
+            new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web));
+        Assert.True(json.GetProperty("affinityFilterSupported").GetBoolean());
+        Assert.Equal(new uint[] { 1, 3 }, projection.Project(rows, filter).Selected.Select(p => p.Pid).OrderBy(id => id));
+        var efficiency = filter with { ClusterFilter = "E", SelectedKey = rows[4].Key };
+        Assert.Equal(new uint[] { 2, 3 }, projection.Project(rows, efficiency).Selected.Select(p => p.Pid));
+        var replay = new[] { rows[1] with { CpuPct = 0 }, rows[2] with { AffinityMask = 1 }, rows[0] with { AffinityMask = 8 } };
+        Assert.Equal(1u, Assert.Single(projection.Project(replay, efficiency, isReplay: true).Selected).Pid);
+    }
+
+    [Fact]
+    public void Core63UsesHighBitAndStaleOrAmbiguousMappingsDoNotAliasGroupZero()
+    {
+        var rows = new[] { MakeProc(1, "lo.exe", affinityMask: 1), MakeProc(2, "hi.exe", affinityMask: 1UL << 63) };
+        var filter = new TelemetryViewFilter { CoreFilterIndex = 63 }.ToSnapshot();
+        var projection = new ProcessProjectionStabilizer(topology: SingleGroupTopology(64));
+        Assert.Equal(2u, Assert.Single(projection.Project(rows, filter).Selected).Pid);
+        Assert.Equal(2, projection.Project(rows, filter with { CoreFilterIndex = 64 }).Selected.Count);
+
+        var first = SingleGroupTopology().Cores[0];
+        var second = SingleGroupTopology().Cores[1];
+        foreach (var invalid in new[]
+        {
+            second with { Group = 1, LogicalIndex = 64, LogicalProcessorIndex = 0 },
+            second with { CpuSetId = 0 }, second with { CpuSetId = first.CpuSetId },
+            second with { LogicalProcessorIndex = 0 }, second with { LogicalProcessorIndex = 64, LogicalIndex = 64 },
+            second with { LogicalProcessorIndex = 0, LogicalIndex = 0 }
+        })
+        {
+            var topo = new CpuTopology("Unmapped", 2, 2, true, 1, 1, 3.8, new[] { first, invalid });
+            Assert.False(topo.AffinityFilterSupported);
+            var unmapped = new ProcessProjectionStabilizer(topology: topo);
+            Assert.Equal(2, unmapped.Project(rows, filter with { CoreFilterIndex = 0 }).Selected.Count);
+            Assert.Equal(2, unmapped.Project(rows, filter with { ClusterFilter = "P" }).Selected.Count);
+        }
+    }
+
     [Fact]
     public void CoreFilter_WallClock3000msHysteresis_And_AffinityMaskGuard()
     {
         long now = 20_000;
-        var stabilizer = new ProcessProjectionStabilizer(() => now);
+        var stabilizer = new ProcessProjectionStabilizer(() => now, SingleGroupTopology());
         var filter = new TelemetryViewFilterSnapshot("all", "", "cpu", true, "", CoreFilterIndex: 0, 40, "overview", Array.Empty<string>(), false);
 
         // PID 1: affinity core 0 (0b01), active
         // PID 2: affinity core 1 only (0b10), active -> MUST be excluded
-        // PID 3: affinity 0 (access denied), active -> MUST NOT be excluded
+        // PID 3: affinity 0 (access denied) cannot prove eligibility
         var frame1 = new[]
         {
             MakeProc(1, "core0.exe", cpu: 5.0, affinityMask: 0b01UL),
@@ -191,7 +362,7 @@ public class ProcessSortAndStabilizerTests
         var (r1, _) = stabilizer.Project(frame1, filter);
         Assert.Contains(r1, p => p.Pid == 1);
         Assert.DoesNotContain(r1, p => p.Pid == 2);
-        Assert.Contains(r1, p => p.Pid == 3);
+        Assert.DoesNotContain(r1, p => p.Pid == 3);
 
         // +2000ms: PID 1 drops to 0% CPU -> still retained by 3000ms core-filter hysteresis
         now += 2000;
@@ -203,15 +374,12 @@ public class ProcessSortAndStabilizerTests
         var (r2, _) = stabilizer.Project(frame2, filter);
         Assert.Contains(r2, p => p.Pid == 1 && p.RowState == "normal");
 
-        // +1500ms (total 3500ms > 3000ms): leaves core filter, enters grace_leaving (2500ms)
-        now += 1500;
-        var (r3, _) = stabilizer.Project(frame2, filter);
-        Assert.Contains(r3, p => p.Pid == 1 && p.RowState == "grace_leaving");
-
-        // +2600ms (> 2500ms grace_leaving): finally disappears
-        now += 2600;
-        var (r4, _) = stabilizer.Project(frame2, filter);
-        Assert.DoesNotContain(r4, p => p.Pid == 1);
+        now += 1000;
+        Assert.Equal(1u, Assert.Single(stabilizer.Project(frame2, filter).Selected).Pid);
+        now++;
+        // Neither the general leaving grace nor hover may extend the 3s activity window.
+        Assert.Empty(stabilizer.Project(frame2, filter).Selected);
+        Assert.Empty(stabilizer.Project(frame2, filter with { PinnedKeys = new[] { frame2[0].Key } }).Selected);
     }
 
     [Fact]

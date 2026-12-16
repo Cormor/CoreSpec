@@ -118,9 +118,8 @@ public sealed class GpuAndMetadataV2Tests
         string appJs = File.ReadAllText(Path.Combine(repoRoot, "ui", "app.js"));
         Assert.Contains("CoreSpecCorePicker?.normalizeCores", appJs);
         Assert.Contains("CoreSpecCorePicker?.mountCoreGrid", appJs);
-        Assert.Contains("topo.filter(c => c.cluster === 'P')", appJs);
-        Assert.Contains("topo.filter(c => c.cluster === 'E')", appJs);
-        Assert.DoesNotContain("topo.filter(c => c.cluster === 'P-Core')", appJs);
+        // The real dynamic P/E selections and saved rule are exercised by
+        // tests/rule-draft.cjs. Here verify the shared numeric-enum contract.
 
         // Execute real core-picker.js + rule-editor.js against the real serialized numeric-enum CpuTopology JSON via Node.js
         string nodeScript = @"
@@ -138,8 +137,8 @@ const aliases = [0, 1, 2, '0', '1', '2', 'P', 'E', 'U', 'P-Core', 'E-Core', 'Per
 console.log(JSON.stringify({
   count: norm.length,
   sameDelegation: JSON.stringify(norm) === JSON.stringify(normViaRe),
-  pCount: norm.filter(c => c.cluster === 'P').length,
-  eCount: norm.filter(c => c.cluster === 'E').length,
+  pCount: normViaRe.filter(c => c.cluster === 'P').length,
+  eCount: normViaRe.filter(c => c.cluster === 'E').length,
   badLabels: norm.concat(noLabels).filter(c => !c.label || /undefined|nan/i.test(c.label)).length,
   firstP: norm[0].label,
   firstE: norm[8].label,

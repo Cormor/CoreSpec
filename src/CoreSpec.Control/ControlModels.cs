@@ -62,7 +62,9 @@ public sealed record WindowsServiceEntry(
     string SignatureStatus = "无法验证",
     string SignatureTarget = "宿主 EXE",
     bool IsMicrosoftSigned = false,
-    int DependentCount = 0);
+    int DependentCount = 0,
+    [property: JsonConverter(typeof(Int64StringJsonConverter))] long CreateTime = 0,
+    string ProcessName = "");
 
 public sealed class ColumnPref
 {
@@ -125,6 +127,7 @@ public sealed class AppSettings
     public int TablePrefsVersion { get; set; } = 2;
     public Dictionary<string, TablePref> TablePrefs { get; set; } = new(StringComparer.Ordinal);
     public string NetTraceMode { get; set; } = "tier1_only";   // "tier1_only" | "always_on"
+    public bool TrayFollowUp { get; set; } = true;
     public string NetRateUnit { get; set; } = "bytes";         // "bytes" | "bits"
     public int SampleIntervalMs { get; set; } = 1000;          // [100, 5000]
     public string OverviewHeaderMode { get; set; } = "auto";   // "auto" | "standard" | "compact" | "collapsed"

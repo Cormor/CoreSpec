@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace CoreSpec.Control;
 
@@ -42,6 +43,10 @@ public static class AppPaths
         CoreSpecPaths.GetAllWebView2UserDataDirs();
 }
 
+public enum SettingsWriteStatus { Saved, SessionOnly, Rejected }
+
+public readonly record struct SettingsWriteResult(AppSettings Settings, SettingsWriteStatus Status);
+
 public sealed class SettingsStore
 {
     private static readonly JsonSerializerOptions JsonOpts = new()
@@ -65,11 +70,29 @@ public sealed class SettingsStore
         _path = path ?? CoreSpecPaths.SettingsFilePath;
     }
 
+    private const int SupportedTableVersion = 2;
+    // Recognize a UTF-8 BOM without switching StreamReader to a replacement-character decoder.
+    private static readonly Encoding StrictUtf8 = new UTF8Encoding(true, true);
+    // Keep serialized snapshots rather than sharing mutable objects with callers.
+    private string? _lastGood;
+    private string? _session;
+
+    public bool IsSessionOnly
+    {
+        get { lock (_lock) return _session != null; }
+    }
+
     public AppSettings Load()
     {
         lock (_lock)
         {
-            return LoadUnlocked(persistMigration: true);
+            var current = ReadLocked(out var original, out bool migrate);
+            if (migrate)
+            {
+                try { WriteLocked(current, original); }
+                catch (Exception ex) when (IsStorageFailure(ex)) { } // A later read retries the migration.
+            }
+            return current;
         }
     }
 
@@ -77,71 +100,162 @@ public sealed class SettingsStore
     {
         lock (_lock)
         {
+            ReadLocked(out var original, out _);
             var normalized = Normalize(settings);
-            WriteLocked(normalized);
+            if (_session != null)
+                _session = JsonSerializer.Serialize(normalized, JsonOpts);
+            else
+                WriteLocked(normalized, original);
             return normalized;
         }
     }
 
-    public AppSettings Update(Action<AppSettings> mutator)
+    public AppSettings Update(Action<AppSettings> mutator) => Update(mutator, out _);
+
+    public AppSettings Update(Action<AppSettings> mutator, out bool persisted)
+    {
+        var result = UpdateWithResult(mutator);
+        persisted = result.Status == SettingsWriteStatus.Saved;
+        return result.Settings;
+    }
+
+    // The outcome must belong to this edit. A later read can switch modes,
+    // including the recovery read after a rejected atomic replacement.
+    public SettingsWriteResult UpdateWithResult(Action<AppSettings> mutator)
     {
         lock (_lock)
         {
-            var current = LoadUnlocked(persistMigration: false);
+            var current = ReadLocked(out var original, out _);
             mutator(current);
             var normalized = Normalize(current);
-            WriteLocked(normalized);
-            return normalized;
-        }
-    }
-
-    private AppSettings LoadUnlocked(bool persistMigration)
-    {
-        try
-        {
-            if (File.Exists(_path))
+            if (_session != null)
             {
-                string json = File.ReadAllText(_path, Encoding.UTF8);
-                var loaded = JsonSerializer.Deserialize<AppSettings>(json, JsonOpts);
-                if (loaded != null)
-                {
-                    bool needsMigration =
-                        (string.Equals(loaded.Palette, "gold", StringComparison.OrdinalIgnoreCase) &&
-                         string.Equals(loaded.Theme, "light", StringComparison.OrdinalIgnoreCase)) ||
-                        loaded.TablePrefsVersion < 2;
-
-                    var normalized = Normalize(loaded);
-
-                    if (persistMigration && needsMigration)
-                    {
-                        try
-                        {
-                            WriteLocked(normalized);
-                        }
-                        catch
-                        {
-                        }
-                    }
-
-                    return normalized;
-                }
+                _session = JsonSerializer.Serialize(normalized, JsonOpts);
+                return new(normalized, SettingsWriteStatus.SessionOnly);
+            }
+            try
+            {
+                WriteLocked(normalized, original);
+                return new(normalized, SettingsWriteStatus.Saved);
+            }
+            catch (Exception ex) when (IsStorageFailure(ex))
+            {
+                // A readable file that could not be written is not a session-only configuration.
+                // Re-read in case another writer won; never report the rejected edit as current.
+                return new(ReadLocked(out _, out _), SettingsWriteStatus.Rejected);
             }
         }
-        catch
-        {
-        }
-        return Normalize(new AppSettings());
     }
 
-    private void WriteLocked(AppSettings normalized)
-    {
-        string? dir = Path.GetDirectoryName(_path);
-        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+    private static bool IsStorageFailure(Exception error) =>
+        error is IOException or UnauthorizedAccessException or System.Security.SecurityException
+            or JsonException or ArgumentException or NotSupportedException;
 
-        string tmp = _path + ".tmp";
-        string json = JsonSerializer.Serialize(normalized, JsonOpts);
-        File.WriteAllText(tmp, json, new UTF8Encoding(false));
-        File.Move(tmp, _path, overwrite: true);
+    private static AppSettings Decode(string json) =>
+        JsonSerializer.Deserialize<AppSettings>(json, JsonOpts) ?? throw new JsonException("配置根值不能为空");
+
+    private AppSettings ReadLocked(out string? original, out bool migrate)
+    {
+        original = null;
+        migrate = false;
+        try
+        {
+            // File.Exists also returns false on access errors; do not infer absence from it.
+            string json = File.ReadAllText(_path, StrictUtf8);
+            var loaded = Decode(json);
+            if (loaded.TablePrefsVersion > SupportedTableVersion)
+            {
+                _session ??= json;
+                return Normalize(Decode(_session));
+            }
+
+            original = json;
+            _lastGood = json;
+            _session = null;
+            migrate = (string.Equals(loaded.Palette, "gold", StringComparison.OrdinalIgnoreCase) &&
+                       string.Equals(loaded.Theme, "light", StringComparison.OrdinalIgnoreCase)) ||
+                      loaded.TablePrefsVersion < SupportedTableVersion;
+            return Normalize(loaded);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            _session = _lastGood = null;
+            return Normalize(new AppSettings());
+        }
+        catch (Exception ex) when (IsStorageFailure(ex))
+        {
+            _session ??= _lastGood ?? "{}";
+            return Normalize(Decode(_session));
+        }
+    }
+
+    private void WriteLocked(AppSettings normalized, string? original)
+    {
+        string json = SerializePreservingExtensions(normalized, original);
+        if (json == original) return;
+        string directory = ConfigurationDirectory;
+        Directory.CreateDirectory(directory);
+        string temp = Path.Combine(directory, $".corespec-settings-{Guid.NewGuid():N}.tmp");
+        bool created = false;
+        try
+        {
+            using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                created = true;
+                output.Write(StrictUtf8.GetBytes(json));
+            }
+            if (original != null && File.ReadAllText(_path, StrictUtf8) != original)
+                throw new IOException("配置已由其他程序修改");
+            File.Move(temp, _path, overwrite: original != null);
+            created = false;
+            _lastGood = json;
+        }
+        finally
+        {
+            if (created)
+            {
+                try { File.Delete(temp); } catch (Exception ex) when (IsStorageFailure(ex)) { }
+            }
+        }
+    }
+
+    // Extension data belongs on disk only: AppSettings is also serialized directly into WebView2.
+    private static string SerializePreservingExtensions(AppSettings settings, string? original)
+    {
+        if (original == null) return JsonSerializer.Serialize(settings, JsonOpts);
+        var old = JsonNode.Parse(original)!.AsObject();
+        var next = JsonSerializer.SerializeToNode(settings, JsonOpts)!.AsObject();
+        CopyExtensions(old, next);
+        CopyExtensions(old["workspace"] as JsonObject, next["workspace"]!.AsObject());
+        if (old["tablePrefs"] is JsonObject tables)
+        {
+            foreach (var table in tables)
+            {
+                if (table.Value is not JsonObject prior || next["tablePrefs"]![table.Key] is not JsonObject updated)
+                    continue;
+                CopyExtensions(prior, updated);
+                if (prior["columns"] is not JsonArray columns) continue;
+                var byId = new Dictionary<string, JsonObject>(StringComparer.OrdinalIgnoreCase);
+                foreach (var item in updated["columns"]!.AsArray())
+                    if (item is JsonObject column)
+                        byId[column["id"]!.GetValue<string>()] = column;
+                foreach (var item in columns)
+                    if (item is JsonObject column && column["id"]?.GetValue<string>() is string id &&
+                        byId.TryGetValue(id.Trim(), out var match))
+                        CopyExtensions(column, match);
+            }
+        }
+        return next.ToJsonString(JsonOpts);
+    }
+
+    private static void CopyExtensions(JsonObject? original, JsonObject updated)
+    {
+        if (original == null) return;
+        foreach (var entry in original)
+        {
+            if (!updated.ContainsKey(entry.Key))
+                updated[entry.Key] = entry.Value == null ? null : JsonNode.Parse(entry.Value.ToJsonString());
+        }
     }
 
     public static AppSettings Normalize(AppSettings s)
@@ -167,11 +281,11 @@ public sealed class SettingsStore
 
         int incomingVersion = s.TablePrefsVersion;
         s.TablePrefs = NormalizeTablePrefs(s.TablePrefs);
-        if (incomingVersion < 2)
+        if (incomingVersion < SupportedTableVersion)
         {
             MigrateLegacyTablePrefsV1ToV2(s.TablePrefs);
         }
-        s.TablePrefsVersion = 2;
+        s.TablePrefsVersion = SupportedTableVersion;
 
         s.NetTraceMode = NormalizeNetTraceMode(s.NetTraceMode);
         s.NetRateUnit = NormalizeNetRateUnit(s.NetRateUnit);

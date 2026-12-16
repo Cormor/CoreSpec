@@ -211,7 +211,8 @@ public sealed unsafe class CpuThermalBridgeReader : IDisposable
         out double? packageTempC,
         out Dictionary<int, double> coreTempsC)
     {
-        return TryParseHWiNfoSharedMemory(buffer, out packageTempC, out coreTempsC, out _);
+        return TryParseHWiNfoSharedMemory(buffer, out packageTempC, out coreTempsC, out _) &&
+            (packageTempC.HasValue || coreTempsC.Count != 0);
     }
 
     public static bool TryParseHWiNfoSharedMemory(
@@ -350,26 +351,19 @@ public sealed unsafe class CpuThermalBridgeReader : IDisposable
                 !label.Contains("Effective", StringComparison.OrdinalIgnoreCase))
             {
                 double rounded = Math.Round(tempC, 1);
-                if (!coreTempsC.ContainsKey(coreIdx))
-                {
-                    coreTempsC[coreIdx] = rounded;
-                }
                 var hm = HybridCoreRegex.Match(label);
                 if (hm.Success)
                 {
-                    string cKey = $"{hm.Groups[1].Value.ToUpperInvariant()}{hm.Groups[2].Value}";
-                    if (!clusterCoreTempsC.ContainsKey(cKey))
-                        clusterCoreTempsC[cKey] = rounded;
+                    // P0, E0 and an unqualified Core 0 are different
+                    // identities. Never also publish P0/E0 as Core 0.
+                    string cKey = $"{hm.Groups[1].Value.ToUpperInvariant()}{coreIdx}";
+                    clusterCoreTempsC.TryAdd(cKey, rounded);
                 }
+                else coreTempsC.TryAdd(coreIdx, rounded);
             }
         }
 
-        if (!packageTempC.HasValue && coreTempsC.Count > 0)
-        {
-            packageTempC = Math.Round(coreTempsC.Values.Max(), 1);
-        }
-
-        return packageTempC.HasValue || coreTempsC.Count > 0;
+        return packageTempC.HasValue || coreTempsC.Count > 0 || clusterCoreTempsC.Count > 0;
     }
 
     private static bool IsObviouslyNonCpuSensor(string sensorName)
