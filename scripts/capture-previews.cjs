@@ -57,7 +57,7 @@ function studio(theme) {
   });
   const workspace = {railCollapsed:false,activeView:'overview'};
   return {ready:{settings:{theme,palette:'telemetry',themeFollowMode:'manual',workspace},workspace,
-    effectiveTheme:theme,browserHardwareAccel:false,appVersion:'2.3.0',isElevated:true,perProcessNetStatus:'active'},sample:{
+    effectiveTheme:theme,browserHardwareAccel:false,appVersion:'2.3.1',isElevated:true,perProcessNetStatus:'active'},sample:{
     timestampMs:timeline.at(-1).timestampMs,timeLabel:'14:03:30',totalProcessCount:156,processes,
     tail:{processCount:141,filteredMatchedCount:156,cpuPct:.19,privateWsMb:2540,netDownBytesSec:52000,netUpBytesSec:8000},
     healthLevel:'healthy',healthReason:'CPU 46% · 物理内存 59%',responsivenessPct:99.4,timeline,

@@ -862,11 +862,11 @@ public sealed partial class HostV13ContractTests
         await Task.Delay(250);
         fx.Engine.SampleOnce(forceProcessScan: true);
 
-        // 1. ui.ready returns appVersion 2.3.0 and MinimizeToTrayOnClose=true
+        // 1. ui.ready returns appVersion 2.3.1 and MinimizeToTrayOnClose=true
         var readyReply = await fx.InvokeAsync("ui.ready");
         Assert.True(readyReply.GetProperty("ok").GetBoolean());
         var readyData = readyReply.GetProperty("data");
-        Assert.Equal("2.3.0", readyData.GetProperty("appVersion").GetString());
+        Assert.Equal("2.3.1", readyData.GetProperty("appVersion").GetString());
         Assert.Equal("NOT_INITIALIZED", (await fx.InvokeAsync("governance.getState")).GetProperty("errorCode").GetString());
         Assert.True(readyData.GetProperty("settings").GetProperty("minimizeToTrayOnClose").GetBoolean());
 

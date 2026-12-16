@@ -35,6 +35,10 @@ const { chromium } = require('playwright');
     assert.deepEqual(await lastReorder(), {ids:['c','a','b']});
     assert.deepEqual(await names(), ['c.exe','a.exe','b.exe']);
 
+    // regression: rows must stay draggable after a write ack re-rendered the table
+    assert.equal(await body.locator('tr[draggable=true]').count(), 3, 'draggable again after reorder');
+    assert.match(await body.locator('td.gov-rank').first().textContent(), /⠿/);
+
     // move buttons: first row has no "up", last row no "down"
     assert.equal(await body.locator('tr').nth(0).locator('[data-move="-1"]').isDisabled(), true);
     assert.equal(await body.locator('tr').nth(2).locator('[data-move="1"]').isDisabled(), true);

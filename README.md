@@ -23,7 +23,7 @@ Windows 托盘里的系统监视器。平时看趋势，忙时找进程，想弄
 
 </div>
 
-> 本页介绍仓库版本 **2.3.0**。公开下载以 [Releases](https://github.com/Cormor/CoreSpec/releases) 的版本和说明为准。图中是生产页面与原生快览控件，使用示例工作站数据演示，没有展示真实用户的程序和路径。
+> 本页介绍仓库版本 **2.3.1**。公开下载以 [Releases](https://github.com/Cormor/CoreSpec/releases) 的版本和说明为准。图中是生产页面与原生快览控件，使用示例工作站数据演示，没有展示真实用户的程序和路径。
 
 **这一版，关窗也能接着记。** 只留托盘时，磁盘读写、网卡收发和环回接口仍按原来的节奏采集。打开主控台能接上关窗时那段曲线。想知道是谁在忙，看[负载对照](#回看负载)；想核实系统进程的调度设置，看[只读检查器](#只读检查器)。
 
@@ -190,7 +190,7 @@ Windows 托盘里的系统监视器。平时看趋势，忙时找进程，想弄
 从同一发行页把原名 EXE、`lixing-update-manifest.json` 和 `lixing-update-manifest.sig` 放在同一个本地目录。**从可信的项目源码目录**运行 [校验脚本](scripts/verify-release.ps1)，把路径和版本换成实际值，例如：
 
 ```powershell
-.\scripts\verify-release.ps1 -Directory 'D:\Downloads\CoreSpec' -Version 2.3.0
+.\scripts\verify-release.ps1 -Directory 'D:\Downloads\CoreSpec' -Version 2.3.1
 ```
 
 返回 `Verified: True` 表示文件与指定版本的 RSA-3072 签名清单一致，不判断该版本是否最新，也不是 Windows Authenticode 签名。公钥证书 [release-certificate.cer](assets/release-certificate.cer) 的 SHA-256 为 `18433d307b60c6962508c20e35e36206851bf69e2683a24fa43b2ec689ae69ca`。

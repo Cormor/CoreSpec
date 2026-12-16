@@ -8425,7 +8425,9 @@
 
   function govRuleDragEnabled() {
     const ctrl = tables.govRules;
-    return !govEl('govRuleSearch').value.trim() && ctrl?.sortBy === 'rank' && !ctrl.sortDesc && !gov.writing && !govReplay();
+    // 渲染期只看视图条件；提交中（gov.writing）在 dragstart 时单独拦截，
+    // 否则写入回执触发的重绘恰在 writing 期间发生，会让整张表丢失 draggable 且不再重绘。
+    return !govEl('govRuleSearch').value.trim() && ctrl?.sortBy === 'rank' && !ctrl.sortDesc && !govReplay();
   }
 
   function initGovRuleDrag() {
@@ -8441,7 +8443,7 @@
     };
     body.addEventListener('dragstart', event => {
       const tr = event.target.closest?.('tr');
-      if (!govRuleDragEnabled() || !tr?._item?.rule) { event.preventDefault(); return; }
+      if (gov.writing || !govRuleDragEnabled() || !tr?._item?.rule) { event.preventDefault(); return; }
       dragId = tr._item.rule.id;
       event.dataTransfer.effectAllowed = 'move';
       event.dataTransfer.setData('text/plain', dragId);
