@@ -22,7 +22,7 @@ public sealed partial class MainConsoleHost
 {
     public const string VirtualHost = "corespec.localhost";
     public const string VirtualOrigin = "https://corespec.localhost";
-    public const string AppVersion = "2.4.0";
+    public const string AppVersion = "2.6.0";
     private const string StrictCsp =
         "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; frame-ancestors 'none'";
 
@@ -452,6 +452,7 @@ public sealed partial class MainConsoleHost
                     _generation.GovernanceDirty = false;
                     PushGovernanceState();
                 }
+                NotifyGovernanceObservationChanged(force: true);
                 if (resumeSettings.ThemeFollowMode == "system")
                     PostJsonToUi(new { type = "systemThemeChanged", effectiveTheme = SystemThemeHelper.ResolveEffectiveTheme(resumeSettings) });
                 if (epoch != 0)
@@ -577,6 +578,7 @@ public sealed partial class MainConsoleHost
         if ((_state == L2LifecycleState.Active && _webViewReady) || OutboundMessageObserverForTest != null)
         {
             PostJsonToUi(new { type = "telemetry.paused", isPaused });
+            NotifyGovernanceObservationChanged(force: true);
         }
     }
 
@@ -629,6 +631,8 @@ public sealed partial class MainConsoleHost
                 if (!generation.CanDeliverTo(_generation) || _windowMinimized || _engine.IsPaused || _replayOffsetSec > 0 || ActiveView != activeView)
                     return;
                 PostRawJsonToUi(json, generation, revision, timelineUnchanged ? null : snap.TimelineVersion, live: slot);
+                if (IsGovernanceObservationActive)
+                    PushGovernanceObservationFromFrame(frame, force: false);
             }
             catch
             {
@@ -1324,7 +1328,12 @@ public sealed partial class MainConsoleHost
             if (_session == null && _governanceEngine != null)
             {
                 _session = GovernanceSession.ForInjectedEngine(_engine, _processCtrl, _governanceEngine, _settingsStore);
-                _session.Changed += PushGovernanceState;
+                _session.Changed += () =>
+                {
+                    PushGovernanceState();
+                    NotifyGovernanceObservationChanged(force: false);
+                };
+                _session.ObservationInvalidated += NotifyGovernanceObservationSampled;
             }
             return _session;
         }
@@ -1662,6 +1671,38 @@ public sealed partial class MainConsoleHost
     private bool LiveViewVisible => _replayOffsetSec == 0 && !_windowMinimized &&
         ((_state == L2LifecycleState.Active && _webViewReady && !_generation.Failed) || OutboundMessageObserverForTest != null);
 
+    internal bool IsGovernanceObservationActive
+    {
+        get
+        {
+            if (!LiveViewVisible || _engine.IsPaused) return false;
+            lock (_filterLock)
+            {
+                if (string.Equals(_activeView, "governance", StringComparison.OrdinalIgnoreCase)) return true;
+                if (string.Equals(_activeView, "overview", StringComparison.OrdinalIgnoreCase) &&
+                    (_visibleProcessCols.Contains("ruleBadge") || !string.IsNullOrEmpty(_viewFilter.SelectedKey)))
+                    return true;
+                return false;
+            }
+        }
+    }
+
+    private bool IsGovernanceViewVisibleEvenIfNotLive
+    {
+        get
+        {
+            bool visible = !_windowMinimized &&
+                ((_state == L2LifecycleState.Active && _webViewReady && !_generation.Failed) || OutboundMessageObserverForTest != null);
+            if (!visible) return false;
+            lock (_filterLock)
+            {
+                return string.Equals(_activeView, "governance", StringComparison.OrdinalIgnoreCase) ||
+                    (string.Equals(_activeView, "overview", StringComparison.OrdinalIgnoreCase) &&
+                     (_visibleProcessCols.Contains("ruleBadge") || !string.IsNullOrEmpty(_viewFilter.SelectedKey)));
+            }
+        }
+    }
+
     // Called on the UI thread. An unchanged view (including a paused filter
     // edit) must not obtain another preview lease or invalidate the first one.
     private long ApplyLiveViewDemand(string view)
@@ -1854,6 +1895,7 @@ public sealed partial class MainConsoleHost
         CancelCloseCheck();
         _webViewReady = false;
         _generation.ResetLiveFrames();
+        ResetGovernanceObservationCache();
     }
 
     private void SetWindowMinimized(bool minimized)
@@ -1862,13 +1904,18 @@ public sealed partial class MainConsoleHost
         if (minimized)
         {
             _generation.ResetLiveFrames();
+            ResetGovernanceObservationCache();
             _engine.SetNetworkFocus(null, 0);
             _engine.SetPortSearchActive(false);
             // Minimizing an open window doesn't send the tray lifecycle message.
             if (_generation.RequestedNetworkFocus.HasValue)
                 PostJsonToUi(new { type = "network.retired", focusEpoch = _engine.NetworkFocusEpoch });
         }
-        else RestoreNetworkDemand();
+        else
+        {
+            RestoreNetworkDemand();
+            NotifyGovernanceObservationChanged(force: true);
+        }
     }
 
     private static bool IsVisibilityError(Exception ex) => ex is

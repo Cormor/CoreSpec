@@ -114,6 +114,7 @@ public sealed partial class GovernanceEngineTests
     public void RecalibrationDoesNotUndoWatchdogCpuSets()
     {
         _config.RecalibrateAffinity = true;
+        _os.States[(101, 42)] = new(NORMAL_PRIORITY_CLASS, 3, Array.Empty<uint>(), 2, 3, 5, false, false);
         _config.Rules.Add(Rule() with { CpuSetMode = "p_cores" });
         _config.WatchdogRules.Add(Watch("ecore_cpusets"));
         Frame();
@@ -122,6 +123,107 @@ public sealed partial class GovernanceEngineTests
         Assert.True(watchdog > 0);
         for (int i = 0; i < 3; i++) Frame(60000);
         Assert.DoesNotContain(_os.Calls.Skip(watchdog + 1), c => c.Cmd.Action == "sets" && c.Cmd.Sets!.SequenceEqual(new uint[] { 11 }));
+    }
+
+    [Fact]
+    public void PerRuleRecalibrationOverridesGlobalDefault()
+    {
+        // Global off + per-rule on => recalibrates.
+        _config.RecalibrateAffinity = false;
+        _config.Rules.Add(Rule("per-on") with { AffinityMask = 2, AffinityGroup = 0, RecalibrateAffinity = true });
+        Frame();
+        _os.States[(101, 42)] = _os.States[(101, 42)] with { AffinityMask = 3 };
+        Frame(60000);
+        Frame(60000);
+        Assert.Equal(2UL, _os.States[(101, 42)].AffinityMask);
+        Assert.Equal(2, _os.Calls.Count);
+
+        // Global on + per-rule off => does not recalibrate.
+        _config.RecalibrateAffinity = true;
+        _config.Rules[0] = _config.Rules[0] with { RecalibrateAffinity = false };
+        Engine.ReloadConfig(_config);
+        _os.States[(101, 42)] = _os.States[(101, 42)] with { AffinityMask = 3 };
+        Frame(1000);
+        int before = _os.Calls.Count;
+        _os.States[(101, 42)] = _os.States[(101, 42)] with { AffinityMask = 3 };
+        for (int i = 0; i < 3; i++) Frame(60000);
+        Assert.Equal(before, _os.Calls.Count);
+    }
+
+    [Fact]
+    public void NoOpFoldingSkipsRedundantWritesTracksCalibrationAndHandlesEcoPriorityCoupling()
+    {
+        // 1. Inherited affinity matches target => zero writes, zero action logs, but recalibration & hard->soft restore still work.
+        _config.RecalibrateAffinity = true;
+        _os.States[(101, 42)] = new(NORMAL_PRIORITY_CLASS, 2, Array.Empty<uint>(), 2, 3, 5, false, false);
+        _config.Rules.Add(Rule("inh") with { AffinityMask = 2, AffinityGroup = 0 });
+        Frame();
+        Assert.Empty(_os.Calls);
+        Assert.Empty(_log.Query("Always"));
+        // External revert triggers recalibration because AppliedHardAffinityMask was recorded on no-op.
+        _os.States[(101, 42)] = _os.States[(101, 42)] with { AffinityMask = 3 };
+        Frame(60000);
+        Frame(60000);
+        Assert.Single(_os.Calls);
+        Assert.Equal(2UL, _os.States[(101, 42)].AffinityMask);
+        // Hard -> soft switch restores SystemAffinityMask because AppliedRuleId was recorded on no-op.
+        var softCfg = _config with { Rules = new() { Rule("inh") with { AffinityMask = null, AffinityGroup = null, CpuSetMode = "p_cores" } } };
+        Engine.ReloadConfig(softCfg);
+        Assert.Equal(3UL, _os.States[(101, 42)].AffinityMask);
+
+        // 2. EcoMode + CpuPriority coupling: process is already below_normal with Eco=false;
+        //    writing EcoMode=true forces IDLE, so CpuPriority=below_normal MUST NOT be folded as no-op!
+        _os.Calls.Clear();
+        _os.States[(102, 77)] = new(BELOW_NORMAL_PRIORITY_CLASS, 3, Array.Empty<uint>(), 2, 3, 5, false, false);
+        var ecoCfg = new GovernanceConfig
+        {
+            MasterEnabled = true,
+            Rules = { Rule("eco") with { EcoMode = true, CpuPriority = "below_normal" } }
+        };
+        Engine.ReloadConfig(ecoCfg);
+        Frame(1000, rows: new[] { Row(102, 77) });
+        Assert.Equal(new[] { "eco", "priority" }, _os.Calls.Select(c => c.Cmd.Action).ToArray());
+        Assert.Equal(BELOW_NORMAL_PRIORITY_CLASS, _os.States[(102, 77)].PriorityClass);
+        Assert.True(_os.States[(102, 77)].EcoMode);
+        // Log detail must remain readable and never redacted by GovernanceActionLog.Field.
+        var logs = _log.Query("Always");
+        Assert.NotEmpty(logs);
+        Assert.All(logs, e => Assert.DoesNotContain("[已省略]", e.Detail));
+        Assert.Contains(logs, e => e.Detail.Contains("→"));
+    }
+
+    [Fact]
+    public void DirMatchRespectsDirectoryBoundaryAndPassThroughStopsLowerRules()
+    {
+        string dir = Path.GetDirectoryName(Exe)!;
+        string siblingDir = dir + "2";
+        Assert.True(GovernanceStore.IsPathUnderDir(Exe, dir));
+        Assert.False(GovernanceStore.IsPathUnderDir(Path.Combine(siblingDir, Name), dir));
+        Assert.True(GovernanceStore.IsPathUnderDir(@"D:\Games\a.exe", @"D:\"));
+        Assert.False(GovernanceStore.IsPathUnderDir(@"C:\Games\a.exe", @"D:\"));
+
+        // Rule 1: dir match with PassThrough blocks rule 2 wildcard "*".
+        _config.Rules.Add(Rule("allow-dir") with { MatchMode = "dir", Pattern = dir, PassThrough = true, Note = "允许目录" });
+        _config.Rules.Add(Rule("catchall") with { MatchMode = "wildcard", Pattern = "*", AffinityMask = 2, AffinityGroup = 0 });
+        Frame(rows: new[] { Row() with { ExePath = Exe } });
+        Assert.Empty(_os.Calls);
+
+        // Rule with dir match + action applies normally and logs readable tag without redaction.
+        var dirCfg = new GovernanceConfig
+        {
+            MasterEnabled = true,
+            Rules = { Rule("dir-p") with { MatchMode = "dir", Pattern = dir, AffinityMask = 2, AffinityGroup = 0 } }
+        };
+        Engine.ReloadConfig(dirCfg);
+        Frame(1000, rows: new[] { Row() with { ExePath = Exe } });
+        Assert.Single(_os.Calls);
+        var entry = Assert.Single(_log.Query("Always"));
+        Assert.DoesNotContain("[已省略]", entry.Detail);
+        Assert.Contains("0x2", entry.Detail);
+
+        // GovernanceStore rejects PassThrough combined with Disallowed/KeepRunning/MaxInstances.
+        var bad = new GovernanceConfig { Rules = { Rule("bad") with { PassThrough = true, Disallowed = true } } };
+        Assert.Throws<ArgumentException>(() => GovernanceStore.NormalizeAndValidate(bad));
     }
 
     [Fact]

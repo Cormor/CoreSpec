@@ -9,6 +9,8 @@ namespace CoreSpec.Host;
 
 public sealed partial class MainConsoleHost
 {
+    internal Func<string?>? PickFolderHookForTest { get; set; }
+
     // IDs belong to a particular page. An operation can finish after its
     // sender has closed, but cannot enqueue a reply for the next controller.
     private readonly record struct BrowserRequest(string Id, BrowserGeneration Page);
@@ -26,7 +28,7 @@ public sealed partial class MainConsoleHost
             }
             if (cmd.StartsWith("governance.", StringComparison.Ordinal))
             {
-                HandleGovernance(request, cmd, payload);
+                await HandleGovernanceAsync(request, cmd, payload);
                 return;
             }
             switch (cmd)
@@ -86,6 +88,7 @@ public sealed partial class MainConsoleHost
                     _engine.SetPaused(paused);
                     _onPauseChanged?.Invoke(paused);
                     PostReply(request, true, "OK", 0, paused ? "已暂停采样" : "已恢复实时采样", new { paused });
+                    NotifyGovernanceObservationChanged(force: true);
                     break;
                 }
 
@@ -187,6 +190,60 @@ public sealed partial class MainConsoleHost
                         }));
                     }
                     catch { Interlocked.Exchange(ref _pickDialogInFlight, 0); ReplyPicked(null); }
+                    break;
+                }
+
+                case "dialog.pickFolder":
+                {
+                    void ReplyFolder(string? p)
+                    {
+                        bool okDir = false;
+                        string? normalized = null;
+                        if (!string.IsNullOrWhiteSpace(p) && Directory.Exists(p))
+                        {
+                            try { normalized = GovernanceStore.FullDirPath(p); okDir = true; }
+                            catch { okDir = false; }
+                        }
+                        PostReply(request, true, "OK", 0, okDir ? "ok" : "canceled", new { canceled = !okDir, path = okDir ? normalized : null });
+                    }
+                    if (_offscreenNoActivate) { ReplyFolder(null); break; }
+                    if (Interlocked.CompareExchange(ref _pickDialogInFlight, 1, 0) != 0)
+                    { PostReply(request, false, "DIALOG_BUSY", 0, "文件选择框已打开。", new { canceled = true, path = (string?)null }); break; }
+                    var ownerForm = _form;
+                    if (PickFolderHookForTest != null && (ownerForm == null || !ownerForm.IsHandleCreated))
+                    {
+                        try { ReplyFolder(PickFolderHookForTest()); } finally { Interlocked.Exchange(ref _pickDialogInFlight, 0); }
+                        break;
+                    }
+                    if (ownerForm == null || ownerForm.IsDisposed || !ownerForm.IsHandleCreated)
+                    { Interlocked.Exchange(ref _pickDialogInFlight, 0); ReplyFolder(null); break; }
+                    try
+                    {
+                        ownerForm.BeginInvoke(new Action(() =>
+                        {
+                            try
+                            {
+                                if (ownerForm.IsDisposed || !ownerForm.Visible || _state != L2LifecycleState.Active || !_webViewReady)
+                                { ReplyFolder(null); return; }
+                                string? picked = PickFolderHookForTest != null ? PickFolderHookForTest() : null;
+                                if (PickFolderHookForTest == null)
+                                {
+                                    using var dlg = new FolderBrowserDialog
+                                    {
+                                        Description = "选择要匹配的目标目录",
+                                        UseDescriptionForTitle = true,
+                                        ShowNewFolderButton = false
+                                    };
+                                    if (dlg.ShowDialog(ownerForm) == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.SelectedPath))
+                                        picked = dlg.SelectedPath;
+                                }
+                                if (!ownerForm.IsDisposed && _state == L2LifecycleState.Active) ReplyFolder(picked);
+                            }
+                            catch (Exception ex) { PostReply(request, false, "DIALOG_FAILED", 0, ex.Message, new { canceled = true, path = (string?)null }); }
+                            finally { Interlocked.Exchange(ref _pickDialogInFlight, 0); }
+                        }));
+                    }
+                    catch { Interlocked.Exchange(ref _pickDialogInFlight, 0); ReplyFolder(null); }
                     break;
                 }
 

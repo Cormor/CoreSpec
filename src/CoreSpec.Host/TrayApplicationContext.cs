@@ -397,9 +397,16 @@ public sealed class TrayApplicationContext : ApplicationContext
         _governanceMenu.DropDownItems.AddRange(new ToolStripItem[] { _masterSwitch, _balanceSwitch });
         _governance.Changed += () =>
         {
-            SyncGovernanceMenu();
-            _mainConsole?.PushGovernanceState();
+            _uiSync.Post(_ =>
+            {
+                if (_exiting) return;
+                SyncGovernanceMenu();
+                _mainConsole?.PushGovernanceState();
+                // ConfigRevision incremented -> digest naturally differs; force:false deduplicates concurrent triggers.
+                _mainConsole?.NotifyGovernanceObservationChanged(force: false);
+            }, null);
         };
+        _governance.ObservationInvalidated += () => _mainConsole?.NotifyGovernanceObservationSampled();
         SyncGovernanceMenu();
         _trayMenu.Items.Add(_governanceMenu);
         _trayMenu.Items.Add(_miPause);
@@ -574,7 +581,7 @@ public sealed class TrayApplicationContext : ApplicationContext
     internal static string PauseAction(bool isPaused) => isPaused ? "恢复采样" : "暂停采样";
 
     private string BuildTooltip(FullCapturedFrame? frame) =>
-        TrayIconRenderer.BuildSafeTooltip(frame, _engine.IsElevated, _settings.NetRateUnit, _engine.IsPaused);
+        TrayIconRenderer.BuildSafeTooltip(frame, _engine.IsElevated, _settings.NetRateUnit, _engine.IsPaused, _governance.Engine.GetSummary());
 
     private void UpdatePauseIndicators()
     {
@@ -755,6 +762,10 @@ public sealed class TrayApplicationContext : ApplicationContext
         catch
         {
         }
+        if (_engine.IsPaused)
+            _mainConsole?.NotifyGovernanceObservationChanged(force: false);
+        else
+            _mainConsole?.NotifyGovernanceObservationSampled();
     }
 
     private void OnTelemetryFastFrameCaptured(FastTelemetrySnapshot fast)
@@ -1032,7 +1043,34 @@ internal sealed class GovernanceSession
     public GovernanceActionLog Log { get; }
     public IPowerPlanAdapter Power { get; }
     public ProcessGovernanceEngine Engine { get; }
+    public IReadOnlyList<GovernanceLoadIssue> LoadIssues => _store.LoadIssues;
+    public string? ReadOnlyReason => _store.ReadOnlyReason;
     public event Action? Changed;
+    public event Action? ObservationInvalidated;
+
+    public IReadOnlyList<GovernanceBackupInfo> ListBackups() => _store.ListBackups();
+
+    public GovernanceConfig RollbackBackup(string backupId)
+    {
+        lock (_saveGate)
+        {
+            var restored = _store.RollbackBackup(backupId);
+            if (Power is ReadOnlyPlans && restored.MasterEnabled && restored.PerformanceMode?.Enabled == true)
+                throw new InvalidOperationException("隔离会话禁止自动切换电源方案。");
+            try { Engine.ReloadConfig(restored); }
+            catch
+            {
+                _store.Save(Config, GovernanceStore.BuildQuarantinedSnapshot(Config), "rollback-recover");
+                throw;
+            }
+            Config = restored;
+            _telemetry.SetGovernanceActive(restored.MasterEnabled);
+            UpdateProcessStartChannel();
+            Log.Record("Config", "", 0, "", "rollback", "SUCCESS", backupId);
+            Changed?.Invoke();
+            return restored;
+        }
+    }
 
     public GovernanceSession(SystemTelemetryEngine telemetry, ProcessController controller,
         ProcessGovernanceEngine? engine = null, GovernanceStore? store = null,
@@ -1046,6 +1084,7 @@ internal sealed class GovernanceSession
         Power = power ?? new PowerPlanManager();
         // The S1 constructor recovers orphaned states before starting its single reader.
         Engine = engine ?? new ProcessGovernanceEngine(controller, telemetry.Topology, Config, ledger, Log, Power);
+        Engine.EngineFrameProcessed += OnEngineFrameProcessed;
         if (Power is not ReadOnlyPlans && TokenPrivilegeHelper.IsCurrentProcessElevated())
         {
             // Per-user name: taking over a leftover session can then only ever stop our own.
@@ -1086,19 +1125,22 @@ internal sealed class GovernanceSession
         lock (_saveGate) Save(mutate(Config));
     }
 
+    private void OnEngineFrameProcessed() => ObservationInvalidated?.Invoke();
+
     public void Save(GovernanceConfig next)
     {
         lock (_saveGate)
         {
             if (Power is ReadOnlyPlans && next.MasterEnabled && next.PerformanceMode?.Enabled == true)
                 throw new InvalidOperationException("隔离会话禁止自动切换电源方案。");
-            if (_store.LastLoadError != null)
-                throw new InvalidDataException($"治理配置读取失败，未覆盖原文件：{_store.LastLoadError}");
-            var saved = _store.Save(next);
+            if (_store.ReadOnlyReason != null)
+                throw new InvalidDataException($"治理配置处于只读保护态，未覆盖原文件：{_store.ReadOnlyReason}");
+            var quarantined = GovernanceStore.BuildQuarantinedSnapshot(Config);
+            var saved = _store.Save(next, quarantined, "save");
             try { Engine.ReloadConfig(saved); }
             catch
             {
-                _store.Save(Config);
+                _store.Save(Config, quarantined, "reload-recover");
                 throw;
             }
             Config = saved;
@@ -1110,6 +1152,7 @@ internal sealed class GovernanceSession
 
     public async Task ShutdownAsync()
     {
+        Engine.EngineFrameProcessed -= OnEngineFrameProcessed;
         _telemetry.SetGovernanceActive(false);
         if (_procStart != null)
         {

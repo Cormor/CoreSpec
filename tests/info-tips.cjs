@@ -93,7 +93,7 @@ const loadUI = require('./ui-fixture.cjs');
     await page.waitForFunction(() => [...document.querySelectorAll('.info-tip__tooltip')].some(t => !t.hidden && t.textContent.includes('80%')));
     await page.keyboard.press('Enter');
     await page.waitForFunction(() => [...document.querySelectorAll('.info-tip__panel')].some(p => !p.hidden));
-    assert.match((await openPanel()).text, /整机 CPU 占用达到或超过该值/);
+    assert.match((await openPanel()).text, /调低会让 ProBalance 更早出手/);
     await page.keyboard.press('Escape');
     assert.ok(await next.evaluate(el => el === document.activeElement));
     await page.keyboard.press('Space');
@@ -153,8 +153,8 @@ const loadUI = require('./ui-fixture.cjs');
     await $('.re-target-input').waitFor();
     await collect();
     for (const key of ['rule.enabled','rule.cpuPriority','rule.ioPriority','rule.memoryPriority','rule.priorityBoostDisabled',
-      'rule.ecoMode','rule.maxInstances','rule.instanceBalance','rule.excludeFromProBalance','rule.performanceMode',
-      'rule.disallowed','rule.keepRunning','rule.gpuPriority','rule.affinity'])
+      'rule.ecoMode','rule.recalibrateAffinity','rule.maxInstances','rule.instanceBalance','rule.excludeFromProBalance','rule.performanceMode',
+      'rule.passThrough','rule.disallowed','rule.keepRunning','rule.note','rule.gpuPriority','rule.affinity'])
       assert.equal(await $('#govEditor .info-tip[data-info="' + key + '"]').count(), 1, key);
     const balance = $('#govEditor').getByRole('switch',{name:'多实例核均衡'});
     await $('#govEditor .info-tip[data-info="rule.instanceBalance"]').click();

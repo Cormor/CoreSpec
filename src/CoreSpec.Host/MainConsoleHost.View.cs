@@ -163,6 +163,7 @@ public sealed partial class MainConsoleHost
         _uiReadyTcs?.TrySetResult(true);
         PushPendingFocusIfReady();
         if (hwEpoch != 0) PrimeHardwareSensorsAndPushAsync(hwEpoch);
+        NotifyGovernanceObservationChanged(force: true);
     }
 
     private Task<TelemetrySnapshot> BuildViewSnapshotAsync(TelemetryViewFilterSnapshot filter,
@@ -311,6 +312,10 @@ public sealed partial class MainConsoleHost
         {
             PushSnapshotObjectIfActive(snap, filterSnap.ActiveView, generation, revision);
         }
+        if (IsGovernanceViewVisibleEvenIfNotLive)
+            NotifyGovernanceObservationChanged(force: !string.Equals(prevActiveView, nextActiveView, StringComparison.OrdinalIgnoreCase) || prevReplayOffset != nextReplayOffset);
+        else
+            ResetGovernanceObservationCache();
     }
 
     private async Task SetActiveViewAsync(BrowserRequest request, JsonElement payload)
@@ -336,6 +341,10 @@ public sealed partial class MainConsoleHost
         var snap = await BuildViewSnapshotAsync(filterSnap, nextReplayOffset, replayTimestampMs);
         PostReply(request, true, "OK", 0, "updated", snap);
         if (hwEpoch != 0) PrimeHardwareSensorsAndPushAsync(hwEpoch);
+        if (IsGovernanceViewVisibleEvenIfNotLive)
+            NotifyGovernanceObservationChanged(force: true);
+        else
+            ResetGovernanceObservationCache();
     }
 
     private async Task QueryHistoryLeadersAsync(BrowserRequest request, JsonElement payload)
@@ -447,6 +456,8 @@ public sealed partial class MainConsoleHost
             lock (_filterLock) { offset = _replayOffsetSec; replayTimestampMs = _replayTimestampMs; }
             var snap = await BuildViewSnapshotAsync(filterSnap, offset, replayTimestampMs);
             PostReply(request, true, "OK", 0, "selected", snap);
+            if (IsGovernanceViewVisibleEvenIfNotLive)
+                NotifyGovernanceObservationChanged(force: true);
         }
         else
         {
@@ -468,6 +479,8 @@ public sealed partial class MainConsoleHost
                 _engine.SetNetworkFocus(null, 0);
             }
             PostReply(request, true, "OK", 0, "cleared", new { selectedKey = (string?)null });
+            if (!IsGovernanceViewVisibleEvenIfNotLive)
+                ResetGovernanceObservationCache();
         }
     }
 

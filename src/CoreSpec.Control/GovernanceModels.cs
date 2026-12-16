@@ -41,6 +41,8 @@ public sealed record GovernanceConfig
     public List<ProcessRule> Rules { get; set; } = new();
     public List<CpuLimiterRule> CpuLimiterRules { get; set; } = new();
     public List<WatchdogRule> WatchdogRules { get; set; } = new();
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? ExtensionData { get; set; }
 }
 
 public sealed record ProBalanceConfig
@@ -55,6 +57,8 @@ public sealed record ProBalanceConfig
     public bool ExcludeServices { get; set; } = true;
     public bool ExcludeForeground { get; set; } = true;
     public string Action { get; set; } = "below_normal";
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? ExtensionData { get; set; }
 }
 
 public sealed record SmartTrimConfig
@@ -64,12 +68,16 @@ public sealed record SmartTrimConfig
     public int MinWorkingSetMb { get; set; } = 512;
     public int CooldownMin { get; set; } = 10;
     public bool ExcludeForeground { get; set; } = true;
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? ExtensionData { get; set; }
 }
 
 public sealed record PerformanceModeConfig
 {
     public bool Enabled { get; set; }
     public string? TargetPlanGuid { get; set; }
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? ExtensionData { get; set; }
 }
 
 public abstract record GovernanceRule
@@ -78,6 +86,12 @@ public abstract record GovernanceRule
     public bool Enabled { get; set; } = true;
     public string Pattern { get; set; } = "";
     public string MatchMode { get; set; } = "name";
+    [JsonIgnore]
+    public bool IsQuarantined { get; set; }
+    [JsonIgnore]
+    public string? InvalidReason { get; set; }
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? ExtensionData { get; set; }
 }
 
 public sealed record ProcessRule : GovernanceRule
@@ -101,6 +115,11 @@ public sealed record ProcessRule : GovernanceRule
     public string KeepRunningPath { get; set; } = "";
     public int? MaxInstances { get; set; }
     public bool InstanceBalance { get; set; }
+    /// <summary>Per-rule override for runtime affinity recalibration: null = follow global setting.</summary>
+    public bool? RecalibrateAffinity { get; set; }
+    /// <summary>When true, stops matching lower-priority permanent rules after this rule matches.</summary>
+    public bool PassThrough { get; set; }
+    public string Note { get; set; } = "";
 }
 
 public sealed record CpuLimiterRule : GovernanceRule
@@ -160,3 +179,150 @@ public sealed record GovernanceRecoveryState
     public string? OriginalPowerPlanGuid { get; init; }
     public string? ActiveTargetPowerPlanGuid { get; init; }
 }
+
+public sealed record GovernanceLoadIssue(
+    string RuleId, string Kind, string Pattern, string MatchMode, string Reason);
+
+public sealed record GovernanceBackupInfo(
+    string Id, string CreatedUtcIso, string Reason, int RuleCount, int LimiterCount, int WatchdogCount, long SizeBytes);
+
+public sealed record GovernanceSummaryCounts(
+    int MatchedInstances, int AppliedInstances, int SkippedInstances);
+
+public sealed record PerformanceTriggerItem(
+    uint Pid, string CreateTime, string Name, string ExePath, string RuleId, int RuleRank);
+
+public sealed record LiveShadowSource(
+    string RuleId, int Rank, string Pattern, bool PassThrough, bool Hollow, int Count);
+
+public sealed record MatchedInstanceItem(
+    uint Pid,
+    string CreateTime,
+    string Name,
+    string ExePath,
+    string NormalizedPath,
+    int[]? MatchSpan,
+    string Status,
+    string StatusLabel,
+    string Detail,
+    bool IsProtected,
+    string? ScopeCode,
+    string[] DeniedActions,
+    string? WinnerRuleId,
+    int? WinnerRank,
+    string? WinnerPattern,
+    bool PassThroughCut,
+    string? ConflictRuleId,
+    int? ConflictRank,
+    string? MetricText,
+    int? ActiveProgressBucket);
+
+public sealed record RuleObservation(
+    string RuleId,
+    string Kind,
+    int Rank,
+    bool Enabled,
+    bool Quarantined,
+    string? InvalidReason,
+    bool RegexTimeoutTripped,
+    int TotalMatchedCount,
+    int EffectiveCount,
+    int SkippedCount,
+    int ShadowedCount,
+    int TruncatedCount,
+    string? HollowShadowWarning,
+    LiveShadowSource[] LiveShadowedBy,
+    MatchedInstanceItem[] Instances);
+
+public sealed record ProcessObservationEntry(
+    string RuleId,
+    string Kind,
+    int Rank,
+    string Pattern,
+    string Label,
+    string Role,
+    string Status,
+    string StatusLabel,
+    string Detail);
+
+public sealed record ProcessObservation(
+    string Key,
+    uint Pid,
+    string CreateTime,
+    string EffectiveSummary,
+    bool NeedsAdminHint,
+    ProcessObservationEntry[] Entries);
+
+public sealed record GovernanceObservationSnapshot(
+    long ConfigRevision,
+    long SampleSeq,
+    long TimestampMs,
+    bool Live,
+    string Reason,
+    bool MasterEnabled,
+    GovernanceSummaryCounts SummaryCounts,
+    PerformanceTriggerItem[] PerformanceTriggers,
+    Dictionary<string, RuleObservation> ByRule,
+    Dictionary<string, ProcessObservation> ByProcess);
+
+public sealed record TestPatternLiveMatch(
+    string Name,
+    string Path,
+    string NormalizedPath,
+    int Count,
+    uint[] Pids,
+    string[] CreateTimes,
+    int[]? MatchSpan,
+    string Status,
+    string Reason);
+
+public sealed record TestPatternSampleResult(
+    string Input,
+    string Normalized,
+    bool Matched,
+    int[]? MatchSpan,
+    bool TimedOut,
+    string? ProtectedReason);
+
+public sealed record TestPatternResponse(
+    bool Valid,
+    string? Error,
+    string[] Warnings,
+    string? NormalizedPatternHint,
+    double ElapsedMs,
+    bool TimedOut,
+    string LiveUnavailableReason,
+    int LiveTotalMatched,
+    TestPatternLiveMatch[] LiveMatches,
+    TestPatternSampleResult[] SampleResults);
+
+public sealed record DryRunAddedInstance(
+    uint Pid, string CreateTime, string Name, string ExePath, string Status);
+
+public sealed record DryRunRemovedInstance(
+    uint Pid, string CreateTime, string Name, string ExePath);
+
+public sealed record DryRunWinnerChange(
+    uint Pid,
+    string CreateTime,
+    string Name,
+    string ExePath,
+    string? FromRuleId,
+    int? FromRank,
+    string? FromPattern,
+    string? ToRuleId,
+    int? ToRank,
+    string? ToPattern);
+
+public sealed record DryRunResponse(
+    bool Valid,
+    string? Error,
+    bool LiveAvailable,
+    string UnavailableReason,
+    int AddedCount,
+    int RemovedCount,
+    int WinnerChangeCount,
+    DryRunAddedInstance[] AddedInstances,
+    DryRunRemovedInstance[] RemovedInstances,
+    DryRunWinnerChange[] WinnerChanges,
+    string[] RiskWarnings);

@@ -400,6 +400,9 @@
         }
         activeFloating = null;
         reserveToastLane(null);
+        if (closing.dragCtrl) {
+          try { closing.dragCtrl.destroy(); } catch (_) {}
+        }
         if (closing.outsideTimer) {
           clearTimeout(closing.outsideTimer);
         }
@@ -464,6 +467,148 @@
       host.style.setProperty('--toast-lane', Math.max(left, right) + 'px');
     }
 
+    const DRAG_IGNORE_SELECTOR = 'button, input, select, textarea, a, [role="button"], [role="checkbox"], [role="switch"]';
+
+    function makeDraggable(panelEl, handleEl, opts = {}) {
+      if (!panelEl || !handleEl) {
+        return { clamp() { return null; }, reset() {}, destroy() {} };
+      }
+
+      const isDialog = Boolean(opts.isDialog);
+      const pad = typeof opts.pad === 'number' ? opts.pad : 8;
+      const onMove = typeof opts.onMove === 'function' ? opts.onMove : null;
+      const onReset = typeof opts.onReset === 'function' ? opts.onReset : null;
+
+      handleEl.classList.add('portal-drag-handle');
+      handleEl.title = handleEl.title || '按住拖动移动，双击复位';
+
+      let activePointerId = null;
+      let startX = 0;
+      let startY = 0;
+      let origLeft = 0;
+      let origTop = 0;
+      let panelWidth = 0;
+      let panelHeight = 0;
+      let dialogDetached = false;
+
+      const isIgnoredTarget = (target) => Boolean(target && target.closest && target.closest(DRAG_IGNORE_SELECTOR));
+
+      const applyPosition = (x, y, width, height) => {
+        if (isDialog && !dialogDetached) {
+          panelEl.style.margin = '0';
+          panelEl.style.inset = 'auto';
+          panelEl.style.right = 'auto';
+          panelEl.style.bottom = 'auto';
+          dialogDetached = true;
+        }
+        panelEl.style.left = `${x}px`;
+        panelEl.style.top = `${y}px`;
+        panelEl.dataset.portalDragged = 'true';
+        const rect = { x, y, width, height };
+        if (onMove) onMove(rect);
+        return rect;
+      };
+
+      const onPointerMove = (e) => {
+        if (e.pointerId !== activePointerId) return;
+        const vw = window.innerWidth || document.documentElement.clientWidth || 1280;
+        const vh = window.innerHeight || document.documentElement.clientHeight || 720;
+        const maxX = Math.max(pad, vw - panelWidth - pad);
+        const maxY = Math.max(pad, vh - panelHeight - pad);
+        const x = clamp(Math.round(origLeft + (e.clientX - startX)), pad, maxX);
+        const y = clamp(Math.round(origTop + (e.clientY - startY)), pad, maxY);
+        applyPosition(x, y, panelWidth, panelHeight);
+      };
+
+      const finishDrag = (e) => {
+        if (e && e.type !== 'blur' && e.pointerId !== activePointerId) return;
+        const pid = activePointerId;
+        activePointerId = null;
+        window.removeEventListener('pointermove', onPointerMove);
+        window.removeEventListener('pointerup', finishDrag);
+        window.removeEventListener('pointercancel', finishDrag);
+        window.removeEventListener('blur', finishDrag);
+        handleEl.removeEventListener('lostpointercapture', finishDrag);
+        panelEl.classList.remove('is-dragging');
+        if (pid !== null) {
+          try {
+            if (handleEl.hasPointerCapture?.(pid)) handleEl.releasePointerCapture(pid);
+          } catch (_) {}
+        }
+      };
+
+      const onPointerDown = (e) => {
+        if (e.button !== 0 || isIgnoredTarget(e.target)) return;
+        e.preventDefault();
+        try { handleEl.setPointerCapture?.(e.pointerId); } catch (_) {}
+
+        const rect = panelEl.getBoundingClientRect();
+        activePointerId = e.pointerId;
+        startX = e.clientX;
+        startY = e.clientY;
+        origLeft = rect.left;
+        origTop = rect.top;
+        panelWidth = rect.width;
+        panelHeight = rect.height;
+
+        panelEl.classList.add('is-dragging');
+        window.addEventListener('pointermove', onPointerMove);
+        window.addEventListener('pointerup', finishDrag);
+        window.addEventListener('pointercancel', finishDrag);
+        window.addEventListener('blur', finishDrag);
+        handleEl.addEventListener('lostpointercapture', finishDrag);
+      };
+
+      const clampToViewport = () => {
+        if (!panelEl.isConnected) return null;
+        if (isDialog && panelEl.dataset.portalDragged !== 'true') return null;
+        const rect = panelEl.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return null;
+        const vw = window.innerWidth || document.documentElement.clientWidth || 1280;
+        const vh = window.innerHeight || document.documentElement.clientHeight || 720;
+        const maxX = Math.max(pad, vw - rect.width - pad);
+        const maxY = Math.max(pad, vh - rect.height - pad);
+        const x = clamp(Math.round(rect.left), pad, maxX);
+        const y = clamp(Math.round(rect.top), pad, maxY);
+        panelEl.style.left = `${x}px`;
+        panelEl.style.top = `${y}px`;
+        const nextRect = { x, y, width: rect.width, height: rect.height };
+        if (onMove) onMove(nextRect);
+        return nextRect;
+      };
+
+      const reset = () => {
+        finishDrag(null);
+        delete panelEl.dataset.portalDragged;
+        dialogDetached = false;
+        if (isDialog) {
+          panelEl.style.removeProperty('left');
+          panelEl.style.removeProperty('top');
+          panelEl.style.removeProperty('right');
+          panelEl.style.removeProperty('bottom');
+          panelEl.style.removeProperty('margin');
+          panelEl.style.removeProperty('inset');
+        }
+        if (onReset) onReset();
+      };
+
+      const onDblClick = (e) => {
+        if (isIgnoredTarget(e.target)) return;
+        reset();
+      };
+
+      const destroy = () => {
+        finishDrag(null);
+        handleEl.removeEventListener('pointerdown', onPointerDown);
+        handleEl.removeEventListener('dblclick', onDblClick);
+      };
+
+      handleEl.addEventListener('pointerdown', onPointerDown);
+      handleEl.addEventListener('dblclick', onDblClick);
+
+      return { clamp: clampToViewport, reset, destroy };
+    }
+
     function openPopover(opts = {}) {
       const prevTrigger = activeFloating?.triggerEl;
       const sameTrigger = opts.toggle && opts.triggerEl && prevTrigger === opts.triggerEl;
@@ -514,6 +659,38 @@
         triggerEl.setAttribute('aria-controls', el.id);
       }
 
+      let dragCtrl = null;
+      if (opts.draggable) {
+        let handle = null;
+        if (opts.dragHandle instanceof Element) {
+          handle = opts.dragHandle;
+        } else if (typeof opts.dragHandle === 'string') {
+          handle = el.querySelector(opts.dragHandle);
+        } else {
+          handle = el.querySelector('.portal-drag-handle, header, .col-config-title')
+            || (opts.content instanceof Element ? opts.content.firstElementChild : el.firstElementChild);
+        }
+        if (handle) {
+          dragCtrl = makeDraggable(el, handle, {
+            pad: typeof opts.pad === 'number' ? opts.pad : 8,
+            onMove: (rect) => reserveToastLane(rect),
+            onReset: () => {
+              const freshAnchor = opts.anchorEl?.isConnected
+                ? opts.anchorEl.getBoundingClientRect()
+                : anchorRect;
+              const p = placeFloatingRect(el, freshAnchor, {
+                mode: opts.mode || 'element',
+                preferY: opts.preferY || 'bottom',
+                preferX: opts.preferX || 'left',
+                offset: typeof opts.offset === 'number' ? opts.offset : 8,
+                pad: typeof opts.pad === 'number' ? opts.pad : 10
+              });
+              reserveToastLane(p);
+            }
+          });
+        }
+      }
+
       const outsideHandler = (e) => {
         if (!activeFloating || activeFloating.el !== el) {
           document.removeEventListener('pointerdown', outsideHandler, true);
@@ -545,6 +722,8 @@
         triggerRect: triggerEl?.getBoundingClientRect?.(),
         outsideHandler,
         outsideTimer,
+        draggable: Boolean(opts.draggable),
+        dragCtrl,
         onClose: () => {
           if (triggerEl && triggerEl.hasAttribute?.('aria-expanded')) {
             triggerEl.setAttribute('aria-expanded', 'false');
@@ -668,6 +847,12 @@
     // Layout changes invalidate positioning. A queued scroll from the old
     // view can arrive *after* a new popup opens; only a moved anchor matters.
     window.addEventListener('resize', () => {
+      if (activeFloating?.draggable && activeFloating.el?.isConnected) {
+        hideTooltip();
+        const clamped = activeFloating.dragCtrl?.clamp();
+        if (clamped) reserveToastLane(clamped);
+        return;
+      }
       if (hasPortalPopup()) closeAllPopups({ restoreFocus: false });
       else hideTooltip();
     });
@@ -675,6 +860,11 @@
     document.addEventListener('scroll', (e) => {
       const target = e.target;
       if (target && target.closest && target.closest('.portal-popover, .portal-menu, .lx-listbox, .lx-popover')) {
+        return;
+      }
+      if (activeFloating?.el?.isConnected &&
+          (activeFloating.draggable || activeFloating.el.dataset.portalDragged === 'true')) {
+        hideTooltip();
         return;
       }
       if (activeFloating?.triggerEl?.isConnected && activeFloating.triggerRect) {
@@ -697,6 +887,7 @@
       isElementTruncated,
       hideTooltip,
       hasOpenPopup,
+      makeDraggable,
       openPopover,
       openMenu,
       closeAllPopups
@@ -1753,10 +1944,11 @@
       wrap.style.gap = '8px';
 
       const titleBar = document.createElement('div');
+      titleBar.className = 'portal-drag-handle';
       titleBar.style.display = 'flex';
       titleBar.style.alignItems = 'center';
       titleBar.style.justifyContent = 'space-between';
-      titleBar.innerHTML = `<strong style="font-size:13px;">列显示与顺序配置</strong><span class="mono" style="font-size:11px;color:var(--text-muted);">${this.getVisibleColumns().length} / ${this.orderedIds.length} 列</span>`;
+      titleBar.innerHTML = `<strong style="font-size:13px;display:inline-flex;align-items:center;gap:4px;"><span class="portal-drag-grip" aria-hidden="true">⠿</span>列显示与顺序配置</strong><span class="mono" style="font-size:11px;color:var(--text-muted);">${this.getVisibleColumns().length} / ${this.orderedIds.length} 列</span>`;
       wrap.appendChild(titleBar);
 
       if (this.presets.length > 0) {
@@ -1866,7 +2058,7 @@
       });
 
       const updateCount = () => {
-        const cntSpan = titleBar.querySelector('span');
+        const cntSpan = titleBar.querySelector('span.mono');
         if (cntSpan) cntSpan.textContent = `${this.getVisibleColumns().length} / ${this.orderedIds.length} 列`;
       };
 
@@ -2070,7 +2262,9 @@
         pad: 10,
         ariaLabel: '列配置',
         role: 'group',
-        content: wrap
+        content: wrap,
+        draggable: true,
+        dragHandle: titleBar
       });
       if (!popup) return;
       popup.addEventListener('focusout', e => {

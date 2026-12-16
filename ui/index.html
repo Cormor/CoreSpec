@@ -768,15 +768,19 @@
               <span class="gov-state-badge" id="govMasterStateBadge">待机</span>
               <span class="card-sub">总开关即时生效；下方三项子引擎变更经右侧统一应用</span>
             </div>
-            <div class="gov-sticky-bar__right" id="govDraftActions">
-              <span class="gov-dirty-status" id="govDirtyStatus" data-dirty="false">已保存</span>
-              <button type="button" class="tool-btn" id="govReset" disabled>放弃修改</button>
-              <button type="button" class="tool-btn primary" id="govSave" disabled>应用更改</button>
+            <div class="gov-sticky-bar__tools">
+              <button type="button" class="tool-btn" id="govBackupsBtn" title="查看自动滚动备份并可逆回滚">历史快照</button>
+              <div class="gov-sticky-bar__right" id="govDraftActions">
+                <span class="gov-dirty-status" id="govDirtyStatus" data-dirty="false">已保存</span>
+                <button type="button" class="tool-btn" id="govReset" disabled>放弃修改</button>
+                <button type="button" class="tool-btn primary" id="govSave" disabled>应用更改</button>
+              </div>
             </div>
           </div>
           <div class="card gov-summary">
             <div><span>系统响应度</span><strong id="govResponse">预热中</strong><small id="govLatency">P95 —</small></div>
             <div><span>活跃抑制</span><strong id="govActive">—</strong></div>
+            <div><span>规则生效实例</span><strong id="govMatchedSummary">—</strong></div>
             <div><span>生效电源方案</span><strong id="govPlan">—</strong></div>
             <div><span>启用规则</span><strong id="govEnabled">—</strong></div>
           </div>
@@ -787,6 +791,8 @@
             <button type="button" class="lx-tab" data-tab="gov-tab-logs" data-gov-tab="logs" role="tab" aria-controls="gov-logs" aria-selected="false" aria-pressed="false">动作审计日志</button>
           </div>
           <div id="govNotice" class="card-sub" role="status" hidden></div>
+          <div id="govLoadAlert" class="lx-status gov-load-alert" data-tone="warning" role="alert" data-lx-component="C08" hidden></div>
+          <div id="govDraftBanner" class="lx-status gov-draft-banner" data-tone="info" role="status" data-lx-component="C08" hidden></div>
           <div id="gov-overview" role="tabpanel" class="gov-grid">
             <section class="card" id="govBalance"></section>
             <section class="card" id="govTrim"></section>
@@ -794,10 +800,18 @@
           </div>
           <section class="card" id="gov-rules" role="tabpanel" hidden>
             <div class="gov-tools">
-              <input class="lx-input" id="govRuleSearch" type="search" placeholder="搜索目标或规则内容" aria-label="搜索永久规则">
+              <input class="lx-input" id="govRuleSearch" type="search" placeholder="搜索目标、备注或命中进程名/路径" aria-label="搜索永久规则">
               <button type="button" class="tool-btn primary" data-new-rule="Rule">+ 新建进程规则</button>
             </div>
-            <div class="card-sub">同一进程命中多条规则时，「优先级」数字小（靠前）的规则优先生效；可拖动行或用 ↑ ↓ 调整。启用治理引擎后自动应用。</div>
+            <div class="gov-filter-bar" id="govRuleFilters">
+              <div id="govRuleHitSeg" class="lx-segments--compact gov-hit-seg"></div>
+              <div class="gov-filter-selects">
+                <div id="govRuleModeFilter" class="lx-select-host gov-filter-select"></div>
+                <div id="govRuleStateFilter" class="lx-select-host gov-filter-select"></div>
+              </div>
+            </div>
+            <div class="gov-filter-status" id="govRuleFilterStatus" role="status" hidden></div>
+            <div class="card-sub">同一进程命中多条规则时，「优先级」数字小（靠前）的调度设置优先生效；可拖动行或用 ↑ ↓ 调整，新建具体规则会自动排在底部 * 兜底规则之前。</div>
             <div class="gov-rule-options" id="govRuleOptions">
               <div class="gov-toggle" id="govRecalibrateRow">
                 <button type="button" id="govRecalibrate" class="lx-button lx-switch" role="switch" aria-checked="false" data-lx-component="C19" disabled>
@@ -817,6 +831,12 @@
             </div>
           </section>
           <div id="gov-automation" role="tabpanel" class="gov-grid" hidden>
+            <div class="card gov-auto-toolbar gov-wide" id="govAutoToolbar">
+              <div class="gov-tools">
+                <input class="lx-input" id="govAutoSearch" type="search" placeholder="搜索限流/看门狗规则或命中进程名/路径" aria-label="搜索限流与看门狗规则">
+                <div id="govAutoFilterSeg" class="lx-segments--compact gov-hit-seg"></div>
+              </div>
+            </div>
             <section class="card">
               <div class="gov-tools"><h3 class="card-title">CPU Limiter · 动态限流</h3><button type="button" class="tool-btn primary" data-new-rule="Limiter">+ 新建限流规则</button></div>
               <div id="govLimiters"></div>
@@ -1069,7 +1089,7 @@
       <section class="view-section" id="view-about">
         <div class="card getting-started">
           <div class="card-head">
-            <div class="card-title">核鉴 · CoreSpec <span class="tag info mono" id="aboutVersionTag">v2.4.0</span></div>
+            <div class="card-title">核鉴 · CoreSpec <span class="tag info mono" id="aboutVersionTag">v2.6.0</span></div>
             <button type="button" class="tool-btn" id="aboutKeys" aria-haspopup="dialog" aria-controls="shortcutDialog">快捷键 <kbd>?</kbd></button>
           </div>
           <div class="guide-paths">
@@ -1120,7 +1140,7 @@
           <div class="card-head">
             <div class="about-update-title-group">
               <div class="card-title">版本与检查更新</div>
-              <span class="tag info mono" id="aboutUpdateVersionTag">v2.4.0</span>
+              <span class="tag info mono" id="aboutUpdateVersionTag">v2.6.0</span>
               <span class="tag mono about-cert-tag" id="aboutCertFingerprintTag" title="内置发布证书 SHA-256 指纹：18433d307b60c6962508c20e35e36206851bf69e2683a24fa43b2ec689ae69ca">证书指纹 18433d30…ae69ca</span>
             </div>
             <div class="card-head-actions">
@@ -1287,6 +1307,34 @@
     </footer>
   </dialog>
 
+  <dialog data-lx-self-styled id="govDraftConfirmDialog" class="draft-guard" aria-labelledby="govDraftConfirmTitle" aria-describedby="govDraftConfirmDesc">
+    <header>
+      <h2 id="govDraftConfirmTitle">有未保存的规则草稿</h2>
+    </header>
+    <section>
+      <p id="govDraftConfirmDesc">当前规则编辑器的修改尚未保存，舍弃后将无法恢复。</p>
+    </section>
+    <footer>
+      <button type="button" id="govDraftKeepBtn" class="tool-btn primary" data-dialog-close>继续编辑</button>
+      <button type="button" id="govDraftDiscardBtn" class="tool-btn danger">舍弃修改</button>
+    </footer>
+  </dialog>
+
+  <dialog data-lx-self-styled id="govBackupsDialog" class="gov-backups-dialog" aria-labelledby="govBackupsTitle">
+    <header>
+      <h2 id="govBackupsTitle">配置历史快照（最近 10 份）</h2>
+      <button type="button" class="tool-btn" data-dialog-close aria-label="关闭历史快照">Esc</button>
+    </header>
+    <section>
+      <div class="gov-note" id="govBackupsDesc">每次保存或回滚前会自动归档上一有效配置；回滚本身可逆，会先备份当前配置。</div>
+      <div class="gov-backups-list" id="govBackupsList"></div>
+    </section>
+    <footer>
+      <button type="button" class="tool-btn" id="govBackupsRefresh">刷新列表</button>
+      <button type="button" class="tool-btn primary" data-dialog-close>关闭</button>
+    </footer>
+  </dialog>
+
   <dialog data-lx-self-styled id="shortcutDialog" class="shortcut-sheet" aria-labelledby="shortcutTitle">
     <header>
       <h2 id="shortcutTitle">键盘速查</h2>
@@ -1407,6 +1455,7 @@
   <script src="table-engine.js"></script>
   <script src="modules/gpu.js"></script>
   <script src="modules/core-picker.js"></script>
+  <script src="modules/gov-observation.js"></script>
   <script src="modules/rule-editor.js"></script>
   <script src="modules/quick-find.js"></script>
   <script src="modules/history-tools.js"></script>

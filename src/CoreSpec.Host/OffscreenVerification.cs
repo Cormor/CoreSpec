@@ -33,6 +33,7 @@ internal static class OffscreenVerification
             "process.inspect" or "process.suspendedLedger" or "telemetry.pause" or
             "settings.get" or "settings.save" or "settings.set" or "workspace.save" or
             "governance.getState" or "governance.getActionLog" or "governance.listPowerPlans" or
+            "governance.getObservation" or "governance.testPattern" or "governance.dryRun" or "governance.listBackups" or
             "startup.list" or "service.list" or "autostart.status" => true,
             "process.setPriority" or "process.setAffinity" or "process.setEcoMode" or
             "process.suspend" or "process.resume" => target?.Owns(pid, createTime) == true,

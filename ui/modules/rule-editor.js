@@ -5,6 +5,7 @@
   'use strict';
 
   const CP = root.CoreSpecCorePicker;
+  const OBS = root.CoreSpecGovObservation;
   const PROTECTED = new Set([
     'system', 'system idle process', 'idle', 'registry', 'memory compression', 'secure system',
     'smss.exe', 'csrss.exe', 'wininit.exe', 'winlogon.exe', 'services.exe', 'lsass.exe',
@@ -35,6 +36,43 @@
 
   const isProtectedName = (name, forGpu = false) => { const f = normName(name); return !f || PROTECTED.has(f) || (forGpu && f === 'audiodg.exe'); };
   const isLocalExePath = path => typeof path === 'string' && /^[a-z]:[\\/][^:*?"\x00-\x1f]+\.exe$/i.test(path);
+  const isLocalDirPath = path => typeof path === 'string' && /^[a-z]:[\\/][^:*?"\x00-\x1f]*$/i.test(path.trim());
+  function ensureDirBoundary(dir) {
+    const s = String(dir || '').trim();
+    return !s ? '' : (/[\\/]$/.test(s) ? s : s + '\\');
+  }
+  function isPathUnderDir(exePath, dirPattern) {
+    const p = String(exePath || '').trim().replace(/\//g, '\\').toLowerCase();
+    const d = ensureDirBoundary(dirPattern).replace(/\//g, '\\').toLowerCase();
+    return Boolean(p && d) && p.startsWith(d);
+  }
+  function parentDir(exePath) {
+    const s = String(exePath || '').trim();
+    const cut = Math.max(s.lastIndexOf('\\'), s.lastIndexOf('/'));
+    if (cut < 0) return '';
+    return cut === 2 && /^[a-z]:/i.test(s) ? s.slice(0, 3) : s.slice(0, cut);
+  }
+  const isCatchAllWildcard = pattern => /^[*]+(?:\.[*]+)?$/.test(String(pattern || '').trim());
+  function isCatchAllRule(rule) {
+    if (OBS?.isCatchAllRule) return OBS.isCatchAllRule(rule);
+    return (rule?.matchMode || 'name') === 'wildcard' && isCatchAllWildcard(rule?.pattern);
+  }
+  function normalizePathForMatch(raw) {
+    if (OBS?.normalizePathForMatch) return OBS.normalizePathForMatch(raw);
+    let s = String(raw || '').trim();
+    if (s.startsWith('\\\\?\\') || s.startsWith('\\??\\')) {
+      s = s.slice(4);
+      if (/^unc\\/i.test(s)) s = s.slice(3);
+    }
+    return s.replace(/\\/g, '/').replace(/\/+/g, '/');
+  }
+  function matchPathGlob(pattern, rawPath) {
+    if (OBS?.matchPathGlob) return OBS.matchPathGlob(pattern, rawPath);
+    const np = normalizePathForMatch(rawPath), pat = normalizePathForMatch(pattern);
+    if (!np || !pat) return { matched: false, matchSpan: null, normalizedPath: np };
+    const idx = np.toLowerCase().indexOf(pat.toLowerCase());
+    return idx >= 0 ? { matched: true, matchSpan: [idx, pat.length], normalizedPath: np } : { matched: false, matchSpan: null, normalizedPath: np };
+  }
   const isProcessProtected = (p, forGpu = false) => !p || Number(p.pid) <= 4 || Boolean(p.isSelfOrOwned) || Boolean(p.isCritical) || p.riskLevel === 'L3' || isProtectedName(p.name, forGpu);
 
   // Permanent name rules, a whole live instance and just one GPU class are
@@ -70,19 +108,88 @@
   }
   const wildcardToRegex = pat => new RegExp(`^${String(pat || '').replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, 'i');
 
-  function matchProcess(rule, proc) {
-    if (!rule || !proc) return false;
+  function matchProcessWithSpan(rule, proc) {
+    if (!rule || !proc) return { matched: false, matchSpan: null, normalizedPath: '' };
     const pat = String(rule.pattern || '').trim();
-    if (!pat) return false;
-    const mode = rule.matchMode || 'name', name = String(proc.name || ''), path = String(proc.exePath || proc.path || '');
-    if (mode === 'path') return Boolean(path) && path.toLowerCase() === pat.toLowerCase();
-    return mode === 'wildcard' ? wildcardToRegex(pat).test(name) : name.toLowerCase() === pat.toLowerCase();
+    if (!pat) return { matched: false, matchSpan: null, normalizedPath: '' };
+    const mode = rule.matchMode || 'name';
+    const name = String(proc.name || '');
+    const rawPath = String(proc.exePath || proc.path || '');
+    const normPath = normalizePathForMatch(rawPath);
+    if (mode === 'path') {
+      const normPat = normalizePathForMatch(pat);
+      const ok = Boolean(normPath && normPat) && normPath.toLowerCase() === normPat.toLowerCase();
+      return { matched: ok, matchSpan: ok ? [0, normPath.length] : null, normalizedPath: normPath };
+    }
+    if (mode === 'dir') {
+      const ok = Boolean(rawPath) && isPathUnderDir(rawPath, pat);
+      if (!ok) return { matched: false, matchSpan: null, normalizedPath: normPath };
+      const dirNorm = normalizePathForMatch(ensureDirBoundary(pat));
+      return { matched: true, matchSpan: [0, Math.min(dirNorm.length, normPath.length)], normalizedPath: normPath };
+    }
+    if (mode === 'path_glob') {
+      return matchPathGlob(pat, rawPath);
+    }
+    if (mode === 'regex') {
+      // Regex evaluation is authoritative on the backend engine (anti-ReDoS).
+      return { matched: false, matchSpan: null, normalizedPath: normPath };
+    }
+    const ok = mode === 'wildcard' ? wildcardToRegex(pat).test(name) : name.toLowerCase() === pat.toLowerCase();
+    return { matched: ok, matchSpan: null, normalizedPath: normPath };
   }
 
-  // GovernanceStore checks the literal filename even in wildcard mode.
-  // A real wildcard is evaluated separately against each running instance.
+  function matchProcess(rule, proc) {
+    return matchProcessWithSpan(rule, proc).matched;
+  }
+
+  function findShadowingRules(rules, candidate, candidateIndex = -1) {
+    if (!Array.isArray(rules) || !candidate) return [];
+    const candPat = String(candidate.pattern || '').trim();
+    if (!candPat) return [];
+    const candMode = candidate.matchMode || 'name';
+    const limit = candidateIndex >= 0 ? Math.min(candidateIndex, rules.length) : rules.length;
+    const hits = [];
+    for (let i = 0; i < limit; i++) {
+      const r = rules[i];
+      if (!r || !r.enabled || r.isQuarantined) continue;
+      if (candidate.id != null && r.id != null && r.id === candidate.id) continue;
+      const rPat = String(r.pattern || '').trim();
+      if (!rPat) continue;
+      const rMode = r.matchMode || 'name';
+      let covers = false;
+      if (isCatchAllRule(r)) {
+        covers = true;
+      } else if (rMode === candMode) {
+        if (rMode === 'dir') {
+          covers = isPathUnderDir(ensureDirBoundary(candPat), rPat);
+        } else if (rMode === 'path') {
+          covers = normalizePathForMatch(rPat).toLowerCase() === normalizePathForMatch(candPat).toLowerCase();
+        } else if (rMode === 'path_glob') {
+          covers = normalizePathForMatch(rPat).toLowerCase() === normalizePathForMatch(candPat).toLowerCase();
+        } else {
+          covers = rPat.toLowerCase() === candPat.toLowerCase();
+        }
+      } else if (rMode === 'dir' && candMode === 'path') {
+        covers = isPathUnderDir(candPat, rPat);
+      } else if (rMode === 'path_glob' && candMode === 'path') {
+        covers = matchPathGlob(rPat, candPat).matched;
+      } else if (rMode === 'name' && candMode === 'path') {
+        const cn = normName(candPat), rn = normName(rPat);
+        covers = Boolean(cn) && cn === rn;
+      } else if (rMode === 'wildcard' && (candMode === 'name' || candMode === 'path')) {
+        const cn = normName(candPat);
+        covers = Boolean(cn) && wildcardToRegex(rPat).test(cn);
+      }
+      if (covers) hits.push({ index: i, rank: i + 1, rule: r, passThrough: Boolean(r.passThrough) });
+    }
+    return hits;
+  }
+
+  // GovernanceStore checks the literal filename for name/path/literal wildcard only.
+  // dir / path_glob / regex / real wildcards are checked per-instance at runtime.
   function ruleProtectionReason({ pattern, matchMode }, forGpu = false) {
-    if (!pattern || (matchMode === 'wildcard' && /[*?]/.test(pattern))) return '';
+    if (!pattern || matchMode === 'dir' || matchMode === 'path_glob' || matchMode === 'regex' ||
+        (matchMode === 'wildcard' && /[*?]/.test(pattern))) return '';
     const name = normName(pattern);
     if (!name) return '';
     if (isProtectedName(name)) return name + ' 受保护，不能对其设置自动治理规则。';
@@ -90,22 +197,57 @@
       ? name + ' 的 GPU 优先级受保护。请选择「不修改」以保存其他设置。' : '';
   }
 
+  function protectedGroupReason(p) {
+    const prot = instanceProtection(p);
+    if (prot === 'self') return '核鉴自身受保护';
+    if (prot === 'windows') return 'Windows 保护进程';
+    if (normName(p?.name) === 'explorer.exe') return '桌面外壳受保护';
+    return '系统关键进程受保护';
+  }
+
   function previewMatches(rule, processes, { forGpu = false } = {}) {
     let matchedCount = 0, actionableCount = 0, protectedCount = 0, gpuOnlyCount = 0;
     const protectedNames = [], seen = new Set();
+    const actMap = new Map(), protMap = new Map();
+    const pushGroup = (map, p, gpuOnly, reason, matchInfo) => {
+      const name = String(p.name || '').trim() || `PID ${p.pid}`;
+      const path = String(p.exePath || p.path || '').trim();
+      const normPath = matchInfo?.normalizedPath || normalizePathForMatch(path);
+      const key = name.toLowerCase() + '\0' + path.toLowerCase();
+      let rec = map.get(key);
+      if (!rec) map.set(key, rec = {
+        name, path, normalizedPath: normPath, matchSpan: matchInfo?.matchSpan || null,
+        count: 0, pids: [], createTimes: [], gpuOnly: Boolean(gpuOnly), reason: reason || ''
+      });
+      rec.count++;
+      if (p.pid != null) {
+        rec.pids.push(p.pid);
+        rec.createTimes.push(p.createTime != null ? String(p.createTime) : '');
+      }
+      if (gpuOnly && !rec.gpuOnly) { rec.gpuOnly = true; rec.reason = reason || rec.reason; }
+    };
     for (const p of (processes || [])) {
-      if (!matchProcess(rule, p)) continue;
+      const m = matchProcessWithSpan(rule, p);
+      if (!m.matched) continue;
       matchedCount++;
       if (isProcessProtected(p)) {
         protectedCount++;
         const n = p.name || `PID ${p.pid}`;
         if (!seen.has(n.toLowerCase())) { seen.add(n.toLowerCase()); protectedNames.push(n); }
+        pushGroup(protMap, p, false, protectedGroupReason(p), m);
       } else {
         actionableCount++;
-        if (forGpu && isProtectedName(p.name, true)) gpuOnlyCount++;
+        const gpuOnly = Boolean(forGpu && isProtectedName(p.name, true));
+        if (gpuOnly) gpuOnlyCount++;
+        pushGroup(actMap, p, gpuOnly, gpuOnly ? '仅跳过 GPU 优先级设置' : '', m);
       }
     }
-    return { matchedCount, actionableCount, protectedCount, protectedNames, gpuOnlyCount };
+    const sortGroups = m => [...m.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+    return {
+      matchedCount, actionableCount, protectedCount, protectedNames, gpuOnlyCount,
+      actionableGroups: sortGroups(actMap),
+      protectedGroups: sortGroups(protMap)
+    };
   }
 
   const formatHexMask = (...a) => CP.formatHexMask(...a);
@@ -150,56 +292,458 @@
     const originalMode = matchMode, originalPattern = pattern.trim();
     let forGpu = Boolean(opts.forGpu);
     const onChange = typeof opts.onChange === 'function' ? opts.onChange : () => {};
+    const onPatternError = typeof opts.onPatternError === 'function' ? opts.onPatternError : () => {};
+    const testPatternFn = typeof opts.testPattern === 'function' ? opts.testPattern : null;
+    const onLocateInstance = typeof opts.onLocateInstance === 'function' ? opts.onLocateInstance : null;
+
     const input = el('input', 'lx-input re-target-input');
     input.type = 'text'; input.value = pattern; input.placeholder = '输入进程名、路径或通配符（如 game*.exe）…'; input.setAttribute('aria-label', '目标进程');
     const clearBtn = el('button', 'tool-btn re-clear-btn', '×'); clearBtn.setAttribute('aria-label', '清除目标');
     const browseBtn = el('button', 'tool-btn re-browse-btn', '浏览 .exe…');
     const preview = el('div', 're-preview-pill mono');
     preview.setAttribute('role', 'status');
+    const matchesBtn = el('button', 'tool-btn re-matches-toggle', '展开命中程序');
+    matchesBtn.hidden = true;
+    const matchesPanel = el('div', 're-matches-panel');
+    matchesPanel.hidden = true;
+
+    // Pattern conversion helpers + regex backslash warning (never mutates user text unless clicked)
+    const regexWarnText = el('span', 're-regex-warn-text');
+    const fixSlashBtn = el('button', 'tool-btn re-helper-btn', '一键转为 /');
+    const regexWarnBox = el('div', 're-regex-warn', null, regexWarnText, fixSlashBtn);
+    regexWarnBox.hidden = true;
+
+    const toGlobBtn = el('button', 'tool-btn re-helper-btn', '转为部分路径');
+    const toRegexBtn = el('button', 'tool-btn re-helper-btn', '转义为正则');
+    const sandboxBtn = el('button', 'tool-btn re-helper-btn re-sandbox-toggle', '离线路径试匹配演练');
+    const helperBar = el('div', 're-pattern-helpers', null, toGlobBtn, toRegexBtn, sandboxBtn);
+
+    // Collapsible C03 Offline Path Match Sandbox (excluded from hasEdits())
+    const sandboxInput = el('textarea', 'lx-input mono re-sandbox-input');
+    sandboxInput.rows = 3;
+    sandboxInput.placeholder = '每行输入 1 条测试路径（最多 20 行），例如：\nE:\\SteamLibrary\\steamapps\\common\\Game\\g.exe\nD:\\Games\\V1\\app.exe';
+    sandboxInput.setAttribute('aria-label', '离线路径试匹配示例');
+    const sandboxRunBtn = el('button', 'tool-btn re-helper-btn', '运行试匹配');
+    const sandboxStatus = el('span', 're-sandbox-status mono');
+    const sandboxResults = el('div', 're-sandbox-results');
+    const sandboxPanel = el('div', 're-sandbox-panel', null,
+      el('div', 're-sandbox-bar', null, el('span', 'gov-note', '仅用于离线测试匹配规则，不计入草稿修改'), sandboxRunBtn, sandboxStatus),
+      sandboxInput,
+      sandboxResults
+    );
+    sandboxPanel.hidden = true;
+
+    const lx = root.LixingComponents;
+    let lastMatchGroupCount = 0;
+    const syncMatchesBtnLabel = expanded => {
+      matchesBtn.textContent = (expanded ? '收起命中程序' : '展开命中程序') + (lastMatchGroupCount > 0 ? ` (${lastMatchGroupCount} 项)` : '');
+    };
+    const matchesFold = lx && lx.Disclosure ? new lx.Disclosure(matchesBtn, matchesPanel, {
+      onChange: expanded => syncMatchesBtnLabel(expanded)
+    }) : null;
+    if (matchesFold) {
+      if (!matchesPanel.id) matchesPanel.id = 're-matches-' + Math.random().toString(36).slice(2, 8);
+      matchesBtn.id = matchesPanel.id + '-toggle';
+      matchesPanel.setAttribute('role', 'region');
+      matchesPanel.setAttribute('aria-labelledby', matchesBtn.id);
+    }
+    const sandboxFold = lx && lx.Disclosure ? new lx.Disclosure(sandboxBtn, sandboxPanel, {
+      onChange: expanded => {
+        sandboxBtn.textContent = expanded ? '收起离线演练' : '离线路径试匹配演练';
+        if (expanded && sandboxInput.value.trim()) scheduleBackendTest(true);
+      }
+    }) : null;
+    if (sandboxFold) {
+      if (!sandboxPanel.id) sandboxPanel.id = 're-sandbox-' + Math.random().toString(36).slice(2, 8);
+      sandboxBtn.id = sandboxPanel.id + '-toggle';
+      sandboxPanel.setAttribute('role', 'region');
+      sandboxPanel.setAttribute('aria-labelledby', sandboxBtn.id);
+    }
+
+    function syncModeUi() {
+      const isDir = matchMode === 'dir';
+      browseBtn.textContent = isDir ? '浏览文件夹…' : '浏览 .exe…';
+      if (matchMode === 'dir') {
+        input.placeholder = '输入目录路径（如 D:\\Games）或浏览文件夹…';
+      } else if (matchMode === 'path_glob') {
+        input.placeholder = '输入部分路径或路径通配（如 SteamLibrary/steamapps/common 或 Games/*/app.exe）…';
+      } else if (matchMode === 'regex') {
+        input.placeholder = '输入正斜杠路径正则（如 /Games/[^/]+/app\\.exe$）…';
+      } else if (matchMode === 'name') {
+        input.placeholder = '输入精确进程名（如 GameA.exe）…';
+      } else if (matchMode === 'wildcard') {
+        input.placeholder = '输入进程名通配符（如 game*.exe）…';
+      } else {
+        input.placeholder = '输入进程名、路径或通配符（如 game*.exe）…';
+      }
+      toGlobBtn.disabled = matchMode === 'path_glob';
+      toGlobBtn.title = matchMode === 'path_glob' ? '当前已是部分路径模式' : '将当前路径规范为正斜杠并切换为部分路径模式';
+      toRegexBtn.disabled = matchMode === 'regex';
+      toRegexBtn.title = matchMode === 'regex' ? '当前已是路径正则模式' : '将当前路径或文本安全转义为正斜杠路径正则';
+      updateHelperWarnings();
+    }
+
+    function updateHelperWarnings(backendWarnings = null) {
+      const msgs = [];
+      if (matchMode === 'regex' && OBS?.hasUnescapedWindowsBackslash?.(pattern)) {
+        msgs.push('检测到 Windows 反斜杠，路径正则针对正斜杠 `/` 匹配');
+      }
+      if (Array.isArray(backendWarnings)) {
+        for (const w of backendWarnings) {
+          if (w && !msgs.includes(w)) msgs.push(w);
+        }
+      }
+      if (msgs.length) {
+        regexWarnText.textContent = msgs.join(' · ');
+        fixSlashBtn.hidden = matchMode !== 'regex' || !pattern.includes('\\');
+        regexWarnBox.hidden = false;
+      } else {
+        regexWarnBox.hidden = true;
+        regexWarnText.textContent = '';
+      }
+    }
+
+    syncModeUi();
     input.addEventListener('compositionstart', () => { source = null; });
+
+    let testTimer = null;
+    let testSeq = 0;
+    let destroyed = false;
+
     const emit = (modeOnly = false) => {
       if (!modeOnly) source = null;
       const stats = renderPreview();
       onChange({ pattern, matchMode, preview: stats });
     };
-    const modeSeg = makeSeg([['path', '仅此路径'], ['name', '同名程序'], ['wildcard', '通配符']], {
+
+    const modeSeg = makeSeg([
+      ['path', '仅此路径'],
+      ['dir', '目录下程序'],
+      ['path_glob', '部分路径'],
+      ['regex', '路径正则'],
+      ['name', '同名程序'],
+      ['wildcard', '通配符']
+    ], {
       label: '匹配方式', value: matchMode, onChange: v => {
         if (source) {
-          input.value = pattern = v === 'path' ? sourcePath : source.name;
+          if (v === 'path') pattern = sourcePath;
+          else if (v === 'dir') pattern = parentDir(sourcePath);
+          else if (v === 'path_glob') pattern = normalizePathForMatch(sourcePath) || source.name;
+          else if (v === 'regex') pattern = OBS?.escapeToPathRegex?.(sourcePath || source.name) || source.name;
+          else pattern = source.name;
+          input.value = pattern;
           combo?.syncClear();
         }
         matchMode = v;
+        syncModeUi();
         emit(true);
       }
     }, 'lx-segments--compact re-mode-seg');
-    container.replaceChildren(el('div', 're-target', null, el('div', 're-target-row', null, input, clearBtn, browseBtn), modeSeg.host, preview));
 
-    const lx = root.LixingComponents;
+    fixSlashBtn.addEventListener('click', () => {
+      if (!pattern) return;
+      pattern = OBS?.convertBackslashesToSlashes ? OBS.convertBackslashesToSlashes(pattern) : pattern.replace(/\\/g, '/');
+      input.value = pattern;
+      combo?.syncClear();
+      syncModeUi();
+      emit();
+    });
+
+    toGlobBtn.addEventListener('click', () => {
+      if (matchMode === 'path_glob') return;
+      const base = pattern.trim() || sourcePath || '';
+      const norm = normalizePathForMatch(base);
+      matchMode = 'path_glob';
+      if (norm) { pattern = norm; input.value = pattern; }
+      modeSeg.inst?.setValue('path_glob');
+      combo?.syncClear();
+      syncModeUi();
+      emit();
+    });
+
+    toRegexBtn.addEventListener('click', () => {
+      if (matchMode === 'regex') return;
+      const base = pattern.trim() || sourcePath || '';
+      const escaped = OBS?.escapeToPathRegex ? OBS.escapeToPathRegex(base) : normalizePathForMatch(base).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      matchMode = 'regex';
+      if (escaped) { pattern = escaped; input.value = pattern; }
+      modeSeg.inst?.setValue('regex');
+      combo?.syncClear();
+      syncModeUi();
+      emit();
+    });
+
+    const previewRow = el('div', 're-preview-row', null, preview, matchesBtn);
+    container.replaceChildren(el('div', 're-target', null,
+      el('div', 're-target-row', null, input, clearBtn, browseBtn),
+      modeSeg.host,
+      helperBar,
+      regexWarnBox,
+      previewRow,
+      matchesPanel,
+      sandboxPanel
+    ));
+
     const combo = lx && lx.Combobox ? new lx.Combobox(input, {
       label: '目标进程', clear: clearBtn, openOnFocus: !source, options: buildTargetOptions(processes, history),
       onInput: val => {
         pattern = val.trim();
-        const inferred = /[*?]/.test(pattern) ? 'wildcard' : (/^[a-z]:\\/i.test(pattern) ? 'path' : null);
-        if (inferred && inferred !== matchMode) { matchMode = inferred; modeSeg.inst?.setValue(matchMode); }
+        // Never hijack user into 'wildcard' when editing path_glob or regex!
+        if (matchMode !== 'path_glob' && matchMode !== 'regex') {
+          const hasWildcard = /[*?]/.test(pattern);
+          const hasSep = /[\\/]/.test(pattern);
+          const inferred = hasWildcard
+            ? (hasSep ? 'path_glob' : 'wildcard')
+            : (matchMode !== 'dir' && /^[a-z]:\\/i.test(pattern) ? 'path' : null);
+          if (inferred && inferred !== matchMode) {
+            matchMode = inferred;
+            modeSeg.inst?.setValue(matchMode);
+            syncModeUi();
+          }
+        }
+        updateHelperWarnings();
         emit();
       },
       onChange: (val, opt) => {
         pattern = String(val || ''); input.value = pattern;
         matchMode = opt?.matchModeHint || (/^[a-z]:\\/i.test(pattern) ? 'path' : 'name');
-        modeSeg.inst?.setValue(matchMode); emit();
+        modeSeg.inst?.setValue(matchMode); syncModeUi(); emit();
       }
     }) : null;
 
     browseBtn.addEventListener('click', async () => {
-      if (typeof opts.pickExecutable !== 'function') return;
+      const isDir = matchMode === 'dir';
+      const picker = isDir ? opts.pickFolder : opts.pickExecutable;
+      if (typeof picker !== 'function') return;
       browseBtn.disabled = true;
       try {
-        const res = await opts.pickExecutable();
+        const res = await picker();
         if (res && !res.canceled && res.path) {
-          pattern = String(res.path); input.value = pattern; matchMode = 'path';
-          modeSeg.inst?.setValue('path'); combo?.syncClear(); emit();
+          const chosen = String(res.path);
+          if (matchMode === 'path_glob') {
+            pattern = normalizePathForMatch(chosen);
+          } else if (matchMode === 'regex') {
+            pattern = OBS?.escapeToPathRegex ? OBS.escapeToPathRegex(chosen) : normalizePathForMatch(chosen);
+          } else {
+            pattern = chosen;
+            matchMode = isDir ? 'dir' : 'path';
+            modeSeg.inst?.setValue(matchMode);
+          }
+          input.value = pattern;
+          syncModeUi(); combo?.syncClear(); emit();
         }
       } finally { browseBtn.disabled = false; }
+    });
+
+    function hideMatches() {
+      matchesBtn.hidden = true;
+      matchesFold?.setExpanded(false, { animate: false, scroll: false });
+      matchesFold?.cancelScroll?.();
+      matchesPanel.hidden = true;
+      matchesPanel.replaceChildren();
+    }
+
+    function renderMatchesList(st) {
+      if (!st || st.matchedCount <= 0) { hideMatches(); return; }
+      lastMatchGroupCount = st.actionableGroups.length + st.protectedGroups.length;
+      syncMatchesBtnLabel(matchesBtn.getAttribute('aria-expanded') === 'true');
+      matchesBtn.hidden = false;
+      const makeSection = (title, totalCount, groups, isProt) => {
+        const sec = el('div', 're-matches-group');
+        if (isProt) sec.dataset.tone = 'protected';
+        sec.append(el('div', 're-matches-group-title', `${title}（${totalCount}）`));
+        const list = el('div', 're-matches-list');
+        for (const g of groups) {
+          const head = el('div', 're-matches-head', null,
+            el('span', 're-matches-name', g.name),
+            el('span', 're-matches-count mono', `×${g.count}`)
+          );
+          if (onLocateInstance && Array.isArray(g.pids) && g.pids.length > 0 && Array.isArray(g.createTimes) && g.createTimes[0]) {
+            const loc = el('button', 'tool-btn re-matches-loc', '定位');
+            loc.onclick = () => onLocateInstance({
+              name: g.name, pids: g.pids, createTimes: g.createTimes
+            }, loc);
+            head.append(loc);
+          }
+          const pathNode = el('div', 're-matches-path mono');
+          const displayPath = g.normalizedPath || g.path || '';
+          if (displayPath && g.matchSpan && OBS?.renderHighlightedText) {
+            OBS.renderHighlightedText(pathNode, displayPath, g.matchSpan);
+            pathNode.title = g.path || displayPath;
+          } else {
+            pathNode.textContent = g.path || '无完整路径';
+          }
+          const item = el('div', 're-matches-item', null, head, pathNode);
+          if (g.reason) item.append(el('div', 're-matches-reason', g.reason));
+          list.append(item);
+        }
+        sec.append(list);
+        return sec;
+      };
+      const sections = [];
+      if (st.actionableGroups.length) sections.push(makeSection('将会生效', st.actionableCount, st.actionableGroups, false));
+      if (st.protectedGroups.length) sections.push(makeSection('受保护将跳过', st.protectedCount, st.protectedGroups, true));
+      matchesPanel.replaceChildren(...sections);
+    }
+
+    function parseSampleLines() {
+      return sandboxInput.value
+        .split(/\r?\n/)
+        .map(s => s.trim())
+        .filter(Boolean)
+        .slice(0, 20)
+        .map(s => s.slice(0, 512));
+    }
+
+    function renderSandboxResults(results, elapsedMs = null) {
+      sandboxResults.replaceChildren();
+      if (!results || !results.length) {
+        sandboxStatus.textContent = '';
+        return;
+      }
+      const hits = results.filter(r => r.matched).length;
+      sandboxStatus.textContent = `命中 ${hits}/${results.length}` + (elapsedMs != null ? ` · ${elapsedMs}ms` : '');
+      for (const r of results) {
+        const row = el('div', 're-sandbox-row');
+        row.dataset.matched = String(Boolean(r.matched));
+        const tag = el('span', 're-sandbox-tag', r.timedOut ? '超时' : (r.matched ? '命中' : '未命中'));
+        tag.dataset.tone = r.timedOut ? 'danger' : (r.matched ? 'ok' : 'muted');
+        const pathEl = el('span', 're-sandbox-path mono');
+        const disp = r.normalized || normalizePathForMatch(r.input) || r.input;
+        if (r.matched && r.matchSpan && OBS?.renderHighlightedText) {
+          OBS.renderHighlightedText(pathEl, disp, r.matchSpan);
+        } else {
+          pathEl.textContent = disp;
+        }
+        row.append(tag, pathEl);
+        if (r.protectedReason) {
+          row.append(el('span', 're-matches-reason', r.protectedReason));
+        }
+        sandboxResults.append(row);
+      }
+      if (!sandboxPanel.hidden) {
+        sandboxFold?.fold?.show?.(true, null, false);
+        sandboxPanel.style.blockSize = '';
+        sandboxPanel.style.overflow = '';
+      }
+    }
+
+    function runLocalSandbox() {
+      const lines = parseSampleLines();
+      if (!lines.length) { renderSandboxResults([]); return; }
+      const results = lines.map(line => {
+        const fname = normName(line);
+        const m = matchProcessWithSpan({ pattern, matchMode }, { name: fname, exePath: line });
+        const prot = isProtectedName(fname) ? `${fname} 受保护` : (forGpu && isProtectedName(fname, true) ? '仅跳过 GPU 优先级' : null);
+        return { input: line, normalized: m.normalizedPath || normalizePathForMatch(line), matched: m.matched, matchSpan: m.matchSpan, timedOut: false, protectedReason: m.matched ? prot : null };
+      });
+      renderSandboxResults(results);
+    }
+
+    function applyBackendTestResult(data) {
+      updateHelperWarnings(data.warnings);
+      if (!data.valid) {
+        const msg = data.error || '匹配模式无效';
+        onPatternError(msg);
+        preview.dataset.tone = 'danger';
+        preview.textContent = msg;
+        hideMatches();
+        renderSandboxResults([]);
+        return;
+      }
+      onPatternError('');
+      if (data.timedOut) {
+        preview.dataset.tone = 'warning';
+        preview.textContent = '本次试匹配已触发超时预算，建议简化正则表达式以防运行态熔断。';
+      } else if (data.liveUnavailableReason) {
+        const reasonMap = { REPLAY: '回放模式不提供实时进程命中（离线演练仍可用）', PAUSED: '采样已暂停（离线演练仍可用）', NO_SAMPLE: '暂未取得完整进程采样（离线演练仍可用）' };
+        preview.dataset.tone = 'muted';
+        preview.textContent = reasonMap[data.liveUnavailableReason] || '实时进程暂不可用';
+        hideMatches();
+      } else {
+        const groups = Array.isArray(data.liveMatches) ? data.liveMatches : [];
+        const actionableGroups = [], protectedGroups = [];
+        let actionableCount = 0, protectedCount = 0, gpuOnlyCount = 0;
+        const protectedNames = [];
+        for (const g of groups) {
+          const item = {
+            name: g.name, path: g.path, normalizedPath: g.normalizedPath,
+            matchSpan: g.matchSpan, count: g.count || 1,
+            pids: g.pids || [], createTimes: g.createTimes || [],
+            gpuOnly: g.status === 'gpuOnly', reason: g.reason || ''
+          };
+          if (g.status === 'protected') {
+            protectedCount += item.count;
+            protectedGroups.push(item);
+            if (!protectedNames.includes(g.name)) protectedNames.push(g.name);
+          } else {
+            actionableCount += item.count;
+            if (g.status === 'gpuOnly') gpuOnlyCount += item.count;
+            actionableGroups.push(item);
+          }
+        }
+        const matchedCount = Number(data.liveTotalMatched ?? (actionableCount + protectedCount));
+        if (gpuOnlyCount) {
+          preview.dataset.tone = 'warning';
+          preview.textContent = `当前命中 ${matchedCount} 个` +
+            (protectedCount ? ` · 受保护跳过 ${protectedCount} 个` : '') +
+            ` · ${gpuOnlyCount} 个 audiodg.exe 仅跳过 GPU 设置。`;
+        } else if (protectedCount > 0) {
+          preview.dataset.tone = 'warning';
+          preview.textContent = `当前命中 ${matchedCount} 个（可执行 ${actionableCount}，受保护跳过 ${protectedCount}：${protectedNames.slice(0, 2).join(', ')}）`;
+        } else {
+          preview.dataset.tone = matchedCount > 0 ? 'ok' : 'muted';
+          preview.textContent = matchedCount > 0 ? `本次采样命中 ${matchedCount} 个可执行实例` : '当前无运行中实例命中（进程启动后自动生效）';
+        }
+        if (matchMode === 'name') preview.textContent += ' · 包含所有目录下的同名程序';
+        renderMatchesList({ matchedCount, actionableCount, protectedCount, gpuOnlyCount, actionableGroups, protectedGroups });
+      }
+      if (Array.isArray(data.sampleResults) && data.sampleResults.length) {
+        renderSandboxResults(data.sampleResults, data.elapsedMs);
+      } else if (!parseSampleLines().length) {
+        renderSandboxResults([]);
+      }
+    }
+
+    function scheduleBackendTest(immediate = false) {
+      if (testTimer) { clearTimeout(testTimer); testTimer = null; }
+      const samples = parseSampleLines();
+      const needsBackend = Boolean(testPatternFn) && Boolean(pattern.trim()) &&
+        (matchMode === 'regex' || matchMode === 'path_glob' || samples.length > 0);
+      if (!needsBackend) {
+        if (samples.length && matchMode !== 'regex') runLocalSandbox();
+        return;
+      }
+      const run = async () => {
+        const seq = ++testSeq;
+        const req = {
+          matchMode, pattern: pattern.trim(), forGpu,
+          includeLive: true, samplePaths: samples
+        };
+        try {
+          const res = await testPatternFn(req);
+          if (destroyed || seq !== testSeq) return;
+          if (res?.ok && res.data) {
+            applyBackendTestResult(res.data);
+          } else if (samples.length && matchMode !== 'regex') {
+            runLocalSandbox();
+          }
+        } catch {
+          if (!destroyed && seq === testSeq && samples.length && matchMode !== 'regex') runLocalSandbox();
+        }
+      };
+      if (immediate) run();
+      else testTimer = setTimeout(run, 180);
+    }
+
+    sandboxRunBtn.addEventListener('click', () => {
+      if (testPatternFn) scheduleBackendTest(true);
+      else if (matchMode !== 'regex') runLocalSandbox();
+      else sandboxStatus.textContent = '正则试匹配需连接实时后端引擎';
+    });
+    sandboxInput.addEventListener('input', () => {
+      if (testPatternFn) scheduleBackendTest(false);
+      else if (matchMode !== 'regex') runLocalSandbox();
     });
 
     function renderPreview() {
@@ -208,24 +752,75 @@
       const reason = ruleProtectionReason({ pattern, matchMode }, forGpu);
       opts.onProtectionChange?.(reason);
       if (reason) {
+        onPatternError('');
         preview.dataset.tone = 'danger';
         preview.textContent = reason;
+        hideMatches();
         return;
       }
       if (source && matchMode === 'path' && !pattern) {
+        onPatternError('');
         preview.dataset.tone = loading ? 'muted' : 'warning';
         preview.textContent = loading ? '正在查找 ' + source.name + ' 的路径…'
           : '未取得 ' + source.name + ' 的完整路径。请浏览 .exe，或选择「同名程序」匹配所有目录。';
+        hideMatches();
         return;
       }
+      if (!pattern) {
+        onPatternError('');
+        if (loading || unavailable) {
+          preview.dataset.tone = loading ? 'muted' : 'warning';
+          preview.textContent = loading ? '正在读取运行中的进程…' : '暂未取得完整采样，无法预览命中数。仍可输入目标或浏览文件。';
+        } else {
+          preview.dataset.tone = 'muted';
+          preview.textContent = '请选择运行中进程、浏览 .exe 或输入匹配模式';
+        }
+        hideMatches();
+        return;
+      }
+      if (matchMode === 'path' && !isLocalExePath(pattern)) {
+        onPatternError('');
+        preview.dataset.tone = 'warning'; preview.textContent = '请指定完整的本地 .exe 路径，或切换到「同名程序」。';
+        hideMatches();
+        return;
+      }
+      if (matchMode === 'dir' && !isLocalDirPath(pattern)) {
+        onPatternError('');
+        preview.dataset.tone = 'warning'; preview.textContent = '请指定完整的本地目录路径（如 D:\\Games），或浏览文件夹。';
+        hideMatches();
+        return;
+      }
+      if ((matchMode === 'path_glob' || matchMode === 'regex') && OBS?.staticValidatePattern) {
+        const sv = OBS.staticValidatePattern(matchMode, pattern);
+        updateHelperWarnings(sv.warnings);
+        if (!sv.valid) {
+          onPatternError(sv.error || '匹配模式无效');
+          preview.dataset.tone = 'danger';
+          preview.textContent = sv.error || '匹配模式无效';
+          hideMatches();
+          return;
+        }
+      }
+      onPatternError('');
+
+      if (matchMode === 'regex') {
+        if (testPatternFn) {
+          preview.dataset.tone = 'muted';
+          preview.textContent = '正在校验路径正则并匹配运行中进程…';
+          scheduleBackendTest(false);
+        } else {
+          preview.dataset.tone = 'muted';
+          preview.textContent = '正则语法有效（运行中进程匹配由后台治理引擎求值）';
+          hideMatches();
+        }
+        return;
+      }
+
       if (loading || unavailable) {
         preview.dataset.tone = loading ? 'muted' : 'warning';
         preview.textContent = loading ? '正在读取运行中的进程…' : '暂未取得完整采样，无法预览命中数。仍可输入目标或浏览文件。';
-        return;
-      }
-      if (!pattern) { preview.dataset.tone = 'muted'; preview.textContent = '请选择运行中进程、浏览 .exe 或输入匹配模式'; return; }
-      if (matchMode === 'path' && !isLocalExePath(pattern)) {
-        preview.dataset.tone = 'warning'; preview.textContent = '请指定完整的本地 .exe 路径，或切换到「同名程序」。';
+        hideMatches();
+        scheduleBackendTest(false);
         return;
       }
       const st = previewMatches({ pattern, matchMode }, processes, { forGpu });
@@ -241,6 +836,8 @@
         preview.textContent = st.matchedCount > 0 ? `本次采样命中 ${st.matchedCount} 个可执行实例` : '当前无运行中实例命中（进程启动后自动生效）';
       }
       if (matchMode === 'name') preview.textContent += ' · 包含所有目录下的同名程序';
+      renderMatchesList(st);
+      scheduleBackendTest(false);
       return st;
     }
     renderPreview();
@@ -255,10 +852,10 @@
         unavailable = !Array.isArray(list);
         processes = list || [];
         if (source?.createTime && !sourcePath) {
-          const row = processes.find(p => p.pid === source.pid && p.createTime === source.createTime);
+          const row = processes.find(p => p.pid === source.pid && String(p.createTime) === String(source.createTime));
           if (isLocalExePath(row?.exePath)) sourcePath = row.exePath;
-          if (sourcePath && matchMode === 'path' && !pattern) {
-            input.value = pattern = sourcePath;
+          if (sourcePath && !pattern && (matchMode === 'path' || matchMode === 'dir')) {
+            input.value = pattern = matchMode === 'dir' ? parentDir(sourcePath) : sourcePath;
             combo?.syncClear();
             onChange({ pattern, matchMode });
           }
@@ -267,14 +864,31 @@
         combo?.update(buildTargetOptions(processes, history));
         renderPreview();
       },
+      // Live observation refresh while editor is open: never overwrite input, focus, selection, IME, or sandbox text.
+      refreshLiveMatches(list) {
+        if (Array.isArray(list)) {
+          loading = false;
+          unavailable = false;
+          processes = list;
+        }
+        renderPreview();
+      },
       getValue: () => ({ pattern, matchMode }),
       hasEdits() {
         // A resolved source path is the original target, not a manual edit.
+        // Offline sandbox input is explicitly excluded from form dirty state.
         const baseline = originalMode === 'path' && !originalPattern ? sourcePath.trim() : originalPattern;
         return matchMode !== originalMode || input.value.trim() !== baseline;
       },
-      setValue(p, m) { source = null; pattern = String(p || ''); input.value = pattern; if (m) { matchMode = m; modeSeg.inst?.setValue(m); } combo?.syncClear(); renderPreview(); },
-      destroy() { combo?.destroy(); modeSeg.inst?.destroy(); }
+      setValue(p, m) { source = null; pattern = String(p || ''); input.value = pattern; if (m) { matchMode = m; modeSeg.inst?.setValue(m); syncModeUi(); } combo?.syncClear(); renderPreview(); },
+      destroy() {
+        destroyed = true;
+        if (testTimer) clearTimeout(testTimer);
+        matchesFold?.destroy();
+        sandboxFold?.destroy();
+        combo?.destroy();
+        modeSeg.inst?.destroy();
+      }
     };
   }
 
@@ -326,6 +940,9 @@
     const groups = [...new Set(cores.map(c => c.group))];
     const initial = affinityPreview(rule, native, cores, canUseSets, groups);
     let mode = initial.mode;
+    let cpuSetPreset = (initial.mode === 'cpusets' && (rule?.cpuSetMode === 'p_cores' || rule?.cpuSetMode === 'e_cores'))
+      ? rule.cpuSetMode
+      : 'custom';
     let maskGroup = initial.group ?? (groups.length === 1 ? groups[0] : null);
     const modes = [['none', '不限制']];
     if (mode === 'keep') modes.unshift(['keep', '保留原设置']);
@@ -355,7 +972,17 @@
       showClear: true,
       showSummary: true,
       showMaskInSummary: mode === 'hard',
-      onChange: () => { syncUi(); emit(); }
+      onChange: (_state, meta) => {
+        if (mode === 'cpusets') {
+          if (meta?.source === 'preset' && meta.presetId === 'p') cpuSetPreset = 'p_cores';
+          else if (meta?.source === 'preset' && meta.presetId === 'e') cpuSetPreset = 'e_cores';
+          else cpuSetPreset = 'custom';
+        } else {
+          cpuSetPreset = 'custom';
+        }
+        syncUi();
+        emit();
+      }
     });
 
     const hexInput = el('input', 'lx-input mono re-hex-input'), hexHint = el('div', 're-hex-hint');
@@ -385,6 +1012,7 @@
       const next = currentValue();
       if (!next.valid) { maskError(next.error); return; }
       gridCtrl.setSelectedMask(next.affinityMask, next.affinityGroup, { silent: true });
+      cpuSetPreset = 'custom';
       syncUi();
       emit();
     });
@@ -392,14 +1020,17 @@
     container.replaceChildren(el('div', 're-affinity', null, el('div', 're-section-label', 'CPU 亲和力'), note, modeSeg.host, body));
 
     function computeState(gs = gridCtrl.getState()) {
-      if (mode === 'none' || mode === 'keep') return { mode, cpuSetIds: [], affinityMask: null, affinityGroup: 0, valid: true, error: null };
-      if (!gs.count) return { mode, cpuSetIds: [], affinityMask: null, affinityGroup: maskGroup, valid: false, error: '请至少选择一个逻辑处理器' };
-      if (mode === 'cpusets') return { mode, cpuSetIds: gs.cpuSetIds, affinityMask: null, affinityGroup: 0, valid: true, error: null };
+      if (mode === 'none' || mode === 'keep') return { mode, cpuSetMode: 'none', cpuSetIds: [], affinityMask: null, affinityGroup: 0, valid: true, error: null };
+      if (!gs.count) return { mode, cpuSetMode: mode === 'cpusets' ? cpuSetPreset : 'none', cpuSetIds: [], affinityMask: null, affinityGroup: maskGroup, valid: false, error: '请至少选择一个逻辑处理器' };
+      if (mode === 'cpusets') {
+        const dynamic = cpuSetPreset === 'p_cores' || cpuSetPreset === 'e_cores';
+        return { mode, cpuSetMode: cpuSetPreset, cpuSetIds: dynamic ? [] : gs.cpuSetIds, affinityMask: null, affinityGroup: 0, valid: true, error: null };
+      }
       if (gs.groups.length > 1) {
         const error = '硬亲和性仅支持单处理器组（≤64 线程）' + (canUseSets ? '，跨组请切换 CPU Sets' : '，请重新选核');
-        return { mode, cpuSetIds: [], affinityMask: null, affinityGroup: gs.group, valid: false, error };
+        return { mode, cpuSetMode: 'none', cpuSetIds: [], affinityMask: null, affinityGroup: gs.group, valid: false, error };
       }
-      return { mode, cpuSetIds: [], affinityMask: gs.hexMask, affinityGroup: gs.group, valid: true, error: null };
+      return { mode, cpuSetMode: 'none', cpuSetIds: [], affinityMask: gs.hexMask, affinityGroup: gs.group, valid: true, error: null };
     }
 
     // Submit and close can both happen before blur. Never fall back to the
@@ -420,9 +1051,10 @@
     function draftKey() {
       const gs = gridCtrl.getState();
       const st = currentValue(gs);
+      const presetKey = mode === 'cpusets' ? cpuSetPreset : '';
       return JSON.stringify(st.valid
-        ? [mode, st.cpuSetIds, st.affinityGroup, st.affinityMask]
-        : [mode, gs.selectedCores.map(c => c.key), mode === 'hard' ? hexInput.value : '']);
+        ? [mode, presetKey, st.cpuSetIds, st.affinityGroup, st.affinityMask]
+        : [mode, presetKey, gs.selectedCores.map(c => c.key), mode === 'hard' ? hexInput.value : '']);
     }
 
     function getValue({ report = false } = {}) {
@@ -492,7 +1124,9 @@
 
   root.CoreSpecRuleEditor = Object.freeze({
     isProtectedName, isProcessProtected, instanceProtection, verifiedInstance, gpuProtectionScope,
-    isLocalExePath, wildcardToRegex, matchProcess, previewMatches, ruleProtectionReason,
+    isLocalExePath, isLocalDirPath, ensureDirBoundary, isPathUnderDir, isCatchAllWildcard, isCatchAllRule,
+    normalizePathForMatch, matchPathGlob, matchProcessWithSpan,
+    wildcardToRegex, matchProcess, findShadowingRules, previewMatches, ruleProtectionReason,
     formatHexMask, parseMaskBigInt, normalizeCluster, normalizeCores, mountTargetPicker, mountAffinityMatrix, mountRulePriorityControls
   });
 })(window);

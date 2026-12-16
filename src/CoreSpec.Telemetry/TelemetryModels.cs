@@ -634,4 +634,5 @@ public sealed record GovernanceSummarySnapshot(
     bool MasterEnabled, bool ProBalanceEnabled, int ActiveRestrainedCount,
     long TotalProBalanceEvents, bool SmartTrimEnabled, long TotalSmartTrimEvents,
     bool PerformanceModeActive, string ActivePowerPlanName, int EnabledRuleCount,
-    int EnabledLimiterCount, int EnabledWatchdogCount, int ActionLogCount);
+    int EnabledLimiterCount, int EnabledWatchdogCount, int ActionLogCount,
+    int MatchedInstanceCount = 0, int AppliedInstanceCount = 0, int SkippedInstanceCount = 0);

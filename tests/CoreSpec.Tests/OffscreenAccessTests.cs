@@ -90,7 +90,7 @@ public sealed class OffscreenAccessTests
             "process.resume", "process.resumeAllLedger", "proc.terminateTree", "process.terminate",
             "app.relaunchElevated", "startup.toggle", "autostart.set", "governance.setPowerPlan",
             "governance.restoreProBalanceNow", "service.start", "process.openLocation",
-            "update.apply", "dialog.pickExecutable", "cache.clear", "new.action"
+            "update.apply", "dialog.pickExecutable", "dialog.pickFolder", "cache.clear", "new.action"
         })
             Assert.False(OffscreenVerification.Allows(command, null, 123, 123456789012345678));
     }

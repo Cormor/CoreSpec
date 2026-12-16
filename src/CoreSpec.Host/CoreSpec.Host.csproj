@@ -17,9 +17,9 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
 
     <!-- PE Version Metadata -->
-    <Version>2.4.0</Version>
-    <AssemblyVersion>2.4.0.0</AssemblyVersion>
-    <FileVersion>2.4.0.0</FileVersion>
+    <Version>2.6.0</Version>
+    <AssemblyVersion>2.6.0.0</AssemblyVersion>
+    <FileVersion>2.6.0.0</FileVersion>
     <AssemblyTitle>核鉴 · CoreSpec 系统资源与进程监视器</AssemblyTitle>
     <Product>CoreSpec 核鉴系统资源与进程监视器</Product>
     <Company>Lixing 砺行</Company>

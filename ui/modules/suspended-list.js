@@ -128,7 +128,7 @@
       const wrap = document.createElement('div');
       wrap.className = 'ledger-panel';
       wrap.innerHTML = `
-        <header><strong>已挂起进程清单</strong><span class="tag info mono">—</span></header>
+        <header><strong><span class="portal-drag-grip" aria-hidden="true">⠿</span>已挂起进程清单</strong><span class="tag info mono">—</span></header>
         <div class="ledger-items"></div>
         <div class="ledger-status" role="status"></div>
         <button type="button" class="tool-btn ledger-retry" hidden>重新读取</button>
@@ -136,6 +136,7 @@
       const el = portal.openPopover({
         anchorEl: anchor, triggerEl: anchor, toggle: true, preferX: 'right',
         role: 'dialog', ariaLabel: '已挂起进程清单', content: wrap,
+        draggable: true, dragHandle: wrap.querySelector('header'),
         onClose() {
           panel = null;
           // A reopen attaches to the existing request. A late reply

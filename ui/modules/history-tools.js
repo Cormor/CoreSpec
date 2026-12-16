@@ -126,14 +126,25 @@
     ];
     let ticks, tracks, capturedUnit, baseline, leaders, episodes;
     let preceding, following;
+    const header = panel.querySelector('header');
+    const dragCtrl = header && window.CoreSpecPortal?.makeDraggable?.(panel, header, {
+      isDialog: true,
+      pad: 8
+    });
     const dialog = new window.LixingComponents.Dialog(panel, {
       initialFocus: cursor,
       onClose() {
+        dragCtrl?.reset();
         ticks = tracks = baseline = leaders = episodes = null;
         rows.replaceChildren();
         showObservation(null);
       }
     });
+    if (dragCtrl) {
+      window.addEventListener('resize', () => {
+        if (panel.open) dragCtrl.clamp();
+      });
+    }
 
     // One lookup for the frozen set, no round trips while scrubbing. It is
     // deliberately independent of live sorting and the selection in the table.

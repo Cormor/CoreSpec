@@ -862,11 +862,11 @@ public sealed partial class HostV13ContractTests
         await Task.Delay(250);
         fx.Engine.SampleOnce(forceProcessScan: true);
 
-        // 1. ui.ready returns appVersion 2.4.0 and MinimizeToTrayOnClose=true
+        // 1. ui.ready returns appVersion 2.6.0 and MinimizeToTrayOnClose=true
         var readyReply = await fx.InvokeAsync("ui.ready");
         Assert.True(readyReply.GetProperty("ok").GetBoolean());
         var readyData = readyReply.GetProperty("data");
-        Assert.Equal("2.4.0", readyData.GetProperty("appVersion").GetString());
+        Assert.Equal("2.6.0", readyData.GetProperty("appVersion").GetString());
         Assert.Equal("NOT_INITIALIZED", (await fx.InvokeAsync("governance.getState")).GetProperty("errorCode").GetString());
         Assert.True(readyData.GetProperty("settings").GetProperty("minimizeToTrayOnClose").GetBoolean());
 
@@ -1443,13 +1443,38 @@ public sealed partial class HostV13ContractTests
         Assert.False(badWd.GetProperty("ok").GetBoolean());
         Assert.Equal("INVALID_IDENTITY", badWd.GetProperty("errorCode").GetString());
 
-        // 3. dialog.pickExecutable via PickExecutableHookForTest: valid exe, cancel, BUSY guard, offscreen cancel
+        // 3. dialog.pickExecutable & dialog.pickFolder via test hooks: valid path, cancel, BUSY guard
         string validExe = Path.Combine(AppContext.BaseDirectory, "CoreSpec.TestTarget.exe");
         fx.Host.PickExecutableHookForTest = () => validExe;
         var picked = await fx.InvokeAsync("dialog.pickExecutable", new { });
         Assert.True(picked.GetProperty("ok").GetBoolean());
         Assert.False(picked.GetProperty("data").GetProperty("canceled").GetBoolean());
         Assert.Equal(Path.GetFullPath(validExe), picked.GetProperty("data").GetProperty("path").GetString());
+
+        string validDir = Path.GetDirectoryName(validExe)!;
+        fx.Host.PickFolderHookForTest = () => validDir;
+        var pickedDir = await fx.InvokeAsync("dialog.pickFolder", new { });
+        Assert.True(pickedDir.GetProperty("ok").GetBoolean());
+        Assert.False(pickedDir.GetProperty("data").GetProperty("canceled").GetBoolean());
+        Assert.Equal(GovernanceStore.FullDirPath(validDir), pickedDir.GetProperty("data").GetProperty("path").GetString());
+        fx.Host.PickFolderHookForTest = () => null;
+        var canceledDir = await fx.InvokeAsync("dialog.pickFolder", new { });
+        Assert.True(canceledDir.GetProperty("data").GetProperty("canceled").GetBoolean());
+
+        // New non-catch-all permanent rule inserts before trailing "*" catch-all rule.
+        var addStar = await fx.InvokeAsync("governance.upsertRule", new
+        {
+            rule = new { id = "star", enabled = true, pattern = "*", matchMode = "wildcard", affinityMask = "0x2", affinityGroup = 0 }
+        });
+        Assert.True(addStar.GetProperty("ok").GetBoolean());
+        var addGame = await fx.InvokeAsync("governance.upsertRule", new
+        {
+            rule = new { id = "game1", enabled = true, pattern = "Game.exe", matchMode = "name", affinityMask = "0x1", affinityGroup = 0 }
+        });
+        Assert.True(addGame.GetProperty("ok").GetBoolean());
+        var ruleIds = addGame.GetProperty("data").GetProperty("config").GetProperty("rules")
+            .EnumerateArray().Select(e => e.GetProperty("id").GetString()).ToArray();
+        Assert.True(Array.IndexOf(ruleIds, "game1") < Array.IndexOf(ruleIds, "star"));
 
         fx.Host.PickExecutableHookForTest = () => null;
         var canceled = await fx.InvokeAsync("dialog.pickExecutable", new { });

@@ -413,7 +413,7 @@ public sealed class TrayIconRenderer : IDisposable
     }
 
     public static string BuildSafeTooltip(FullCapturedFrame? frame, bool isElevated = false,
-        string netRateUnit = "bytes", bool isPaused = false)
+        string netRateUnit = "bytes", bool isPaused = false, GovernanceSummarySnapshot? governance = null)
     {
         string title = isElevated ? "核鉴 CoreSpec（管理员）" : "核鉴 CoreSpec";
         if (isPaused) title += " · 已暂停";
@@ -437,6 +437,17 @@ public sealed class TrayIconRenderer : IDisposable
                    $"{cpu} | 物理 {physical}\n" +
                    $"提交 {commit} | 盘 {disk}\n" +
                    $"↓{FlyoutHudForm.FormatNetMbps(frame.Network.PhysicalDownMbps, netRateUnit)}  ↑{FlyoutHudForm.FormatNetMbps(frame.Network.PhysicalUpMbps, netRateUnit)}";
+
+        if (governance is { MasterEnabled: true } g &&
+            (g.EnabledRuleCount > 0 || g.EnabledLimiterCount > 0 || g.EnabledWatchdogCount > 0 || g.ActiveRestrainedCount > 0))
+        {
+            string govLine = g.ActiveRestrainedCount > 0
+                ? $"\n治理：{g.AppliedInstanceCount}生效 / {g.ActiveRestrainedCount}抑制"
+                : (g.SkippedInstanceCount > 0
+                    ? $"\n治理：{g.AppliedInstanceCount}生效 / {g.SkippedInstanceCount}跳过"
+                    : $"\n治理：{g.AppliedInstanceCount}生效");
+            s += govLine;
+        }
 
         return s.Length <= 127 ? s : s[..127];
     }

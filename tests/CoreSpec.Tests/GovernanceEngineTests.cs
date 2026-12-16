@@ -39,9 +39,10 @@ public sealed partial class GovernanceEngineTests : IDisposable
         public uint GetForegroundProcessId() => ForegroundPid;
         public bool HasExited(uint pid, long ct) => Exited.Contains(pid);
         public string TryQueryVerifiedExePath(uint pid, long ct) => Path;
-        public GovernanceControlState TryReadCurrentControlState(uint pid, long ct)
+        public GovernanceControlState? TryReadCurrentControlState(uint pid, long ct)
         {
-            var s = States.GetValueOrDefault((pid, ct)) ?? new(NORMAL_PRIORITY_CLASS, SystemAffinity, new uint[] { 11 }, 2, SystemAffinity);
+            if (Codes.ContainsKey(pid) || Failed.Contains(pid)) return null;
+            var s = States.GetValueOrDefault((pid, ct)) ?? new(NORMAL_PRIORITY_CLASS, SystemAffinity, new uint[] { 11 }, 2, SystemAffinity, 5, false, false);
             return UnreadableIo ? s with { IoPriority = null } : s;
         }
 
@@ -53,18 +54,22 @@ public sealed partial class GovernanceEngineTests : IDisposable
             if (Codes.TryGetValue(pid, out var code)) return ControlActionResult.Fail(code, 0, "fake");
             if (DeniedActions.Contains(command.Action)) return ControlActionResult.Fail("ACCESS_DENIED", 5, "fake");
             if (Failed.Contains(pid) || (FailIo && command.Action == "io")) return ControlActionResult.Fail("DENIED", 5, "fake");
-            var old = TryReadCurrentControlState(pid, ct);
+            var old = TryReadCurrentControlState(pid, ct) ?? new(NORMAL_PRIORITY_CLASS, SystemAffinity, new uint[] { 11 }, 2, SystemAffinity, 5, false, false);
             States[(pid, ct)] = command.Action switch
             {
                 "priority" => old with { PriorityClass = command.Priority switch
                 {
                     "normal" => NORMAL_PRIORITY_CLASS, "below_normal" => BELOW_NORMAL_PRIORITY_CLASS,
                     "idle" => IDLE_PRIORITY_CLASS, "above_normal" => ABOVE_NORMAL_PRIORITY_CLASS,
+                    "high" => HIGH_PRIORITY_CLASS,
                     _ => throw new InvalidOperationException()
                 }},
                 "sets" => old with { CpuSetIds = command.Sets!.ToArray() },
                 "affinity" => old with { AffinityMask = command.Mask },
                 "io" => old with { IoPriority = command.Value },
+                "memory" => old with { MemoryPriority = command.Value },
+                "boost" => old with { PriorityBoostDisabled = command.Value != 0 },
+                "eco" => old with { EcoMode = command.Value != 0, PriorityClass = command.Value != 0 ? IDLE_PRIORITY_CLASS : NORMAL_PRIORITY_CLASS },
                 _ => old
             };
             return ControlActionResult.Success("fake");
@@ -137,14 +142,14 @@ public sealed partial class GovernanceEngineTests : IDisposable
     [Theory]
     [InlineData("full,exact,wild", "above_normal")]
     [InlineData("wild,exact,full", "idle")]
-    [InlineData("exact,wild,full", "normal")]
+    [InlineData("exact,wild,full", "below_normal")]
     [InlineData("other,full,wild", "above_normal")]
     public void FirstListedMatchWinsOncePerIdentityAndRevision(string order, string priority)
     {
         var rules = new Dictionary<string, ProcessRule>
         {
             ["wild"] = Rule("wild") with { MatchMode = "wildcard", Pattern = "Core*.exe", CpuPriority = "idle" },
-            ["exact"] = Rule("exact") with { CpuPriority = "normal" },
+            ["exact"] = Rule("exact") with { CpuPriority = "below_normal" },
             ["full"] = Rule("full") with { MatchMode = "path", Pattern = Exe, CpuPriority = "above_normal" },
             ["other"] = Rule("other") with { Pattern = "other.exe", CpuPriority = "high" }
         };
@@ -154,6 +159,12 @@ public sealed partial class GovernanceEngineTests : IDisposable
         Assert.Equal(priority, Assert.Single(_os.Calls).Cmd.Priority);
         Frame(1000, rows: new[] { Row(ct: 43) });
         Assert.Equal(new long[] { 42, 43 }, _os.Calls.Select(x => x.Ct));
+        // If current priority already matches after ReloadConfig, no-op folding skips redundant writes;
+        // once state reverts externally, ReloadConfig re-applies.
+        Engine.ReloadConfig(_config);
+        Frame(1000, rows: new[] { Row(ct: 43) });
+        Assert.Equal(2, _os.Calls.Count);
+        _os.States[(101, 43)] = _os.States[(101, 43)] with { PriorityClass = NORMAL_PRIORITY_CLASS };
         Engine.ReloadConfig(_config);
         Frame(1000, rows: new[] { Row(ct: 43) });
         Assert.Equal(3, _os.Calls.Count);
