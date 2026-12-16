@@ -33,6 +33,8 @@ public sealed record GovernanceConfig
 {
     public int Version { get; set; } = 1;
     public bool MasterEnabled { get; set; }
+    /// <summary>Re-check hard affinity / CPU Sets applied by permanent rules every 60 s and re-apply when reverted.</summary>
+    public bool RecalibrateAffinity { get; set; }
     public ProBalanceConfig ProBalance { get; set; } = new();
     public SmartTrimConfig SmartTrim { get; set; } = new();
     public PerformanceModeConfig PerformanceMode { get; set; } = new();

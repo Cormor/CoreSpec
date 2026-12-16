@@ -956,7 +956,7 @@ public sealed class TrayApplicationContext : ApplicationContext
                 var aliveSusp = _processCtrl.GetAliveSuspendedLedger(null);
                 if (aliveSusp.Count > 0)
                 {
-                    var r = _processCtrl.ResumeAllFromLedger(failClosed: true, requireSameUserMediumIl: true);
+                    var r = _processCtrl.ResumeAllFromLedger(failClosed: true, requireAutoGovernanceScope: true);
                     _logger.Info("Lifecycle", $"Clean exit resumed suspended ledger: {r.Message}");
                 }
             }
@@ -1025,6 +1025,9 @@ internal sealed class GovernanceSession
     private readonly SystemTelemetryEngine _telemetry;
     private readonly GovernanceStore _store;
     private readonly object _saveGate = new();
+    // Real-time start events so permanent rules land before late-start locks (elevated only).
+    private readonly EtwProcessStartCollector? _procStart;
+    private string _procStartError = "";
     public GovernanceConfig Config { get; private set; }
     public GovernanceActionLog Log { get; }
     public IPowerPlanAdapter Power { get; }
@@ -1043,6 +1046,15 @@ internal sealed class GovernanceSession
         Power = power ?? new PowerPlanManager();
         // The S1 constructor recovers orphaned states before starting its single reader.
         Engine = engine ?? new ProcessGovernanceEngine(controller, telemetry.Topology, Config, ledger, Log, Power);
+        if (Power is not ReadOnlyPlans && TokenPrivilegeHelper.IsCurrentProcessElevated())
+        {
+            // Per-user name: taking over a leftover session can then only ever stop our own.
+            string sid = System.Security.Principal.WindowsIdentity.GetCurrent().User?.Value ?? Environment.UserName;
+            _procStart = new EtwProcessStartCollector($"{EtwProcessStartCollector.DefaultSessionName}_{sid}");
+            _procStart.ProcessStarted += Engine.OnProcessStarted;
+            _procStart.UnexpectedlyStopped += () =>
+                Log.Record("Engine", "", 0, "", "process_start_channel", "FAILED", "进程启动事件通道意外中断；改用 2 秒轮询，保存规则或重启核鉴后重新开启");
+        }
         if (engine != null && config == null)
         {
             var summary = engine.GetSummary();
@@ -1056,6 +1068,17 @@ internal sealed class GovernanceSession
         _telemetry.GovernanceSnapshotCaptured += Engine.OnSnapshotCaptured;
         _telemetry.SetGovernanceSummaryProvider(Engine.GetSummary);
         _telemetry.SetGovernanceActive(Config.MasterEnabled);
+        UpdateProcessStartChannel();
+    }
+
+    private void UpdateProcessStartChannel()
+    {
+        if (_procStart == null) return;
+        if (!Config.MasterEnabled || !Config.Rules.Any(r => r.Enabled)) { _procStart.Stop(); return; }
+        if (_procStart.Start()) { _procStartError = ""; return; }
+        if (_procStart.LastError == _procStartError) return;
+        _procStartError = _procStart.LastError;
+        Log.Record("Engine", "", 0, "", "process_start_channel", "FAILED", $"{_procStartError}；改用 2 秒轮询");
     }
 
     public void UpdateConfig(Func<GovernanceConfig, GovernanceConfig> mutate)
@@ -1080,6 +1103,7 @@ internal sealed class GovernanceSession
             }
             Config = saved;
             _telemetry.SetGovernanceActive(saved.MasterEnabled);
+            UpdateProcessStartChannel();
             Changed?.Invoke();
         }
     }
@@ -1087,6 +1111,11 @@ internal sealed class GovernanceSession
     public async Task ShutdownAsync()
     {
         _telemetry.SetGovernanceActive(false);
+        if (_procStart != null)
+        {
+            _procStart.ProcessStarted -= Engine.OnProcessStarted;
+            _procStart.Dispose();
+        }
         _telemetry.GovernanceSnapshotCaptured -= Engine.OnSnapshotCaptured;
         _telemetry.SetGovernanceSummaryProvider(null);
         await Engine.RestoreAllTemporaryStatesAsync().ConfigureAwait(false);

@@ -50,12 +50,12 @@ public sealed partial class ProcessController
     public SuspendedLedgerStore Ledger => _ledger;
 
     public ControlActionResult SuspendProcess(uint pid, long expectedCreateTime, string? hintName = null,
-        bool failClosed = false, bool requireSameUserMediumIl = false)
+        bool failClosed = false, bool requireAutoGovernanceScope = false)
     {
         var openErr = OpenVerifiedProcess(
             pid, expectedCreateTime, hintName,
             NativeConstants.PROCESS_SUSPEND_RESUME,
-            out IntPtr hProc, out string actualName, failClosed, requireSameUserMediumIl);
+            out IntPtr hProc, out string actualName, failClosed, requireAutoGovernanceScope);
 
         if (openErr != null) return openErr;
 
@@ -81,13 +81,13 @@ public sealed partial class ProcessController
     }
 
     public ControlActionResult ResumeProcess(uint pid, long expectedCreateTime, string? hintName = null,
-        bool failClosed = false, bool requireSameUserMediumIl = false)
+        bool failClosed = false, bool requireAutoGovernanceScope = false)
     {
         // Note: Resume still verifies (pid, createTime) on same handle to prevent resuming wrong reused PID
         var openErr = OpenVerifiedProcess(
             pid, expectedCreateTime, hintName,
             NativeConstants.PROCESS_SUSPEND_RESUME,
-            out IntPtr hProc, out string actualName, failClosed, requireSameUserMediumIl);
+            out IntPtr hProc, out string actualName, failClosed, requireAutoGovernanceScope);
 
         if (openErr != null) return openErr;
 
@@ -120,7 +120,7 @@ public sealed partial class ProcessController
     public IReadOnlyList<SuspendedLedgerEntry> ReconcileSuspendedLedger(IReadOnlyList<ProcessEntry> aliveProcesses, long? snapshotTimestampTicks = null) =>
         _ledger.ReconcileAlive(aliveProcesses, snapshotTimestampTicks);
 
-    public ControlActionResult ResumeAllFromLedger(bool failClosed = false, bool requireSameUserMediumIl = false)
+    public ControlActionResult ResumeAllFromLedger(bool failClosed = false, bool requireAutoGovernanceScope = false)
     {
         var entries = _ledger.GetAliveSuspendedEntries();
         if (entries.Count == 0)
@@ -132,7 +132,7 @@ public sealed partial class ProcessController
 
         foreach (var e in entries)
         {
-            var r = ResumeProcess(e.Pid, e.CreateTime, e.Name, failClosed, requireSameUserMediumIl);
+            var r = ResumeProcess(e.Pid, e.CreateTime, e.Name, failClosed, requireAutoGovernanceScope);
             if (r.Ok) okCount++;
             else failCount++;
             details.Add(new { e.Pid, e.Name, r.Ok, r.ErrorCode, r.Message });
@@ -144,12 +144,12 @@ public sealed partial class ProcessController
     }
 
     public ControlActionResult TerminateProcess(uint pid, long expectedCreateTime, string? hintName = null,
-        bool failClosed = false, bool requireSameUserMediumIl = false)
+        bool failClosed = false, bool requireAutoGovernanceScope = false)
     {
         var openErr = OpenVerifiedProcess(
             pid, expectedCreateTime, hintName,
             NativeConstants.PROCESS_TERMINATE,
-            out IntPtr hProc, out string actualName, failClosed, requireSameUserMediumIl);
+            out IntPtr hProc, out string actualName, failClosed, requireAutoGovernanceScope);
 
         if (openErr != null) return openErr;
 
@@ -180,7 +180,7 @@ public sealed partial class ProcessController
     // Keep the existing named arguments for API compatibility. Unlike a
     // single-process action a tree always requires positive verification.
     public ControlActionResult TerminateProcessTree(uint rootPid, long rootCreateTime, string? hintName = null,
-        bool failClosed = false, bool requireSameUserMediumIl = false)
+        bool failClosed = false, bool requireAutoGovernanceScope = false)
     {
         if (rootCreateTime <= 0)
             return ControlActionResult.Fail("INVALID_IDENTITY", 0, "缺少进程创建时间指纹，拒绝执行结束进程树。");
@@ -199,7 +199,7 @@ public sealed partial class ProcessController
             {
                 var error = OpenVerifiedProcess(root.Pid, root.CreateTime, root.Name,
                     NativeConstants.PROCESS_TERMINATE, out rootHandle, out actualName,
-                    failClosedOnUnknownCritical: true, requireSameUserMediumIl: requireSameUserMediumIl);
+                    failClosedOnUnknownCritical: true, requireAutoGovernanceScope: requireAutoGovernanceScope);
                 if (error != null) return error;
             }
             else
@@ -207,7 +207,7 @@ public sealed partial class ProcessController
                 // The handle pins identity, not critical status or ownership.
                 if (IsSelfOrOwned(root.Pid))
                     return ControlActionResult.Fail("BLOCKED_SELF", 0, "根进程已纳入自身保护，未结束根进程。");
-                if (requireSameUserMediumIl && !IsAllowedTarget(rootHandle, root.Pid))
+                if (requireAutoGovernanceScope && !IsAllowedTarget(rootHandle, root.Pid))
                     return ControlActionResult.Fail("BLOCKED_CROSS_IL_BOUNDARY", 0, "无法确认根进程仍符合治理边界。");
                 bool? critical = ProcessMetadataCache.QueryCritical(rootHandle);
                 if (critical == null)
@@ -225,7 +225,7 @@ public sealed partial class ProcessController
         {
             return ExecuteVerifiedTree(all, complete, rootPid, rootCreateTime, VerifyRoot,
                 node => TerminateProcess(node.Pid, node.CreateTime, node.Name, failClosed: true,
-                    requireSameUserMediumIl: requireSameUserMediumIl),
+                    requireAutoGovernanceScope: requireAutoGovernanceScope),
                 () => TerminateVerified(rootHandle, rootPid, rootCreateTime, actualName),
                 actualCt => _logger.Warn("Control", $"PID_REUSED tree pid={rootPid} expectedCt={rootCreateTime} actualCt={actualCt} diff={actualCt - rootCreateTime}"));
         }
@@ -298,12 +298,12 @@ public sealed partial class ProcessController
     }
 
     public ControlActionResult RestartExplorer(uint pid, long expectedCreateTime,
-        bool failClosed = false, bool requireSameUserMediumIl = false)
+        bool failClosed = false, bool requireAutoGovernanceScope = false)
     {
         var openErr = OpenVerifiedProcess(
             pid, expectedCreateTime, "explorer.exe",
             NativeConstants.PROCESS_TERMINATE,
-            out IntPtr hProc, out string actualName, failClosed, requireSameUserMediumIl);
+            out IntPtr hProc, out string actualName, failClosed, requireAutoGovernanceScope);
 
         if (openErr != null) return openErr;
 
@@ -429,7 +429,7 @@ public sealed partial class ProcessController
     }
 
     public ControlActionResult SetAffinity(uint pid, long expectedCreateTime, ulong requestedMask, string? hintName = null,
-        bool failClosed = false, bool requireSameUserMediumIl = false, ushort? expectedGroup = null)
+        bool failClosed = false, bool requireAutoGovernanceScope = false, ushort? expectedGroup = null)
     {
         if (requestedMask == 0)
             return ControlActionResult.Fail("INVALID_MASK", 0, "CPU 亲和性掩码不能为 0，至少需勾选 1 颗核心。");
@@ -437,7 +437,7 @@ public sealed partial class ProcessController
         var openErr = OpenVerifiedProcess(
             pid, expectedCreateTime, hintName,
             NativeConstants.PROCESS_SET_INFORMATION,
-            out IntPtr hProc, out string actualName, failClosed, requireSameUserMediumIl);
+            out IntPtr hProc, out string actualName, failClosed, requireAutoGovernanceScope);
 
         if (openErr != null) return openErr;
 
@@ -511,12 +511,12 @@ public sealed partial class ProcessController
     }
 
     public ControlActionResult SetEcoMode(uint pid, long expectedCreateTime, bool enable, string? hintName = null,
-        bool failClosed = false, bool requireSameUserMediumIl = false)
+        bool failClosed = false, bool requireAutoGovernanceScope = false)
     {
         var openErr = OpenVerifiedProcess(
             pid, expectedCreateTime, hintName,
             NativeConstants.PROCESS_SET_INFORMATION,
-            out IntPtr hProc, out string actualName, failClosed, requireSameUserMediumIl);
+            out IntPtr hProc, out string actualName, failClosed, requireAutoGovernanceScope);
 
         if (openErr != null) return openErr;
 
@@ -586,7 +586,7 @@ public sealed partial class ProcessController
     }
 
     public ControlActionResult SetPriority(uint pid, long expectedCreateTime, string level, string? hintName = null,
-        bool failClosed = false, bool requireSameUserMediumIl = false)
+        bool failClosed = false, bool requireAutoGovernanceScope = false)
     {
         uint requestedClass = (level ?? "").Trim().ToLowerInvariant() switch
         {
@@ -605,7 +605,7 @@ public sealed partial class ProcessController
         var openErr = OpenVerifiedProcess(
             pid, expectedCreateTime, hintName,
             NativeConstants.PROCESS_SET_INFORMATION,
-            out IntPtr hProc, out string actualName, failClosed, requireSameUserMediumIl);
+            out IntPtr hProc, out string actualName, failClosed, requireAutoGovernanceScope);
 
         if (openErr != null) return openErr;
 
@@ -653,10 +653,10 @@ public sealed partial class ProcessController
     }
 
     private ControlActionResult ApplyVerified(uint pid, long expectedCreateTime, string? hintName,
-        bool failClosed, bool requireSameUserMediumIl, uint access, Func<IntPtr, ControlActionResult> apply)
+        bool failClosed, bool requireAutoGovernanceScope, uint access, Func<IntPtr, ControlActionResult> apply)
     {
         var error = OpenVerifiedProcess(pid, expectedCreateTime, hintName, access, out var process,
-            out _, failClosed, requireSameUserMediumIl);
+            out _, failClosed, requireAutoGovernanceScope);
         if (error != null) return error;
         try { return apply(process); }
         catch (EntryPointNotFoundException)
@@ -674,10 +674,10 @@ public sealed partial class ProcessController
     }
 
     public ControlActionResult SetCpuSets(uint pid, long expectedCreateTime, IReadOnlyList<uint>? cpuSetIds,
-        string? hintName = null, bool failClosed = false, bool requireSameUserMediumIl = false)
+        string? hintName = null, bool failClosed = false, bool requireAutoGovernanceScope = false)
     {
         var requested = cpuSetIds?.Distinct().ToArray() ?? Array.Empty<uint>();
-        return ApplyVerified(pid, expectedCreateTime, hintName, failClosed, requireSameUserMediumIl,
+        return ApplyVerified(pid, expectedCreateTime, hintName, failClosed, requireAutoGovernanceScope,
             NativeConstants.PROCESS_SET_LIMITED_INFORMATION, process =>
             {
                 bool clear = requested.Length == 0;
@@ -693,11 +693,11 @@ public sealed partial class ProcessController
     }
 
     public unsafe ControlActionResult SetIoPriority(uint pid, long expectedCreateTime, int ioPriority,
-        string? hintName = null, bool failClosed = false, bool requireSameUserMediumIl = false)
+        string? hintName = null, bool failClosed = false, bool requireAutoGovernanceScope = false)
     {
         if (ioPriority is < 0 or > 3)
             return ControlActionResult.Fail("INVALID_IO_PRIORITY", 0, "I/O 优先级仅允许 0 至 3。");
-        return ApplyVerified(pid, expectedCreateTime, hintName, failClosed, requireSameUserMediumIl,
+        return ApplyVerified(pid, expectedCreateTime, hintName, failClosed, requireAutoGovernanceScope,
             NativeConstants.PROCESS_SET_INFORMATION, process =>
             {
                 int CallSet()
@@ -720,7 +720,7 @@ public sealed partial class ProcessController
     }
 
     public ControlActionResult SetGpuPriority(uint pid, long expectedCreateTime, int level,
-        bool confirmedRealtime = false, string? displayName = null, bool requireSameUserMediumIl = false)
+        bool confirmedRealtime = false, string? displayName = null, bool requireAutoGovernanceScope = false)
     {
         if (level is < 0 or > 5)
             return ControlActionResult.Fail("INVALID_GPU_PRIORITY", 0, "GPU 调度优先级仅允许 0 至 5。");
@@ -731,7 +731,7 @@ public sealed partial class ProcessController
         var openErr = OpenVerifiedProcess(pid, expectedCreateTime, null,
             NativeConstants.PROCESS_SET_INFORMATION | NativeConstants.PROCESS_QUERY_INFORMATION,
             out IntPtr hProc, out string actualName, failClosedOnUnknownCritical: true,
-            requireSameUserMediumIl: requireSameUserMediumIl, protectGpu: true, useExactAccessMask: true);
+            requireAutoGovernanceScope: requireAutoGovernanceScope, protectGpu: true, useExactAccessMask: true);
         if (openErr != null) return openErr;
 
         try
@@ -795,11 +795,11 @@ public sealed partial class ProcessController
     }
 
     public ControlActionResult SetMemoryPriority(uint pid, long expectedCreateTime, uint memoryPriority,
-        string? hintName = null, bool failClosed = false, bool requireSameUserMediumIl = false)
+        string? hintName = null, bool failClosed = false, bool requireAutoGovernanceScope = false)
     {
         if (memoryPriority is < 1 or > 5)
             return ControlActionResult.Fail("INVALID_MEMORY_PRIORITY", 0, "内存优先级仅允许 1 至 5。");
-        return ApplyVerified(pid, expectedCreateTime, hintName, failClosed, requireSameUserMediumIl,
+        return ApplyVerified(pid, expectedCreateTime, hintName, failClosed, requireAutoGovernanceScope,
             NativeConstants.PROCESS_SET_INFORMATION, process =>
             {
                 var info = new MEMORY_PRIORITY_INFORMATION { MemoryPriority = memoryPriority };
@@ -813,8 +813,8 @@ public sealed partial class ProcessController
     }
 
     public ControlActionResult SetPriorityBoost(uint pid, long expectedCreateTime, bool disableBoost,
-        string? hintName = null, bool failClosed = false, bool requireSameUserMediumIl = false) =>
-        ApplyVerified(pid, expectedCreateTime, hintName, failClosed, requireSameUserMediumIl,
+        string? hintName = null, bool failClosed = false, bool requireAutoGovernanceScope = false) =>
+        ApplyVerified(pid, expectedCreateTime, hintName, failClosed, requireAutoGovernanceScope,
             NativeConstants.PROCESS_SET_INFORMATION, process =>
             {
                 if (!Kernel32Api.SetProcessPriorityBoost(process, disableBoost))
@@ -826,8 +826,8 @@ public sealed partial class ProcessController
             });
 
     public ControlActionResult TrimWorkingSet(uint pid, long expectedCreateTime, string? hintName = null,
-        bool failClosed = false, bool requireSameUserMediumIl = false) =>
-        ApplyVerified(pid, expectedCreateTime, hintName, failClosed, requireSameUserMediumIl,
+        bool failClosed = false, bool requireAutoGovernanceScope = false) =>
+        ApplyVerified(pid, expectedCreateTime, hintName, failClosed, requireAutoGovernanceScope,
             NativeConstants.PROCESS_SET_QUOTA, process =>
             {
                 bool trimmed;
@@ -978,7 +978,7 @@ public sealed partial class ProcessController
         out IntPtr hProc,
         out string actualName,
         bool failClosedOnUnknownCritical = false,
-        bool requireSameUserMediumIl = false,
+        bool requireAutoGovernanceScope = false,
         bool protectGpu = false,
         bool useExactAccessMask = false)
     {
@@ -1058,7 +1058,7 @@ public sealed partial class ProcessController
                     return ControlActionResult.Fail("BLOCKED_PROTECTED", 0, $"安全保护拦截：禁止调整受保护音视频/系统进程 {actualName} (PID {pid}) 的 GPU 优先级。");
             }
 
-            if (requireSameUserMediumIl && !IsAllowedTarget(handle, pid))
+            if (requireAutoGovernanceScope && !IsAllowedTarget(handle, pid))
                 return ControlActionResult.Fail("BLOCKED_CROSS_IL_BOUNDARY", 0, "用户、会话或完整性级别不符合治理边界，或无法核实。");
 
             hProc = handle;
@@ -1120,12 +1120,16 @@ public sealed partial class ProcessController
         return rid == IntPtr.Zero ? null : (uint)Marshal.ReadInt32(rid);
     }
 
-    private static bool VerifyToken(IntPtr token, bool exactMedium)
+    // exactMedium: picking a token to launch programs de-elevated; must stay exactly Medium so
+    // configured launches can never borrow an elevated token. Otherwise this verifies an
+    // automatic-governance target: same user and session, integrity up to High (never System).
+    internal static bool VerifyToken(IntPtr token, bool exactMedium)
     {
+        uint limit = exactMedium ? NativeConstants.SECURITY_MANDATORY_MEDIUM_RID : NativeConstants.SECURITY_MANDATORY_HIGH_RID;
         if (!Kernel32Api.ProcessIdToSessionId((uint)Environment.ProcessId, out uint current) ||
             !ReadTokenNumber(token, NativeConstants.TokenSessionId, out uint session) || current != session ||
             !ReadTokenNumber(token, NativeConstants.TokenType, out uint type) || type != NativeConstants.TokenPrimary ||
-            IntegrityRid(token) is not uint rid || rid > NativeConstants.SECURITY_MANDATORY_MEDIUM_RID ||
+            IntegrityRid(token) is not uint rid || rid > limit ||
             (exactMedium && rid != NativeConstants.SECURITY_MANDATORY_MEDIUM_RID) ||
             !Advapi32Api.OpenProcessToken(Kernel32Api.GetCurrentProcess(), NativeConstants.TOKEN_QUERY, out var self))
             return false;

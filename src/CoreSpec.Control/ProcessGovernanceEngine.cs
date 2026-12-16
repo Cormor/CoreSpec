@@ -20,6 +20,8 @@ public interface IGovernanceControlAdapter
     string? TryQueryVerifiedExePath(uint pid, long ct);
     ControlActionResult Apply(uint pid, long ct, GovernanceCommand command);
     bool HasExited(uint pid, long ct) => false;
+    /// <summary>Creation time and verified image path of a just-started process, or null.</summary>
+    (long CreateTime, string Path)? TryIdentifyNewProcess(uint pid) => null;
     bool TryAcquireVerifiedMediumToken(out IntPtr token);
     bool LaunchDeElevatedNoFocus(string path, IntPtr token);
     void ReleaseToken(IntPtr token);
@@ -123,7 +125,9 @@ public sealed class GovernanceControlAdapter : IGovernanceControlAdapter
     // scope is set only when a gate API succeeded and its comparison definitively excludes
     // this process instance (see ProcessGovernanceEngine.ScopeReprobeMs). API failures,
     // identity races and a null from read stay unclassified (transient UNVERIFIED).
-    private static unsafe T? Verified<T>(uint pid, long ct, Func<IntPtr, string, T?> read,
+    private static readonly Lazy<bool> SelfElevated = new(TokenPrivilegeHelper.IsCurrentProcessElevated);
+
+    private static unsafe T? Verified<T>(uint pid, long ct, Func<IntPtr, string, uint, T?> read,
         out string? scope, uint access = 0) where T : class
     {
         scope = null;
@@ -137,7 +141,7 @@ public sealed class GovernanceControlAdapter : IGovernanceControlAdapter
         try
         {
             char* buf = stackalloc char[1024];
-            uint n = 1024;
+            uint n = 1024, integrity = 0;
             if (!Kernel32Api.GetProcessTimes(h, out var start, out _, out _, out _) || start.ToInt64() != ct ||
                 !Kernel32Api.IsProcessCritical(h, out bool critical)) return null;
             if (critical) { scope = ProcessGovernanceEngine.ScopeCritical; return null; }
@@ -171,21 +175,41 @@ public sealed class GovernanceControlAdapter : IGovernanceControlAdapter
                 if (count == IntPtr.Zero || Marshal.ReadByte(count) == 0) return null;
                 var rid = Advapi32Api.GetSidSubAuthority(label, (uint)Marshal.ReadByte(count) - 1);
                 if (rid == IntPtr.Zero) return null;
-                if ((uint)Marshal.ReadInt32(rid) > SECURITY_MANDATORY_MEDIUM_RID)
-                { scope = ProcessGovernanceEngine.ScopeElevated; return null; }
+                integrity = (uint)Marshal.ReadInt32(rid);
+                // Same-user administrator processes are in scope (up to High); System and above never.
+                if (integrity > SECURITY_MANDATORY_HIGH_RID) { scope = ProcessGovernanceEngine.ScopeElevated; return null; }
+                // A standard-rights CoreSpec cannot write to them; say so instead of retrying.
+                if (integrity > SECURITY_MANDATORY_MEDIUM_RID && !SelfElevated.Value)
+                { scope = ProcessGovernanceEngine.ScopeNeedsAdmin; return null; }
             }
             finally { Kernel32Api.CloseHandle(token); }
             string path = new(buf, 0, (int)n);
-            if (ProcessGovernanceEngine.Protected(pid, Path.GetFileName(path)))
+            if (ProcessGovernanceEngine.Protected(pid, Path.GetFileName(path)) ||
+                string.Equals(path, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase))
             { scope = ProcessGovernanceEngine.ScopeProtected; return null; }
-            return read(h, path);
+            return read(h, path, integrity);
         }
         finally { Kernel32Api.CloseHandle(h); }
     }
 
-    public string? TryQueryVerifiedExePath(uint pid, long ct) => Verified(pid, ct, (_, path) => path, out _);
+    public (long CreateTime, string Path)? TryIdentifyNewProcess(uint pid)
+    {
+        if (pid <= 4) return null;
+        var h = Kernel32Api.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (h == IntPtr.Zero) return null;
+        long ct;
+        try
+        {
+            if (!Kernel32Api.GetProcessTimes(h, out var start, out _, out _, out _)) return null;
+            ct = start.ToInt64();
+        }
+        finally { Kernel32Api.CloseHandle(h); }
+        return TryQueryVerifiedExePath(pid, ct) is string path ? (ct, path) : null;
+    }
+
+    public string? TryQueryVerifiedExePath(uint pid, long ct) => Verified(pid, ct, (_, path, _) => path, out _);
     public GovernanceControlState? TryReadCurrentControlState(uint pid, long ct) =>
-        Verified<GovernanceControlState>(pid, ct, (h, path) =>
+        Verified<GovernanceControlState>(pid, ct, (h, _, _) =>
         {
             uint priority = Kernel32Api.GetPriorityClass(h);
             if (priority == 0 || !Kernel32Api.GetProcessAffinityMask(h, out var mask, out var sysMask)) return null;
@@ -194,7 +218,7 @@ public sealed class GovernanceControlAdapter : IGovernanceControlAdapter
         }, out _);
 
     public ControlActionResult Apply(uint pid, long ct, GovernanceCommand command) =>
-        Verified<ControlActionResult>(pid, ct, (h, path) =>
+        Verified<ControlActionResult>(pid, ct, (h, path, integrity) =>
         {
             string name = Path.GetFileName(path);
             var c = _controller;
@@ -223,12 +247,16 @@ public sealed class GovernanceControlAdapter : IGovernanceControlAdapter
                 case "gpu_priority":
                     return command.Value is < 0 or > 3 || ProcessClassifier.IsGpuPriorityProtected(pid, name)
                         ? ControlActionResult.Fail("BLOCKED_PROTECTED", 0, "受保护目标或非法 GPU 永久档位")
-                        : c.SetGpuPriority(pid, ct, command.Value, confirmedRealtime: false, displayName: name, requireSameUserMediumIl: true);
+                        : c.SetGpuPriority(pid, ct, command.Value, confirmedRealtime: false, displayName: name, requireAutoGovernanceScope: true);
                 case "sets": return c.SetCpuSets(pid, ct, command.Sets, name, true, true);
                 case "trim_ws": return c.TrimWorkingSet(pid, ct, name, true, true);
                 case "terminate": return c.TerminateProcess(pid, ct, name, true, true);
                 case "restart":
                     if (path != command.Priority || !ProcessGovernanceEngine.SafeExe(path)) return null;
+                    // Relaunch uses a standard-rights token. Never end an administrator process
+                    // that cannot come back with its original rights.
+                    if (integrity > SECURITY_MANDATORY_MEDIUM_RID)
+                        return ControlActionResult.Fail("RESTART_ELEVATED", 0, "无法以原有管理员权限重启，未结束进程");
                     var kill = c.TerminateProcess(pid, ct, name, true, true);
                     return kill.Ok && Kernel32Api.WaitForSingleObject(h, 3000) != 0
                         ? ControlActionResult.Fail("EXIT_UNCONFIRMED", 0, "无法确认退出") : kill;
@@ -252,9 +280,9 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
     private const string Balance = "ProBalance", Limit = "CpuLimiter", WatchOwner = "Watchdog";
     internal const string ScopeElevated = "SCOPE_ELEVATED", ScopeOtherUser = "SCOPE_OTHER_USER",
         ScopeOtherSession = "SCOPE_OTHER_SESSION", ScopeCritical = "SCOPE_CRITICAL",
-        ScopeProtected = "SCOPE_PROTECTED", ScopeDenied = "SCOPE_DENIED";
+        ScopeProtected = "SCOPE_PROTECTED", ScopeDenied = "SCOPE_DENIED", ScopeNeedsAdmin = "SCOPE_NEEDS_ADMIN";
     internal static bool IsScope(string? code) => code is ScopeElevated or ScopeOtherUser or ScopeOtherSession
-        or ScopeCritical or ScopeProtected or ScopeDenied;
+        or ScopeCritical or ScopeProtected or ScopeDenied or ScopeNeedsAdmin;
     // -1: fixed for the lifetime of the process instance. Access stripping and the critical flag
     // can change at run time, so those are re-probed after a long back-off.
     internal const string RepeatedUnverified = "UNVERIFIED_REPEATED";
@@ -263,7 +291,8 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
         code is ScopeDenied or ScopeCritical or RepeatedUnverified ? 600000 : -1;
     internal static string ScopeReason(string code) => code switch
     {
-        ScopeElevated => "目标以管理员或更高完整性级别运行，超出自动治理范围",
+        ScopeElevated => "目标以 SYSTEM 或更高完整性级别运行，超出自动治理范围",
+        ScopeNeedsAdmin => "核鉴未以管理员身份运行，无法调整管理员进程",
         ScopeOtherUser => "目标属于其他用户或系统账户，超出自动治理范围",
         ScopeOtherSession => "目标运行在其他会话（如系统服务），超出自动治理范围",
         ScopeCritical => "目标是系统关键进程",
@@ -300,6 +329,9 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
         public int Slot = -1;
         public string? AppliedRuleId, WatchdogIoRuleId;
         public ulong? AppliedHardAffinityMask;
+        public uint[]? AppliedSets;
+        public long Born, CalibrateAfter;
+        public bool CalibrateStopped;
         // Instance-level scope gate result (SCOPE_*) and when it may be re-probed.
         public string? Scope;
         public long ScopeRetry;
@@ -331,6 +363,11 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
     private readonly Dictionary<string, Budget> _budgets = new();
     private readonly HashSet<string> _conflicts = new();
     private readonly Dictionary<(Key, string), GovernanceRestraintRecord> _active = new();
+    // CoreSpec's own WebView2 tree (pid -> createTime), seeded with this process. The telemetry
+    // owner flag lags behind new children; this closure keeps rules off our own UI processes.
+    private Dictionary<uint, long> _owned = new() { [(uint)Environment.ProcessId] = 0 };
+    private const string WebViewImage = "msedgewebview2.exe";
+    private static readonly int[] FastRetryMs = { 250, 500, 1000, 2000 };
 
     public ProcessGovernanceEngine(ProcessController controller, CpuTopology topology, GovernanceConfig config,
         GovernanceRecoveryLedger? ledger = null, GovernanceActionLog? log = null,
@@ -556,7 +593,10 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
         var alive = frame.Processes.Select(Id).ToHashSet();
         foreach (var key in _active.Keys.Where(k => !alive.Contains(k.Item1)).ToArray())
             Forget(_active[key]);
-        foreach (var key in _targets.Keys.Where(k => !alive.Contains(k)).ToArray()) _targets.Remove(key);
+        // Keep targets created by a start event that this (older) snapshot does not list yet.
+        foreach (var key in _targets.Keys.Where(k => !alive.Contains(k) &&
+            !(_targets[k].Born > 0 && now - _targets[k].Born < 5000)).ToArray()) _targets.Remove(key);
+        RefreshOwned(frame.Processes);
 
         var pathNames = _config.Rules.Cast<GovernanceRule>().Concat(_config.CpuLimiterRules).Concat(_config.WatchdogRules)
             .Where(r => r.Enabled && r.MatchMode == "path").Select(r => Path.GetFileName(r.Pattern))
@@ -596,7 +636,7 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
                     prior.Holds.Remove("wr:" + r.Id);
                 }
             }
-            if (!Eligible(p)) continue;
+            if (!Eligible(p) || _owned.ContainsKey(p.Pid)) continue;
             try
             {
                 var state = State(p);
@@ -617,6 +657,7 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
                 }
                 performance |= row.Performance && row.Path != null;
                 Always(row, state, slots.GetValueOrDefault(Id(p), -1), now);
+                if (_config.RecalibrateAffinity) Recalibrate(row, state, now);
                 if (Watch(row, state, counts, now)) continue;
                 LimitCpu(row, state, now);
                 bool pbBackground = PassesForegroundGate(_config.ProBalance.ExcludeForeground, foreground, p.Pid);
@@ -749,6 +790,11 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
             return false;
         }
         void Set(GovernanceCommand command) => ok &= Run(command, out _);
+        void SetSets(uint[] sets)
+        {
+            ok &= Run(new("sets", Sets: sets), out bool applied);
+            if (applied) target.AppliedSets = sets;
+        }
         if (r.EcoMode is bool eco) Set(new("eco", Value: eco ? 1 : 0));
         if (r.CpuPriority != null) Set(new("priority", r.CpuPriority));
         if (r.MemoryPriority is int memory) Set(new("memory", Value: memory));
@@ -766,14 +812,14 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
         {
             var groups = _instanceSets.Value;
             var sets = groups.Length == 0 ? Array.Empty<uint>() : groups[slot % groups.Length];
-            if (sets.Length > 0) Set(new("sets", Sets: sets));
+            if (sets.Length > 0) SetSets(sets);
             else _log.Record("Always", p.Name, p.Pid, r.Id, "sets", "SKIPPED", groups.Length == 0
                 ? "多实例均衡：无法确认物理核分组" : "多实例均衡：目标物理核的 CPU Set ID 缺失或重复");
         }
         else if (r.CpuSetMode != "none")
         {
             var sets = RuleSets(r);
-            if (sets.Length > 0) Set(new("sets", Sets: sets));
+            if (sets.Length > 0) SetSets(sets);
             else _log.Record("Always", p.Name, p.Pid, r.Id, "sets", "SKIPPED", "无法完整匹配规则指定的 CPU Sets");
         }
         // Some instances never pass identity checks (e.g. minimal processes without an image path).
@@ -782,6 +828,113 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
         else if (anyUnverified && ++target.Unverified >= RepeatedUnverifiedRounds)
             MarkScope(p, target, r.Id, RepeatedUnverified, now);
         if (ok && !(r.IoPriority.HasValue && watchIoActive)) { target.Revision = _revision; target.Slot = slot; target.Retry = 0; }
+    }
+
+    private static bool IsOwnedChild(string name, uint parent, long ct, Dictionary<uint, long> owned) =>
+        name.Equals(WebViewImage, StringComparison.OrdinalIgnoreCase) &&
+        owned.TryGetValue(parent, out long parentCt) && parentCt <= ct;
+
+    private void RefreshOwned(IReadOnlyList<ProcessEntry> rows)
+    {
+        var next = new Dictionary<uint, long> { [(uint)Environment.ProcessId] = 0 };
+        foreach (var p in rows)
+            if (p.IsSelfOrOwned || (_owned.TryGetValue(p.Pid, out long ct) && ct == p.CreateTime)) next[p.Pid] = p.CreateTime;
+        for (bool grew = true; grew;)
+        {
+            grew = false;
+            foreach (var p in rows)
+                if (!next.ContainsKey(p.Pid) && IsOwnedChild(p.Name, p.ParentPid, p.CreateTime, next))
+                { next[p.Pid] = p.CreateTime; grew = true; }
+        }
+        _owned = next;
+    }
+
+    /// <summary>
+    /// Start-event fast path: applies the first matching permanent rule to a process within
+    /// milliseconds of creation, before late-start protections can lock it. The process is
+    /// re-identified and goes through the same eligibility and scope checks as a frame.
+    /// </summary>
+    public void OnProcessStarted(uint pid, uint parentPid)
+    {
+        lock (_writer)
+        {
+            if (_queue == null || !_config.MasterEnabled) return;
+            try { StartFast(pid, parentPid, 0, 0); }
+            catch (Exception ex) { Error("start", ex); }
+        }
+    }
+
+    private void StartFast(uint pid, uint parent, long expectedCt, int attempt)
+    {
+        if (!Fresh(_lastTime) || !_config.Rules.Any(r => r.Enabled)) return;
+        long now = _clock();
+        var id = _control.TryIdentifyNewProcess(pid);
+        // Out-of-scope or already gone: the regular frame path classifies it.
+        if (id is not (long ct, string path)) return;
+        if (expectedCt != 0 && ct != expectedCt) return; // PID reused
+        if (DateTime.UtcNow - DateTime.FromFileTimeUtc(ct) > TimeSpan.FromSeconds(10)) return;
+        string name = Path.GetFileName(path);
+        if (IsOwnedChild(name, parent, ct, _owned)) { _owned[pid] = ct; return; }
+        var p = new ProcessEntry($"{pid}:{ct}", pid, parent, ct, name, name, "app", "L0", false, false, false, false,
+            0, null, 0, 0, 0, 0, null, false, 0, 0, 0, 0, 0, 0, "", "", "", "", path, "", Array.Empty<double>());
+        if (!Eligible(p)) return;
+        var row = Resolve(p, true);
+        // Instance limits, bans and per-instance balancing need the full process list.
+        if (row.Rules.Length == 0 || row.Conflict || row.Rules[0].InstanceBalance) return;
+        var target = State(p);
+        if (target.Born == 0) target.Born = now;
+        if (target.Revision == _revision || SkippedScope(target, now)) return;
+        target.Retry = 0;
+        // The repeated-UNVERIFIED threshold is tuned to 2 s frames; fast retries do not count.
+        int unverified = target.Unverified;
+        Always(row, target, -1, now);
+        if (target.Revision != _revision) target.Unverified = unverified;
+        if (target.Revision != _revision && target.Scope == null && attempt < FastRetryMs.Length)
+            ScheduleFastRetry(pid, parent, ct, attempt);
+    }
+
+    private void ScheduleFastRetry(uint pid, uint parent, long ct, int attempt)
+    {
+        long revision = _revision;
+        _ = Task.Delay(FastRetryMs[attempt]).ContinueWith(_ =>
+        {
+            lock (_writer)
+            {
+                if (_queue == null || _revision != revision || !_config.MasterEnabled) return;
+                try { StartFast(pid, parent, ct, attempt + 1); }
+                catch (Exception ex) { Error("start", ex); }
+            }
+        }, TaskScheduler.Default);
+    }
+
+    // Optional: every 60 s re-check hard affinity / CPU Sets written by a permanent rule and
+    // re-apply once when reverted. Temporary controls own the attribute while active.
+    private void Recalibrate(Candidate row, Target t, long now)
+    {
+        if (t.Revision != _revision || t.CalibrateStopped || row.Rules.Length == 0 ||
+            (t.AppliedHardAffinityMask is null && t.AppliedSets is null)) return;
+        if (t.CalibrateAfter == 0) { t.CalibrateAfter = now + 60000; return; }
+        if (now < t.CalibrateAfter) return;
+        t.CalibrateAfter = now + 60000;
+        var p = row.Process;
+        var key = Id(p);
+        if (_active.ContainsKey((key, Balance)) || _active.ContainsKey((key, Limit)) || _active.ContainsKey((key, WatchOwner))) return;
+        var cur = _control.TryReadCurrentControlState(p.Pid, p.CreateTime);
+        if (cur == null) return;
+        var r = row.Rules[0];
+        void Fix(GovernanceCommand command)
+        {
+            if (t.CalibrateStopped || t.Denied.Contains(command.Action)) return;
+            if (Execute(p, "Always", r.Id, command, out var code, quietScope: true)) return;
+            if (code != "ACCESS_DENIED" && !IsScope(code)) return; // transient: try next round
+            t.CalibrateStopped = true;
+            _log.Record("Always", p.Name, p.Pid, r.Id, command.Action, "SKIPPED", IsScope(code)
+                ? $"{ScopeReason(code!)}；已停止运行中校准"
+                : "设置被改回后无法重新写入（进程可能已锁定），保留现状并停止校准");
+        }
+        if (t.AppliedHardAffinityMask is ulong mask && cur.AffinityMask != mask)
+            Fix(new("affinity", Mask: mask, Group: r.AffinityGroup));
+        if (t.AppliedSets is uint[] sets && !Same(cur.CpuSetIds, sets)) Fix(new("sets", Sets: sets));
     }
 
     private void Suppress(GovernanceRule r, string name, uint pid)
@@ -869,7 +1022,8 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
                         _log.Record("Watchdog", p.Name, p.Pid, rule.Id, rule.Action, "SKIPPED", "属性正在临时调控");
                         break;
                     }
-                    Execute(p, "Watchdog", rule.Id, cmd);
+                    // A watchdog CPU Sets write takes over the attribute; calibration must not undo it.
+                    if (Execute(p, "Watchdog", rule.Id, cmd) && cmd.Action == "sets") state.CalibrateStopped = true;
                     if (cmd.Action == "suspend") return true;
                     break;
             }

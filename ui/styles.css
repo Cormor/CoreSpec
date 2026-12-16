@@ -4666,3 +4666,33 @@ button.gpu-proc-readonly.tool-btn { color: var(--text); }
 #govRulesTable tbody tr.gov-dragging { opacity: .45; }
 #govRulesTable tbody tr.gov-drop-before > td { box-shadow: inset 0 2px 0 var(--accent, #3b82f6); }
 #govRulesTable tbody tr.gov-drop-after > td { box-shadow: inset 0 -2px 0 var(--accent, #3b82f6); }
+
+/* Feature info badges: C11 quiet icon button opening C30 Tooltip / C10 Popover. */
+.info-tip {
+  --lx-control-height: 22px;
+  flex: none;
+  inline-size: 22px;
+  block-size: 22px;
+  margin-block: -3px;
+  padding: 0;
+  border-radius: var(--radius-pill);
+  color: var(--text-muted);
+  font-weight: 400;
+  vertical-align: middle;
+}
+.info-tip .lx-icon { inline-size: 15px; block-size: 15px; }
+.info-tip:is(:hover, :focus-visible, [aria-expanded="true"]) { color: var(--accent); }
+.gov-field-label, .prio-group-title, .inspect-mode { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+.gov-toggle { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.gov-toggle > .lx-switch { flex: 0 1 auto; min-width: 0; }
+.re-section-label:has(> .info-tip) { display: flex; align-items: center; gap: 4px; }
+.info-tip__panel { max-inline-size: min(22rem, calc(100vw - 32px)); font-size: 12px; line-height: 1.6; }
+.info-tip__title { display: block; margin-block-end: var(--space-1); font-size: 13px; color: var(--text); }
+.info-tip__body { margin: 0; color: var(--text); white-space: normal; }
+.info-tip__tooltip { font-size: 12px; line-height: 1.5; }
+.gov-rule-options { display: grid; gap: 8px; }
+.gov-admin-note { font-size: 12px; line-height: 1.55; white-space: normal; overflow-wrap: anywhere; }
+@media (forced-colors: active) {
+  .info-tip { color: ButtonText; }
+  .info-tip:is(:hover, :focus-visible, [aria-expanded="true"]) { color: Highlight; }
+}

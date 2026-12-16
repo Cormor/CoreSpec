@@ -62,7 +62,7 @@ public sealed partial class ProcessController
     {
         const uint access = NativeConstants.PROCESS_SET_INFORMATION | NativeConstants.PROCESS_QUERY_INFORMATION;
         var error = OpenVerifiedProcess(pid, expectedCreateTime, verifiedName, access, out var handle, out string name,
-            failClosedOnUnknownCritical: true, requireSameUserMediumIl: true, protectGpu: true, useExactAccessMask: true);
+            failClosedOnUnknownCritical: true, requireAutoGovernanceScope: true, protectGpu: true, useExactAccessMask: true);
         if (error != null)
         {
             var reason = error.ErrorCode switch

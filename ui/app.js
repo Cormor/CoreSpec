@@ -2953,6 +2953,7 @@
       state.perProcessNetError = snap.network.perProcessNetError || '';
       if (prevElev !== state.isElevated) {
         updatePrivilegePill();
+        govEl('govAdminSkip').hidden = state.isElevated;
         if (state.isElevated) {
           state.elevationInFlight = false;
           state.serviceRecovery = null;
@@ -4862,6 +4863,7 @@
     inspectionIssue = inspectionLock = '';
     readOnlyOrigin = false;
     destroyDrawerSegs();
+    window.CoreSpecInfoTips?.dismiss(document.getElementById('inspectorDrawer'));
     state.selectedKey = null;
     state.selectedProc = null;
     state.selectedDetail = null;
@@ -5194,8 +5196,11 @@
     if (!inside || document.activeElement !== document.body || !state.selectedKey) return;
     const host = group && document.getElementById(group);
     const candidates = [
+      // A rebuilt info badge returns to its own replacement; otherwise badges
+      // are not priority controls and never take the group's fallback.
+      active.dataset?.info && body.querySelector('.info-tip[data-info="' + CSS.escape(active.dataset.info) + '"]'),
       host && host.querySelector('[data-pending], [aria-checked="true"]'),
-      host && host.querySelector('[tabindex="0"], button:enabled'),
+      host && host.querySelector('[tabindex="0"]:not(.info-tip), button:enabled:not(.info-tip)'),
       cell && document.getElementById(grid)?.querySelector(cell),
       active.id && document.getElementById(active.id),
       active.id === 'btnDrawerCmdElev' && document.getElementById('dtabFiles'),
@@ -5214,6 +5219,7 @@
 
   function renderDrawerBody(sameOwner) {
     destroyDrawerSegs();
+    window.CoreSpecInfoTips?.dismiss(document.getElementById('drawerBody'));
     const body = document.getElementById('drawerBody');
     const p = drawerPresentation(state.selectedProc);
     const d = state.selectedDetail;
@@ -5331,7 +5337,7 @@
           <div class="prio-group" id="drawerIoPrioGroup"></div>
           <div class="prio-group" id="drawerMemPrioGroup"></div>
           <div class="prio-group" id="drawerGpuPrioGroup"></div>
-          <div class="inspect-modes"><span>效率模式 · ${esc(ecoText)}</span><span>动态优先级提升 · ${esc(boostText)}</span></div>
+          <div class="inspect-modes"><span class="inspect-mode">效率模式 · ${esc(ecoText)}<i data-info-slot="drawer.eco"></i></span><span class="inspect-mode">动态优先级提升 · ${esc(boostText)}<i data-info-slot="drawer.boost"></i></span></div>
           <div class="gov-tools">
           <button type="button" class="tool-btn" id="actBoost" ${ctrlDisabled || d?.priorityBoostDisabled == null ? 'disabled' : ''}>切换动态提升</button></div>
         </div>
@@ -5339,6 +5345,10 @@
 
       if (detailOnly) body.querySelector('.kv-grid').remove();
       else patchDrawerRates(p, true);
+      body.querySelectorAll('[data-info-slot]').forEach(slot => {
+        const tip = window.CoreSpecInfoTips?.create(slot.dataset.infoSlot);
+        if (tip) slot.replaceWith(tip); else slot.remove();
+      });
       const priorityCard = document.getElementById('drawerPriorityCard');
       priorityCard.dataset.key = p.key;
       if (guard) {
@@ -7873,7 +7883,7 @@
   const GOV_ACTIONS = { log: '仅记录', trim_ws: '修剪工作集', lower_priority: '降低 CPU 优先级',
     lower_io: '降低 I/O 优先级', ecore_cpusets: '仅 E 核', suspend: '挂起', terminate: '结束', restart: '重启' };
   const gov = {
-    writing: false, revision: 0, master: null, engine: null, editor: null,
+    writing: false, revision: 0, master: null, recalibrate: null, engine: null, editor: null,
     logCategory: '', rulesIndex: [], matches: new WeakMap(), activeSummary: null
   };
 
@@ -7973,6 +7983,9 @@
     setText('govEnabled', g ? String(n) : '—');
     gov.master?.setChecked(Boolean(g?.config.masterEnabled));
     govEl('govMaster').disabled = !g || gov.writing || !live;
+    gov.recalibrate?.setChecked(Boolean(g?.config.recalibrateAffinity));
+    govEl('govRecalibrate').disabled = !g || gov.writing || !live;
+    govEl('govAdminSkip').hidden = Boolean(state.isElevated);
     setText('govMasterStateBadge', !g ? '未连接' : (g.config.masterEnabled ? '运行中' : '待机'));
     const notice = !g ? '治理引擎尚未连接。' : !live ? '回放期间仅可查看当前配置，不能操作实时进程。' :
       !g.config.masterEnabled ? '治理待机 · 配置可保存，开启总开关后才会自动执行。' : '';
@@ -8054,7 +8067,19 @@
       checked ? '治理引擎已开启' : '治理引擎已关闭');
   }
 
+  // Immediate like the master switch: a partial payload, host merges it
+  // under its write lock; failure falls back to the confirmed config.
+  function setGovRecalibrate(checked) {
+    if (!state.governance?.config) {
+      govSummary();
+      return showToast('治理引擎尚未连接', 'warn');
+    }
+    return govWrite('governance.saveConfig', { recalibrateAffinity: Boolean(checked) },
+      checked ? '已开启运行中校准亲和性' : '已关闭运行中校准，只在进程启动时设置');
+  }
+
   function setGovSubTab(tab, opts = {}) {
+    window.LixingComponents?.closePopups?.(document);
     state.govSubTab = GOV_TABS.includes(tab) ? tab : 'overview';
     if (!opts.skipSave) saveWorkspacePatch({ governanceSubTab: state.govSubTab });
     if (state.activeView === 'governance') {
@@ -8089,16 +8114,21 @@
   }
 
   // Use C12 / C19 controls, keeping uncommitted values separate from host pushes.
-  function govFields(root, initial, change = () => {}) {
+  // infoPrefix: CoreSpecInfoTips key group ('pb', 'rule', ...); fields with a
+  // matching entry get a feature info badge beside their single-word name.
+  function govFields(root, initial, change = () => {}, infoPrefix = '') {
     const controls = new Map();
     const values = { ...initial };
     const box = document.createElement('div');
     box.className = 'gov-fields';
     root.append(box);
+    const infoTip = key => infoPrefix ? window.CoreSpecInfoTips?.create(infoPrefix + '.' + key) || null : null;
     function field(key, title, wide) {
       const row = document.createElement('div');
       row.className = 'gov-field' + (wide ? ' gov-wide' : '');
-      row.innerHTML = '<span>' + esc(title) + '</span>';
+      row.innerHTML = '<span class="gov-field-label">' + esc(title) + '</span>';
+      const tip = infoTip(key);
+      if (tip) row.firstElementChild.append(tip);
       box.append(row);
       return row;
     }
@@ -8131,12 +8161,20 @@
     function toggle(key, title, pinned = false) {
       const btn = document.createElement('button');
       btn.textContent = title;
-      box.append(btn);
+      // The badge sits beside the switch, never inside its hit area.
+      const tip = infoTip(key);
+      let row = btn;
+      if (tip) {
+        row = document.createElement('div');
+        row.className = 'gov-toggle';
+        row.append(btn, tip);
+      }
+      box.append(row);
       const control = new window.LixingComponents.Switch(btn, {
         checked: pinned || Boolean(values[key]), onChange: value => update(key, value)
       });
       btn.disabled = pinned;
-      controls.set(key, { row: btn, control });
+      controls.set(key, { row, control });
       return btn;
     }
     return {
@@ -8240,7 +8278,7 @@
     if (!gov.engine?.base) {
       gov.engine?.fields.forEach(x => x.destroy());
       const engine = gov.engine = { base: config, editRevision: 0, fields: [], syncDirtyBar };
-      function panel(id, title, section) {
+      function panel(id, title, section, infoPrefix) {
         const root = govEl(id);
         root.innerHTML = '<h3 class="card-title">' + title + '</h3>';
         const fields = govFields(root, { excludeForeground: true, ...section }, key => {
@@ -8248,7 +8286,7 @@
           if (key === 'targetPlanGuid') updatePlanChoices();
           if (key === 'excludeForeground' && fields._fgWarn) fields._fgWarn.hidden = fields.values.excludeForeground !== false;
           syncDirtyBar();
-        });
+        }, infoPrefix);
         engine.fields.push(fields);
         fields.toggle('enabled', '启用');
         return fields;
@@ -8263,7 +8301,7 @@
         govEl(rootId).append(warn);
         fields._fgWarn = warn;
       }
-      const pb = engine.pb = panel('govBalance', 'ProBalance · 动态响应保护', config.proBalance);
+      const pb = engine.pb = panel('govBalance', 'ProBalance · 动态响应保护', config.proBalance, 'pb');
       mountExcludeFg(pb, 'govBalance');
       pb.input('cpuTotalThresholdPct', '整机 CPU 触发 %', 1, 100, 'any');
       pb.input('processCpuThresholdPct', '单进程 CPU %', 0.01, 100, 'any');
@@ -8278,7 +8316,7 @@
         <div class="gov-tools"><b>正在抑制</b><button type="button" class="tool-btn" id="govRestore">立即恢复全部</button></div>
         <div id="govRestraints" class="gov-note"></div>`);
       govEl('govRestore').onclick = () => govWrite('governance.restoreProBalanceNow', {}, '已请求条件恢复，请核对剩余抑制及日志');
-      const trim = engine.trim = panel('govTrim', 'SmartTrim · 智能内存修剪', config.smartTrim);
+      const trim = engine.trim = panel('govTrim', 'SmartTrim · 智能内存修剪', config.smartTrim, 'trim');
       mountExcludeFg(trim, 'govTrim');
       trim.input('ramThresholdPct', '物理内存压力 %', 1, 100, 'any');
       trim.input('minWorkingSetMb', '最小工作集 MiB', 1, 16777216);
@@ -8287,7 +8325,7 @@
         <div class="gov-note">立即执行仍受已保存的内存压力阈值、豁免与冷却限制。</div>
         <button type="button" class="tool-btn" id="govRunTrim">立即执行智能修剪</button>`);
       govEl('govRunTrim').onclick = () => govWrite('governance.triggerSmartTrimNow', {});
-      engine.power = panel('govPower', '性能模式 · 电源方案', config.performanceMode);
+      engine.power = panel('govPower', '性能模式 · 电源方案', config.performanceMode, 'power');
       delete engine.power.values.excludeForeground;
       engine.selector = engine.power.select('targetPlanGuid', '本机目标方案', planChoices(), true);
       govEl('govPower').insertAdjacentHTML('beforeend', `
@@ -8528,6 +8566,7 @@
     gov.editor?.fields.destroy();
     gov.editor = null;
     govEl('govEditor').replaceChildren();
+    window.CoreSpecInfoTips?.sweep();
     renderGovernance();
   }
 
@@ -8553,7 +8592,7 @@
     };
     const f = govFields(form, {
       pattern: source?.exePath || '', matchMode: source ? 'path' : 'name', enabled: true, ...defaults[kind], ...old
-    }, sync);
+    }, sync, { Rule: 'rule', Limiter: 'limiter', Watchdog: 'watchdog' }[kind]);
     const v = f.values;
     const cleanups = [];
 
@@ -8614,6 +8653,7 @@
       });
       gpuCtrlEd?.setProtection(govRuleProtection(kind, v));
       if (gpuCtrlEd) cleanups.push(() => gpuCtrlEd.destroy());
+      window.CoreSpecInfoTips?.attach(gpuSlot.querySelector('.re-section-label'), 'rule.gpuPriority');
 
       const affSlot = document.createElement('div');
       affSlot.style.marginTop = '8px';
@@ -8623,6 +8663,7 @@
         onChange: () => setText('govError', '')
       });
       if (affCtrl) cleanups.push(() => affCtrl.destroy());
+      window.CoreSpecInfoTips?.attach(affSlot.querySelector('.re-section-label'), 'rule.affinity');
     } else if (kind === 'Limiter') {
       f.input('cpuThresholdPct', 'CPU 阈值 %', 0.01, 100, 'any');
       f.input('triggerSeconds', '触发秒数', 1);
@@ -8794,6 +8835,10 @@
       ['processName', '目标进程', 164, 98, [220, 328]], ['action', '动作', 158, 88],
       ['outcome', '结果', 132, 92], ['detail', '详情', 232, 120, [410, 552]]], renderGovLogs);
     gov.master = new window.LixingComponents.Switch(govEl('govMaster'), { onChange: setGovMaster });
+    gov.recalibrate = new window.LixingComponents.Switch(govEl('govRecalibrate'), { onChange: setGovRecalibrate });
+    const masterTip = window.CoreSpecInfoTips?.create('gov.master');
+    if (masterTip) govEl('govMaster').after(masterTip);
+    window.CoreSpecInfoTips?.attach(govEl('govRecalibrateRow'), 'gov.recalibrate');
     new window.LixingComponents.Select(govEl('govCategory'), {
       label: '日志类别', value: '',
       options: ['', 'ProBalance', 'Rule', 'CpuLimiter', 'Watchdog', 'SmartTrim', 'PowerPlan', 'Manual', 'Conflict']
@@ -9134,13 +9179,19 @@
     const lbl = document.createElement('strong');
     lbl.style.color = 'var(--text)';
     lbl.textContent = title;
+    // Badge shares the title cell so copy-out keeps "title：readback".
+    const titleCell = document.createElement('span');
+    titleCell.className = 'prio-group-title';
+    titleCell.append(lbl);
+    const infoKey = { drawerCpuPrioGroup: 'drawer.cpu', drawerIoPrioGroup: 'drawer.io', drawerMemPrioGroup: 'drawer.memory', drawerGpuPrioGroup: 'drawer.gpu' }[host.id];
+    if (infoKey) window.CoreSpecInfoTips?.attach(titleCell, infoKey);
     const rb = document.createElement('span');
     rb.className = 'mono';
     rb.textContent = readback;
     const status = document.createElement('span');
     status.className = 'prio-status';
     status.setAttribute('role', 'status');
-    head.append(lbl, status, rb);
+    head.append(titleCell, status, rb);
     host.append(head);
     let inst = null;
     host.classList.toggle('inspect-readback', locked);

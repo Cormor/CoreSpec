@@ -34,6 +34,8 @@ public sealed partial class GovernanceEngineTests : IDisposable
         public Action? BeforeWrite;
         public readonly Dictionary<uint, string> Codes = new();
         public readonly HashSet<string> DeniedActions = new();
+        public (long CreateTime, string Path)? NewProcess;
+        public (long CreateTime, string Path)? TryIdentifyNewProcess(uint pid) => NewProcess;
         public uint GetForegroundProcessId() => ForegroundPid;
         public bool HasExited(uint pid, long ct) => Exited.Contains(pid);
         public string TryQueryVerifiedExePath(uint pid, long ct) => Path;

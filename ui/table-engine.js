@@ -325,11 +325,15 @@
       }
     }
 
-    function hasOpenPopup() {
+    function hasPortalPopup() {
       if (activeFloating && activeFloating.el && document.contains(activeFloating.el)) return true;
       if (document.querySelector('.portal-popover, .portal-menu')) return true;
       const openSelect = document.querySelector('.lx-listbox:not([hidden])');
       return Boolean(openSelect);
+    }
+
+    function hasOpenPopup() {
+      return hasPortalPopup() || Boolean(document.querySelector('.lx-popover:not([hidden])'));
     }
 
     function visibleTrigger(target) {
@@ -664,13 +668,13 @@
     // Layout changes invalidate positioning. A queued scroll from the old
     // view can arrive *after* a new popup opens; only a moved anchor matters.
     window.addEventListener('resize', () => {
-      if (hasOpenPopup()) closeAllPopups({ restoreFocus: false });
+      if (hasPortalPopup()) closeAllPopups({ restoreFocus: false });
       else hideTooltip();
     });
 
     document.addEventListener('scroll', (e) => {
       const target = e.target;
-      if (target && target.closest && target.closest('.portal-popover, .portal-menu, .lx-listbox')) {
+      if (target && target.closest && target.closest('.portal-popover, .portal-menu, .lx-listbox, .lx-popover')) {
         return;
       }
       if (activeFloating?.triggerEl?.isConnected && activeFloating.triggerRect) {
@@ -679,7 +683,7 @@
         const rect = triggerEl.getBoundingClientRect();
         if (rect.width && rect.height && rect.left === triggerRect.left && rect.top === triggerRect.top) return;
       }
-      if (hasOpenPopup()) closeAllPopups({ restoreFocus: false });
+      if (hasPortalPopup()) closeAllPopups({ restoreFocus: false });
       else hideTooltip();
     }, true);
 

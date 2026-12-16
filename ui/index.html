@@ -798,6 +798,16 @@
               <button type="button" class="tool-btn primary" data-new-rule="Rule">+ 新建进程规则</button>
             </div>
             <div class="card-sub">同一进程命中多条规则时，「优先级」数字小（靠前）的规则优先生效；可拖动行或用 ↑ ↓ 调整。启用治理引擎后自动应用。</div>
+            <div class="gov-rule-options" id="govRuleOptions">
+              <div class="gov-toggle" id="govRecalibrateRow">
+                <button type="button" id="govRecalibrate" class="lx-button lx-switch" role="switch" aria-checked="false" data-lx-component="C19" disabled>
+                  <span>运行中校准亲和性</span><span class="lx-switch__track" aria-hidden="true"></span>
+                </button>
+              </div>
+              <div class="lx-status gov-admin-note" id="govAdminNote" data-tone="info" role="note" data-lx-component="C08">
+                <span>核鉴以管理员身份运行时，永久规则及自动治理也会调整你以管理员运行的程序（含带反作弊的游戏），后果请自行判断。规则文件位于用户目录，其他普通权限程序改写它，同样可能让核鉴调整、结束或挂起你的管理员进程。<span id="govAdminSkip">当前未以管理员运行，管理员进程会被跳过。</span></span>
+              </div>
+            </div>
             <div class="table-scroll lx-table-scroll" id="govRulesScroll">
               <table class="proc-table lx-table lx-table--sticky lx-table--compact" id="govRulesTable" data-table-id="govRules" aria-label="永久进程规则">
                 <colgroup><col class="col-filler"></colgroup>
@@ -1059,7 +1069,7 @@
       <section class="view-section" id="view-about">
         <div class="card getting-started">
           <div class="card-head">
-            <div class="card-title">核鉴 · CoreSpec <span class="tag info mono" id="aboutVersionTag">v2.3.2</span></div>
+            <div class="card-title">核鉴 · CoreSpec <span class="tag info mono" id="aboutVersionTag">v2.4.0</span></div>
             <button type="button" class="tool-btn" id="aboutKeys" aria-haspopup="dialog" aria-controls="shortcutDialog">快捷键 <kbd>?</kbd></button>
           </div>
           <div class="guide-paths">
@@ -1110,7 +1120,7 @@
           <div class="card-head">
             <div class="about-update-title-group">
               <div class="card-title">版本与检查更新</div>
-              <span class="tag info mono" id="aboutUpdateVersionTag">v2.3.2</span>
+              <span class="tag info mono" id="aboutUpdateVersionTag">v2.4.0</span>
               <span class="tag mono about-cert-tag" id="aboutCertFingerprintTag" title="内置发布证书 SHA-256 指纹：18433d307b60c6962508c20e35e36206851bf69e2683a24fa43b2ec689ae69ca">证书指纹 18433d30…ae69ca</span>
             </div>
             <div class="card-head-actions">
@@ -1407,6 +1417,7 @@
   <script src="modules/process-actions.js"></script>
   <script src="modules/suspended-list.js"></script>
   <script src="modules/update-session.js"></script>
+  <script src="modules/info-tips.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

@@ -12,6 +12,7 @@ public static class NativeConstants
     public const int TokenSessionId = 12;
     public const int TokenIntegrityLevel = 25;
     public const uint SECURITY_MANDATORY_MEDIUM_RID = 0x2000u;
+    public const uint SECURITY_MANDATORY_HIGH_RID = 0x3000u;
     public const uint WM_QUIT = 0x0012u;
     public const uint PM_NOREMOVE = 0;
     public const uint CREATE_NO_WINDOW = 0x08000000;

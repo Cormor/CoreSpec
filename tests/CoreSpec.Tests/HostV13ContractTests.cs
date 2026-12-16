@@ -862,11 +862,11 @@ public sealed partial class HostV13ContractTests
         await Task.Delay(250);
         fx.Engine.SampleOnce(forceProcessScan: true);
 
-        // 1. ui.ready returns appVersion 2.3.2 and MinimizeToTrayOnClose=true
+        // 1. ui.ready returns appVersion 2.4.0 and MinimizeToTrayOnClose=true
         var readyReply = await fx.InvokeAsync("ui.ready");
         Assert.True(readyReply.GetProperty("ok").GetBoolean());
         var readyData = readyReply.GetProperty("data");
-        Assert.Equal("2.3.2", readyData.GetProperty("appVersion").GetString());
+        Assert.Equal("2.4.0", readyData.GetProperty("appVersion").GetString());
         Assert.Equal("NOT_INITIALIZED", (await fx.InvokeAsync("governance.getState")).GetProperty("errorCode").GetString());
         Assert.True(readyData.GetProperty("settings").GetProperty("minimizeToTrayOnClose").GetBoolean());
 
@@ -1252,7 +1252,7 @@ public sealed partial class HostV13ContractTests
             target.RootCreateTime,
             "CoreSpec.TestTarget.exe",
             failClosed: true,
-            requireSameUserMediumIl: false);
+            requireAutoGovernanceScope: false);
         Assert.True(suspendRes.Ok, suspendRes.Message);
 
         // Querying suspendedLedger while paused must NOT purge the entry based on stale paused frame
@@ -1274,21 +1274,10 @@ public sealed partial class HostV13ContractTests
         Assert.Single(postItems.EnumerateArray());
         Assert.Equal(target.RootPid, postItems[0].GetProperty("pid").GetUInt32());
 
-        // Safe auto-exit resume path with strict cross-IL guardrails:
-        // - under Medium IL: resumes same-user Medium-IL target and clears ledger
-        // - under High IL: blocks High-IL target across the cross-IL trust boundary (B-02)
-        var strictResume = fx.ProcessCtrl.ResumeAllFromLedger(failClosed: true, requireSameUserMediumIl: true);
-        if (TokenPrivilegeHelper.IsCurrentProcessElevated())
-        {
-            Assert.False(strictResume.Ok);
-            Assert.Equal("PARTIAL_RESUME", strictResume.ErrorCode);
-            var manualResume = fx.ProcessCtrl.ResumeAllFromLedger();
-            Assert.True(manualResume.Ok, manualResume.Message);
-        }
-        else
-        {
-            Assert.True(strictResume.Ok, strictResume.Message);
-        }
+        // Safe auto-exit resume path: the automatic scope covers same-user, same-session
+        // targets up to High integrity (2.4.0), so an elevated run resumes its High child too.
+        var strictResume = fx.ProcessCtrl.ResumeAllFromLedger(failClosed: true, requireAutoGovernanceScope: true);
+        Assert.True(strictResume.Ok, strictResume.Message);
         Assert.Empty(fx.ProcessCtrl.GetAliveSuspendedLedger(null));
     }
 

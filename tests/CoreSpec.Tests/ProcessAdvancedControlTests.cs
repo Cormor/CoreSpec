@@ -161,19 +161,13 @@ public sealed class ProcessAdvancedControlTests
                     var initial = ProcessMetadataCache.QueryMemoryPriority(h);
                     Assert.NotNull(initial);
                     Rejected(controller.SetMemoryPriority(pid, ct + 1, 2, failClosed: true,
-                        requireSameUserMediumIl: true), "PID_REUSED");
+                        requireAutoGovernanceScope: true), "PID_REUSED");
                     Assert.Equal(initial, ProcessMetadataCache.QueryMemoryPriority(h));
-                    var result = controller.SetMemoryPriority(pid, ct, 2, failClosed: true, requireSameUserMediumIl: true);
-                    if (TokenPrivilegeHelper.IsCurrentProcessElevated())
-                    {
-                        Rejected(result, "BLOCKED_CROSS_IL_BOUNDARY");
-                        Assert.Equal(initial, ProcessMetadataCache.QueryMemoryPriority(h));
-                    }
-                    else
-                    {
-                        Verified(result);
-                        Assert.Equal(2, ProcessMetadataCache.QueryMemoryPriority(h));
-                    }
+                    var result = controller.SetMemoryPriority(pid, ct, 2, failClosed: true, requireAutoGovernanceScope: true);
+                    // Same-user, same-session targets up to High integrity are in automatic scope
+                    // (an elevated test run spawns a High child), so the write goes through.
+                    Verified(result);
+                    Assert.Equal(2, ProcessMetadataCache.QueryMemoryPriority(h));
                     break;
                 default: throw new ArgumentOutOfRangeException(nameof(operation));
             }

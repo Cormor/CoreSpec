@@ -15,6 +15,7 @@ public sealed partial class GovernanceEngineTests
     [InlineData("SCOPE_OTHER_USER", -1L)]
     [InlineData("SCOPE_OTHER_SESSION", -1L)]
     [InlineData("SCOPE_PROTECTED", -1L)]
+    [InlineData("SCOPE_NEEDS_ADMIN", -1L)]
     [InlineData("SCOPE_DENIED", 600000L)]
     [InlineData("SCOPE_CRITICAL", 600000L)]
     public void ScopeCodesMapToFixedOrLongReprobe(string code, long delay)

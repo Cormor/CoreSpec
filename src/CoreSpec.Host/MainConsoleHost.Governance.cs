@@ -105,6 +105,7 @@ public sealed partial class MainConsoleHost
         var next = current with { };
         bool touched = false;
         if (GetOptionalBool(body, "masterEnabled") is bool m) { next = next with { MasterEnabled = m }; touched = true; }
+        if (GetOptionalBool(body, "recalibrateAffinity") is bool rc) { next = next with { RecalibrateAffinity = rc }; touched = true; }
         if (body.TryGetProperty("proBalance", out var pb) && pb.ValueKind == JsonValueKind.Object)
         {
             next = next with { ProBalance = MergeEngineFields(current.ProBalance, pb) };

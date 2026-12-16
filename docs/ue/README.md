@@ -10,7 +10,7 @@
 
 - **读数可用性**：磁盘、物理网络、环回和各进程的时间基线相互独立。缺测和真实空闲的显示、历史比较与兼容规则见[采样口径](telemetry-and-metrics.md)。
 
-- **版本**：`v2.3.2`（PE `2.3.2.0`）
+- **版本**：`v2.4.0`（PE `2.4.0.0`）
 - **交付**：Windows 10 / 11 x64 单文件 `CoreSpec.exe`，WinForms、`net6.0-windows`、`WinExe`。应用内置 .NET 运行时 6.0.36，主控台需要 WebView2 Runtime。项目仍以 .NET 6 为目标；[该运行时已结束上游支持](https://dotnet.microsoft.com/en-us/platform/support/policy/dotnet-core)，维护时不能把锁定补丁当作持续的安全更新。
 - **按需分层**：托盘和原生快览不创建浏览器。主控台按需加载内嵌页面，默认软件绘制；不把启动参数等同于任意设备上的显存读数。普通权限下的 NVIDIA 传感器按需在同一 EXE 的独立进程里运行。真实常驻、显卡采样退场和打开 WebView2 后的开销分开记录，判据见[生命周期与构建](tray-and-lifecycle.md)。
 - **2.1 交互与兼容性**：从[快览与关窗防丢](tray-and-lifecycle.md)进入[主控台查找、对照和草稿](main-console-and-viz.md)；[整机与分组采样](telemetry-and-metrics.md)区分空闲、缺测和恢复，直接约束[动态选核及治理](process-governance-and-rules.md)的判定。
@@ -30,7 +30,7 @@
 | [L0 托盘、L1 原生 HUD 与 L2 生命周期](tray-and-lifecycle.md) | 单实例 Mutex+NamedPipe、跨 IL 全现场交接、手动请求提权偏好（初始关闭）、L0 4 样式动态托盘、`TaskbarCreated` UIPI 放行、L1 原生无焦点 HUD、L2 WebView2 状态机、软件/硬件绘制状态核查、默认关窗恢复、冷态与硬件采样退场 `--self-bench=35 --warm-exit`、`corespec.localhost` 安全桥与非重入 `dialog.pickExecutable` | `src/CoreSpec.Host/` |
 | [L2 3D 光学主控台与人因交互](main-console-and-viz.md) | `LixingComponents 0.3.3`（C34/C20/C21/C38）、按需微动效、快速定位、负载对照、全景四象限显卡与 6 列紧凑粘性磁盘表、900px 单屏显卡专页、全站单滚动容器粘性表、抽屉独立网络/服务页签与四组 C20 优先级、全宽启动与服务双页签、治理顶部粘性操作栏、CPU 拓扑亲和力矩阵、C21 智能目标选择器与 5 列「状态—关联影响矩阵」 | `ui/`、`ui/modules/` |
 | [进程控制护栏、启动项、服务与开机自启](process-control-and-governance.md) | 单句柄 `(pid, createTime)` 绑定、Fail-Closed L3+`IsProcessCritical`+`dwm.exe`+`audiodg.exe` 保护锁、非嵌套线程模拟令牌 `RunWithThreadPrivilege<T>`、WDDM GPU 优先级（`InspectGpuPriorityCapability`/`SetGpuPriority`）、多组硬亲和与原生 `CpuSetIds`、`WinVerifyTrust` 启动项与服务（`ServiceDll`）元数据与三态自启 | `src/CoreSpec.Control/` |
-| [进程持续治理引擎、持久化规则与动作审计](process-governance-and-rules.md) | 锁外单写者治理通道、引擎草稿逐字段合并、跨权限 Medium-IL 信任边界、持久化 Always 规则（含 `GpuPriority 0..3` 硬锁、规范化 `0x` Hex 亲和力与 `ReloadConfig` 硬切软恢复）、ProBalance/SmartTrim 真实 `ExcludeForeground`、CPU Limiter、Watchdog I/O 5s 自动恢复闭环、单属性独占 `(pid, createTime, 未释放受控属性)` 账本与审计日志 | `src/CoreSpec.Control/` |
+| [进程持续治理引擎、持久化规则与动作审计](process-governance-and-rules.md) | 锁外单写者治理通道、引擎草稿逐字段合并、自动治理目标边界（同用户同会话、≤ High，含启动瞬间应用与可选运行中校准）、持久化 Always 规则（含 `GpuPriority 0..3` 硬锁、规范化 `0x` Hex 亲和力与 `ReloadConfig` 硬切软恢复）、ProBalance/SmartTrim 真实 `ExcludeForeground`、CPU Limiter、Watchdog I/O 5s 自动恢复闭环、单属性独占 `(pid, createTime, 未释放受控属性)` 账本与审计日志 | `src/CoreSpec.Control/` |
 
 ## 前端复现
 

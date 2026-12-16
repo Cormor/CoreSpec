@@ -20,9 +20,11 @@
 
 - **默认关闭保卫 Tier-0 极省红线**：首次安装或默认配置下 `GovernanceConfig.MasterEnabled = false`，`SystemTelemetryEngine` 保持原 Tier-0 零全进程遍历（`--self-bench=35` 实测 `< 0.10% CPU`、真实私有工作集 `< 45 MB`、`0` WebView2、`gdiDelta == 0 && userDelta == 0`）。用户启用治理后，与 `SystemTelemetryEngine` 共享单次 `NtQuerySystemInformation(5)` 快照（Tier-0 后台治理节拍 `2000ms`），零 WebView2 唤醒、零 GPU 占用。
 - **锁外不可变快照 + 单写者异步队列**：`SystemTelemetryEngine` 在释放 `_sampleLock` 与 `_procScanLock` 之后才触发 `GovernanceSnapshotCaptured(GovernanceInputSnapshot)`；`ProcessGovernanceEngine` 通过 `Channel.CreateBounded<GovernanceInputSnapshot>(capacity: 1, DropOldest, SingleReader: true)` 异步消费，仅接受 `Seq > _lastSeq && IsCompleteProcessScan && (clockMs - TimestampMs <= 5000)` 的有序完整帧；遇帧断档 `> 5000ms` 自动重置持续计时器，杜绝休眠唤醒或截断快照导致的误判。
-- **跨权限防提权铁壁（Medium-IL 信任边界）**：
+- **自动治理目标边界（2.4.0 起覆盖同用户管理员进程）**：
   - 配置文件 `%USERPROFILE%\.lixing\corespec\governance.json` 与恢复账本 `%LOCALAPPDATA%\Lixing\CoreSpec\governance-recovery.json` 在保存与加载两阶段均校验 `HasReparsePointInPath == false` 并全量重验合法性；
-  - 即使以管理员权限运行且启用了 `SeDebugPrivilege`，由用户可写配置文件/恢复账本驱动的**全部自动治理与崩溃恢复动作**均在执行端强制开启 `failClosedOnUnknownCritical = true` 与三要素目标边界核验（在同一已核验句柄校验：① `TokenUser` SID == 当前用户 SID；② `ProcessIdToSessionId` == 当前会话 ID；③ `TokenIntegrityLevel <= SECURITY_MANDATORY_MEDIUM_RID (0x2000)`）；任一校验失败一律 Fail-Closed 拒绝，彻底切断普通权限写配置借高权实例干预 High-IL 或 SYSTEM 进程的提权链；
+  - 由用户可写配置文件/恢复账本驱动的**全部自动治理与崩溃恢复动作**均在执行端强制开启 `failClosedOnUnknownCritical = true` 与三要素目标边界核验（在同一已核验句柄校验：① `TokenUser` SID == 当前用户 SID；② `ProcessIdToSessionId` == 当前会话 ID；③ `TokenIntegrityLevel <= SECURITY_MANDATORY_HIGH_RID (0x3000)`）。即**同一用户、同一会话中以管理员身份运行的程序也在治理范围内**（甲方 2026-12-16 决定：让以管理员运行的游戏按规则用 P 核）；其他用户、其他会话（含会话 0 服务）、SYSTEM 及以上完整性，以及关键进程、静态 L3、保护名单仍一律拒绝。核鉴未以管理员运行时系统不允许写入管理员进程，这类目标记 `SCOPE_NEEDS_ADMIN` 一次后跳过。
+  - **风险告知（界面永久规则区有简短声明）**：规则文件和账本位于用户目录，普通权限程序改写它们，同样能让以管理员运行的核鉴对你的管理员进程调整调度、结束或挂起；对带内核反作弊的游戏施加规则的后果由用户自行判断。核鉴不另设开关或动作白名单（甲方明确不要主动限制）。
+  - 仍保留的正确性约束：降权启动令牌（KeepRunning、看门狗重启拉起）只选取**恰为 Medium** 的同用户令牌，绝不借用管理员令牌；看门狗「重启」遇到完整性高于 Medium 的目标时**不结束进程**，记 `RESTART_ELEVATED`（无法以原权限重启）；核鉴自身映像及其 WebView2 子进程树（按父进程链与创建时间判定）不受任何规则作用。
   - 手动在提权 L2 界面中点击的即时控制仍遵循用户交互权限模型，不受上述自动配置边界限制。
 
 ## 2. 持久化进程规则（Always Rules）与跨规则互斥仲裁
@@ -48,13 +50,21 @@
 - **配置局部合并（`governance.saveConfig`）**：拒空 `{}`，保留完整 `{ config }` 向后兼容，支持局部 `{ masterEnabled }` 或 `{ proBalance, smartTrim, performanceMode }` 在串行写入锁内基于最新持久化对象局部合并，保证顶部即时总开关与三张卡片草稿互不覆写。
   - **同卡也逐字段合并**：托盘、快速命令或宿主更新其他选项时，沿用本地相对上次保存值实际改过的控件，其余跟随新配置，按最新配置重算「已修改」项数。应用时只发确有改动的字段；宿主在写锁内保留同组未提供的值（包括前台豁免与启用状态），允许显式将目标电源方案置为 null。无有效设置字段的空组不触发重载。按下「应用」后新编辑的内容也不能被上一笔成功回复清空。
 - **去重与退避**：按 `(pid, createTime, configRevision)` 记录已应用规则版本，避免周期重复系统调用；连续失败进程进入 `60s` 退避；`Always()` 执行前避让活跃 `"Watchdog"` I/O 抑制记录，防止永久规则覆盖看门狗临时 I/O 降权状态。
-- **控制不了的实例直接跳过（2.3.2）**：自动治理安全门（同用户、同会话、完整性不高于 Medium、非关键进程、非保护名单）只在相应系统查询**成功且比较结果确定不符**时给出实例级结论 `SCOPE_*`；查询失败、进程已退出、PID 复用及控制器复核返回的 `BLOCKED_CROSS_IL_BOUNDARY` 仍按瞬时失败处理，维持 `60s` 退避。
+- **控制不了的实例直接跳过（2.3.2）**：自动治理安全门（同用户、同会话、完整性不高于 High、非关键进程、非保护名单）只在相应系统查询**成功且比较结果确定不符**时给出实例级结论 `SCOPE_*`；查询失败、进程已退出、PID 复用及控制器复核返回的 `BLOCKED_CROSS_IL_BOUNDARY` 仍按瞬时失败处理，维持 `60s` 退避。
   - 适用范围：仅永久规则（Always）以及禁止运行/超出实例上限的终止；看门狗（含 `log`）、CPU 限流、ProBalance、SmartTrim（含手动立即整理）及全部恢复分支不受影响，沿用各自预算与冷却。
-  - `SCOPE_ELEVATED`（管理员/更高完整性）、`SCOPE_OTHER_USER`、`SCOPE_OTHER_SESSION`（如会话 0 服务）、`SCOPE_PROTECTED`：该进程实例存续期间不再尝试。`SCOPE_DENIED`（打开进程或令牌被拒）与 `SCOPE_CRITICAL` 可能在运行期变化，改为 `10` 分钟后静默重探，重探通过即正常应用规则。
+  - `SCOPE_ELEVATED`（SYSTEM 或更高完整性）、`SCOPE_NEEDS_ADMIN`（核鉴未以管理员运行而目标是管理员进程）、`SCOPE_OTHER_USER`、`SCOPE_OTHER_SESSION`（如会话 0 服务）、`SCOPE_PROTECTED`：该进程实例存续期间不再尝试。`SCOPE_DENIED`（打开进程或令牌被拒）与 `SCOPE_CRITICAL` 可能在运行期变化，改为 `10` 分钟后静默重探，重探通过即正常应用规则。
   - 瞬时失败兜底：同一实例连续 `5` 轮永久规则都只得到 `UNVERIFIED`、没有任何一项成功（如 `vmmemWSL` 等没有映像路径的特殊进程），改按 `UNVERIFIED_REPEATED` 每 `10` 分钟重探，首次写 1 条 `SKIPPED`；任一项成功即清零。
   - 首个动作命中 `SCOPE_*` 即停止本轮其余动作，审计只写 **1 条** `SKIPPED`（中文原因及"不再重试 / 10 分钟后重新检查"），不再每分钟写 `FAILED`。通配规则（如 `*`）会让每个此类实例在每个配置版本各留 1 条记录。
   - 安全门通过但单项写入返回 `ACCESS_DENIED`（如反作弊拒绝改亲和性）：该实例后续跳过这一项并写 1 条 `SKIPPED`，其余项照常应用、规则视为已落定；`gpu_priority` 的拒绝码含未知 NTSTATUS 兜底，不按此跳过。
-  - 结论按 `(pid, createTime)` 保存在内存：进程退出即清除；保存或调整规则（`ReloadConfig`）后所有实例重新检查一次；同名新实例各自检查。判据本身不放宽，CoreSpec 不为此提权。
+  - 结论按 `(pid, createTime)` 保存在内存：进程退出即清除；保存或调整规则（`ReloadConfig`）后所有实例重新检查一次；同名新实例各自检查。CoreSpec 不为此自行提权。
+- **启动瞬间应用（2.4.0）**：核鉴以管理员运行、治理已开启且有启用的永久规则时，开一个私有实时 ETW 会话 `CoreSpec_GovProcStart_v1_<用户 SID>`（`EVENT_TRACE_SYSTEM_LOGGER_MODE` + `EVENT_TRACE_FLAG_PROCESS`，100ms 毫秒刷新），解析经典 Process 事件类 opcode 1（Start）中的新进程 PID 与父 PID。不用 `Microsoft-Windows-Kernel-Process`：实测它在本机不向用户会话投递 ProcessStart（全关键字抓取只有线程/映像事件）。事件到达后在治理单写者锁内按 `(pid, createTime)` 重新核验身份与路径，并走与 2 秒轮询完全相同的匹配、资格与目标边界，几十毫秒内应用首条匹配的永久规则，赶在游戏启动后期被反作弊锁定之前。
+  - 只处理创建不足 `10s` 的进程；含禁止运行、实例上限或多实例均衡的规则仍交给轮询（需要完整进程列表）。
+  - 首次失败（非 `SCOPE_*`、非单项拒绝）在 `250/500/1000/2000ms` 快速重试，最多 4 次，之后回到常规退避。单项 `ACCESS_DENIED` 照旧永久跳过该项，不在重试中反复打开句柄。
+  - 会话名带用户 SID，同名残留只可能是本用户上次异常退出留下的，停止后接管一次；仍失败或运行中被外部停止时记一条日志，回落 2 秒轮询。普通权限运行、治理关闭或没有启用规则时不开会话。
+  - 事件回调在治理单写者锁内同步执行；帧处理过长导致实时缓冲溢出丢事件时，由 2 秒轮询兜底。
+  - 看门狗「E 核 CPU Sets」成功写入后，该实例停止运行中校准，避免两者来回覆盖。
+  - 事件先于下一帧快照到达时，新目标保留 `5s` 不被旧快照清除，避免重复应用。
+- **运行中校准（可选，默认关）**：`GovernanceConfig.RecalibrateAffinity`。关闭时永久规则对每个进程实例只在首次成功时施加一次。开启后，对已由永久规则成功写入硬亲和性或 CPU Sets 的实例，首次施加 `60s` 后起每 `60s` 只读回读一次；被改回就重设一次；重设失败（进程已锁定或超出范围）写 1 条 `SKIPPED` 并停止该实例校准，保留现状。该实例有 ProBalance、CPU 限流或看门狗临时调控在生效时跳过本轮，不与临时调控争夺同一属性。
 - **跨规则统一目标级互斥**：按实际目标进程名/路径做全规则统一仲裁——只要任意已启用规则或 Watchdog 对该目标具备终止类动作（`Disallowed == true`、`MaxInstances > 0` 或任意 `Watchdog.Action == "terminate"` 命中该目标），即跨全部规则自动屏蔽该目标的 `KeepRunning` 与 `Watchdog.restart` 并记录 `CONFLICT_SUPPRESSED` 审计日志，杜绝交叉杀拉死循环。
 
 ## 3. 六大动态治理算法契约
@@ -78,14 +88,14 @@
      2. **单属性避让与防重复加键**：`Watch()` 触发前先查 `_active.TryGetValue((Id(p), "Watchdog"), out var active)`，若 `!Owned(active)`（外部已改权或非本引擎所有）尊重外部且绝不重复 `_active.Add` 崩溃；`Always()` 避让活跃 Watchdog I/O；
      3. **5s 独立计时与边沿抑制**：`Target` 维护 `WatchdogIoRuleId` 与 `SuppressedWatchdogRules` 边沿抑制集合，暴露只读 `TryGetActiveWatchdogIo(pid, ct)` 供 `process.inspect` 展示；5s 回落计时在 `Target.Holds` 使用独立前缀 `"wr:" + ruleId`，采样断档超过阈值清零计时（绝不按墙钟假计 5s）；手动恢复（`governance.restoreProBalanceNow` 传 `{ owner: "Watchdog", pid, createTime }`，必带完整身份禁误扩批量）后在同一高负载期内边沿抑制，待指标真实回落后重新武装；
      4. **全路径统一释放与单阶段回读判准**：指标回落、手动恢复、规则删禁、总控关闭、正常退出与重启自愈统一走 `Restore`；写前入账但降档失败即清账不盲恢；降档后恢复或重启自愈按同句柄实测回读判定——现值 `== AppliedIoPriority` 则写回 `OriginalIoPriority`、现值 `== OriginalIoPriority` 标已恢、现值 `==` 第三值尊重外部标记 `IoReleased`、不可读或恢复写失败保留待重试、进程退出或 PID 复用永不写入；
-   - `restart` 必须先预验脱权标准令牌（SID + 会话 + Medium IL），再在同一已核验句柄读取真实路径并确认无重解析点，之后才终止旧进程并经 `LaunchDeElevatedNoFocus`（`SW_SHOWNOACTIVATE`）拉起；
+   - `restart` 必须先预验脱权标准令牌（SID + 会话 + Medium IL），再在同一已核验句柄读取真实路径并确认无重解析点，之后才终止旧进程并经 `LaunchDeElevatedNoFocus`（`SW_SHOWNOACTIVATE`）拉起；目标完整性高于 Medium 时直接返回 `RESTART_ELEVATED` 且不结束原进程；
    - 按 **`RuleId` 维度** 执行冷却与每小时上限熔断（`MaxTriggersPerHour`，默认 `10`）。
 4. **Instance Balancer & Instance Limit（多实例均衡与上限）**：
    - 多实例按物理核心（`CoreIndex`）轮转分配 CPU Sets（优先）或硬亲和性；
    - 实例上限超额时仅对创建最晚的非 L3/非自身/非 `explorer.exe` 实例执行处置。
 5. **SmartTrim（压力门控智能工作集修剪）**：
    - `SmartTrimConfig` 提供持久化 `bool ExcludeForeground = true`（缺省兼容旧配置为 `true`），贯穿前台判断门控；关闭「排除前台进程」不放松系统/L3 保护；
-   - 仅当整机物理内存使用率 `>= RamThresholdPct`（默认 `85%`）时，筛选符合条件且非 L3/非自身/非豁免、`PrivateWsMb >= MinWorkingSetMb`（默认 `512 MB`）的同用户 Medium-IL 进程调用 `TrimWorkingSet`，按进程冷却 `CooldownMin`（默认 `10` 分钟）。
+   - 仅当整机物理内存使用率 `>= RamThresholdPct`（默认 `85%`）时，筛选符合条件且非 L3/非自身/非豁免、`PrivateWsMb >= MinWorkingSetMb`（默认 `512 MB`）的同用户同会话（完整性不高于 High）进程调用 `TrimWorkingSet`，按进程冷却 `CooldownMin`（默认 `10` 分钟）。
 6. **Performance Mode（真实电源方案自动切换）与 KeepRunning / Disallowed**：
    - 通过 `powrprof.dll` 枚举本机真实电源方案，不凭空创建自定义方案；首次命中性能模式进程时将 `OriginalPlanGuid` 与 `ActiveTargetPlanGuid` 原子写入恢复账本并切换至目标方案；当所有性能模式进程退出且当前活动方案仍等于 `ActiveTargetPlanGuid` 时条件恢复 `OriginalPlanGuid`（若用户中途手动切换电源方案则放弃覆盖）；
    - `KeepRunning` 仅接受显式完整绝对路径、无重解析点、走 `LaunchDeElevatedNoFocus`（注：`SW_SHOWNOACTIVATE` 仅约束初始显示，不能阻止第三方程序主动抢焦，故严格为逐规则 Opt-In），内置指数退避（`5s → 15s → 45s`）与按 `RuleId` 10 分钟最多 3 次熔断；
@@ -93,5 +103,5 @@
 
 ## 4. 持久化恢复账本、优雅退出、提权交接与动作审计日志
 
-- **排空后条件恢复与仅移已确认项**：常规退出、禁用治理引擎及提权交接（`isHandoff`）前，先停止接帧并**排空治理单写者队列**，再执行 `RestoreAllTemporaryStates()`；仅从 `governance-recovery.json` 移除已确认恢复成功或进程已退出的记录，权限受限/回读失败条目保留供诊断与重试；应用启动时若检测到上次异常退出遗留账本，在严格边界校验（白名单优先级 `IDLE..ABOVE_NORMAL`、合法 I/O 降档区间 `OriginalIoPriority in [1..3] && AppliedIoPriority in [0..1] && AppliedIoPriority < OriginalIoPriority`、按 `(pid, createTime, 未释放受控属性)` 两两交集去冲突、本机真实存在电源方案 GUID、同用户 Medium-IL 目标）下自动执行条件恢复。
+- **排空后条件恢复与仅移已确认项**：常规退出、禁用治理引擎及提权交接（`isHandoff`）前，先停止接帧并**排空治理单写者队列**，再执行 `RestoreAllTemporaryStates()`；仅从 `governance-recovery.json` 移除已确认恢复成功或进程已退出的记录，权限受限/回读失败条目保留供诊断与重试；应用启动时若检测到上次异常退出遗留账本，在严格边界校验（白名单优先级 `IDLE..ABOVE_NORMAL`、合法 I/O 降档区间 `OriginalIoPriority in [1..3] && AppliedIoPriority in [0..1] && AppliedIoPriority < OriginalIoPriority`、按 `(pid, createTime, 未释放受控属性)` 两两交集去冲突、本机真实存在电源方案 GUID、同用户同会话且完整性不高于 High 的目标）下自动执行条件恢复。
 - **动作审计日志（`GovernanceActionLog`）**：内存 `500` 条环形队列 + `%LOCALAPPDATA%\Lixing\CoreSpec\logs\governance-actions.jsonl`（单文件 `<= 1 MB`，最多 `2` 份轮转，绝不记录命令行敏感参数），支持在 L2「智能治理 → 动作审计日志」按类别/关键词检索、清空与导出。
