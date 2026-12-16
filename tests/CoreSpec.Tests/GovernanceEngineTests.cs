@@ -32,6 +32,8 @@ public sealed partial class GovernanceEngineTests : IDisposable
         public bool UnreadableIo, FailIo;
         public ulong SystemAffinity = 3;
         public Action? BeforeWrite;
+        public readonly Dictionary<uint, string> Codes = new();
+        public readonly HashSet<string> DeniedActions = new();
         public uint GetForegroundProcessId() => ForegroundPid;
         public bool HasExited(uint pid, long ct) => Exited.Contains(pid);
         public string TryQueryVerifiedExePath(uint pid, long ct) => Path;
@@ -46,6 +48,8 @@ public sealed partial class GovernanceEngineTests : IDisposable
             BeforeWrite?.Invoke();
             Calls.Add((pid, ct, command));
             Trace.Add(command.Action);
+            if (Codes.TryGetValue(pid, out var code)) return ControlActionResult.Fail(code, 0, "fake");
+            if (DeniedActions.Contains(command.Action)) return ControlActionResult.Fail("ACCESS_DENIED", 5, "fake");
             if (Failed.Contains(pid) || (FailIo && command.Action == "io")) return ControlActionResult.Fail("DENIED", 5, "fake");
             var old = TryReadCurrentControlState(pid, ct);
             States[(pid, ct)] = command.Action switch

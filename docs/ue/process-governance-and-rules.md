@@ -48,6 +48,13 @@
 - **配置局部合并（`governance.saveConfig`）**：拒空 `{}`，保留完整 `{ config }` 向后兼容，支持局部 `{ masterEnabled }` 或 `{ proBalance, smartTrim, performanceMode }` 在串行写入锁内基于最新持久化对象局部合并，保证顶部即时总开关与三张卡片草稿互不覆写。
   - **同卡也逐字段合并**：托盘、快速命令或宿主更新其他选项时，沿用本地相对上次保存值实际改过的控件，其余跟随新配置，按最新配置重算「已修改」项数。应用时只发确有改动的字段；宿主在写锁内保留同组未提供的值（包括前台豁免与启用状态），允许显式将目标电源方案置为 null。无有效设置字段的空组不触发重载。按下「应用」后新编辑的内容也不能被上一笔成功回复清空。
 - **去重与退避**：按 `(pid, createTime, configRevision)` 记录已应用规则版本，避免周期重复系统调用；连续失败进程进入 `60s` 退避；`Always()` 执行前避让活跃 `"Watchdog"` I/O 抑制记录，防止永久规则覆盖看门狗临时 I/O 降权状态。
+- **控制不了的实例直接跳过（2.3.2）**：自动治理安全门（同用户、同会话、完整性不高于 Medium、非关键进程、非保护名单）只在相应系统查询**成功且比较结果确定不符**时给出实例级结论 `SCOPE_*`；查询失败、进程已退出、PID 复用及控制器复核返回的 `BLOCKED_CROSS_IL_BOUNDARY` 仍按瞬时失败处理，维持 `60s` 退避。
+  - 适用范围：仅永久规则（Always）以及禁止运行/超出实例上限的终止；看门狗（含 `log`）、CPU 限流、ProBalance、SmartTrim（含手动立即整理）及全部恢复分支不受影响，沿用各自预算与冷却。
+  - `SCOPE_ELEVATED`（管理员/更高完整性）、`SCOPE_OTHER_USER`、`SCOPE_OTHER_SESSION`（如会话 0 服务）、`SCOPE_PROTECTED`：该进程实例存续期间不再尝试。`SCOPE_DENIED`（打开进程或令牌被拒）与 `SCOPE_CRITICAL` 可能在运行期变化，改为 `10` 分钟后静默重探，重探通过即正常应用规则。
+  - 瞬时失败兜底：同一实例连续 `5` 轮永久规则都只得到 `UNVERIFIED`、没有任何一项成功（如 `vmmemWSL` 等没有映像路径的特殊进程），改按 `UNVERIFIED_REPEATED` 每 `10` 分钟重探，首次写 1 条 `SKIPPED`；任一项成功即清零。
+  - 首个动作命中 `SCOPE_*` 即停止本轮其余动作，审计只写 **1 条** `SKIPPED`（中文原因及"不再重试 / 10 分钟后重新检查"），不再每分钟写 `FAILED`。通配规则（如 `*`）会让每个此类实例在每个配置版本各留 1 条记录。
+  - 安全门通过但单项写入返回 `ACCESS_DENIED`（如反作弊拒绝改亲和性）：该实例后续跳过这一项并写 1 条 `SKIPPED`，其余项照常应用、规则视为已落定；`gpu_priority` 的拒绝码含未知 NTSTATUS 兜底，不按此跳过。
+  - 结论按 `(pid, createTime)` 保存在内存：进程退出即清除；保存或调整规则（`ReloadConfig`）后所有实例重新检查一次；同名新实例各自检查。判据本身不放宽，CoreSpec 不为此提权。
 - **跨规则统一目标级互斥**：按实际目标进程名/路径做全规则统一仲裁——只要任意已启用规则或 Watchdog 对该目标具备终止类动作（`Disallowed == true`、`MaxInstances > 0` 或任意 `Watchdog.Action == "terminate"` 命中该目标），即跨全部规则自动屏蔽该目标的 `KeepRunning` 与 `Watchdog.restart` 并记录 `CONFLICT_SUPPRESSED` 审计日志，杜绝交叉杀拉死循环。
 
 ## 3. 六大动态治理算法契约

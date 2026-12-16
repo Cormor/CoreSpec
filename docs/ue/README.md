@@ -10,7 +10,7 @@
 
 - **读数可用性**：磁盘、物理网络、环回和各进程的时间基线相互独立。缺测和真实空闲的显示、历史比较与兼容规则见[采样口径](telemetry-and-metrics.md)。
 
-- **版本**：`v2.3.1`（PE `2.3.1.0`）
+- **版本**：`v2.3.2`（PE `2.3.2.0`）
 - **交付**：Windows 10 / 11 x64 单文件 `CoreSpec.exe`，WinForms、`net6.0-windows`、`WinExe`。应用内置 .NET 运行时 6.0.36，主控台需要 WebView2 Runtime。项目仍以 .NET 6 为目标；[该运行时已结束上游支持](https://dotnet.microsoft.com/en-us/platform/support/policy/dotnet-core)，维护时不能把锁定补丁当作持续的安全更新。
 - **按需分层**：托盘和原生快览不创建浏览器。主控台按需加载内嵌页面，默认软件绘制；不把启动参数等同于任意设备上的显存读数。普通权限下的 NVIDIA 传感器按需在同一 EXE 的独立进程里运行。真实常驻、显卡采样退场和打开 WebView2 后的开销分开记录，判据见[生命周期与构建](tray-and-lifecycle.md)。
 - **2.1 交互与兼容性**：从[快览与关窗防丢](tray-and-lifecycle.md)进入[主控台查找、对照和草稿](main-console-and-viz.md)；[整机与分组采样](telemetry-and-metrics.md)区分空闲、缺测和恢复，直接约束[动态选核及治理](process-governance-and-rules.md)的判定。
