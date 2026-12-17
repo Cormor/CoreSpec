@@ -1996,7 +1996,8 @@
       const listBox = document.createElement('div');
       listBox.style.maxHeight = '290px';
       listBox.style.minHeight = '0';
-      listBox.style.overscrollBehavior = 'contain';
+      listBox.style.overscrollBehaviorY = 'auto';
+      listBox.style.overscrollBehaviorX = 'contain';
       listBox.style.overflowY = 'auto';
       listBox.style.overflowX = 'hidden';
       listBox.style.display = 'flex';

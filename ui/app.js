@@ -8289,8 +8289,12 @@
     containerEl.querySelectorAll('.gov-inst-panel[data-gov-panel-key]').forEach(p => {
       if (p.scrollTop > 0) panelScrolls.set(p.dataset.govPanelKey, p.scrollTop);
     });
+    const mainArea = govEl('mainArea');
+    const preserveMain = Boolean(mainArea && mainArea !== containerEl && mainArea.contains(containerEl));
+    const mainScrollTop = preserveMain ? mainArea.scrollTop : 0;
     const containerScrollTop = containerEl.scrollTop;
     fn();
+    if (preserveMain) mainArea.scrollTop = mainScrollTop;
     containerEl.scrollTop = containerScrollTop;
     for (const [k, top] of panelScrolls) {
       const p = containerEl.querySelector(`.gov-inst-panel[data-gov-panel-key="${CSS.escape(k)}"]`);

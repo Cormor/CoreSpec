@@ -33,6 +33,7 @@ html, body {
   width: 100%;
   height: 100%;
   overflow: hidden;
+  overscroll-behavior: none;
   background: var(--canvas);
   color: var(--text);
   font-family: var(--font-sans);
@@ -266,7 +267,8 @@ html, body {
   gap: 4px;
   max-height: min(244px, 46vh);
   overflow: auto;
-  overscroll-behavior: contain;
+  overscroll-behavior-y: auto;
+  overscroll-behavior-x: contain;
 }
 .ledger-items:empty, .ledger-status:empty { display: none; }
 .ledger-status {
@@ -523,6 +525,7 @@ html, body {
   border-right: 1px solid var(--border);
   overflow-y: auto;
   overflow-x: hidden;
+  overscroll-behavior: contain;
   min-height: 0;
 }
 
@@ -737,6 +740,7 @@ html, body {
   position: relative;
   overflow-y: auto;
   overflow-x: hidden;
+  overscroll-behavior: contain;
   padding: 10px 12px 14px;
   display: flex;
   flex-direction: column;
@@ -1575,6 +1579,12 @@ html, body {
   border-radius: var(--radius-md);
   background: var(--canvas);
   overflow: hidden;
+}
+
+.lx-table-scroll,
+.table-scroll {
+  overscroll-behavior-y: auto;
+  overscroll-behavior-x: contain;
 }
 
 .table-scroll {
@@ -2626,6 +2636,7 @@ table.proc-table tbody td.num-col {
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
+  overscroll-behavior: contain;
   padding: 12px 14px;
   display: flex;
   flex-direction: column;
@@ -2869,7 +2880,7 @@ table.proc-table tbody td.num-col {
 
 #view-hardware[data-hw-tab="all"] .hw-panel { padding: 8px 10px; }
 #view-hardware[data-hw-tab="all"] .hw-panel > .card-head { margin-bottom: 5px; }
-#view-hardware[data-hw-tab="all"] .hw-mem-body { gap: 4px; overflow: hidden; }
+#view-hardware[data-hw-tab="all"] .hw-mem-body { gap: 4px; overflow-y: auto; overflow-x: hidden; }
 #view-hardware[data-hw-tab="all"] .hw-mem-visual { gap: 3px; margin-bottom: 2px; }
 #view-hardware[data-hw-tab="all"] .hw-mem-stacked-bar { height: 7px; }
 #view-hardware[data-hw-tab="all"] .kv-grid { gap: 4px 6px; }
@@ -3762,6 +3773,7 @@ table.proc-table tbody td.instance-number { padding-inline: 4px; font-size: 12px
   max-height: calc(100vh - 24px);
   overflow-y: auto;
   overflow-x: hidden;
+  overscroll-behavior: contain;
   padding: 8px;
   border-radius: var(--radius-lg);
   border: 1px solid var(--border-control);
@@ -4831,6 +4843,8 @@ button.gpu-proc-readonly.tool-btn { color: var(--text); }
   background: var(--canvas);
   max-height: 196px;
   overflow-y: auto;
+  overscroll-behavior-y: auto;
+  overscroll-behavior-x: contain;
   font-size: 11.5px;
   line-height: 1.45;
 }
@@ -5071,6 +5085,8 @@ button.gpu-proc-readonly.tool-btn { color: var(--text); }
   box-sizing: border-box;
   overflow-y: auto;
   overflow-x: hidden;
+  overscroll-behavior-y: auto;
+  overscroll-behavior-x: contain;
   container-type: inline-size;
 }
 .gov-inst-banner {
@@ -5369,6 +5385,8 @@ button.gpu-proc-readonly.tool-btn { color: var(--text); }
   min-height: 68px;
   height: auto !important;
   resize: vertical;
+  overscroll-behavior-y: auto;
+  overscroll-behavior-x: contain;
   font-size: 11.5px;
   line-height: 1.45;
   padding: 6px 8px !important;
@@ -5500,6 +5518,7 @@ button.tag.gov-rule-link:focus-visible {
   border-radius: var(--radius-md);
   background: var(--surface);
   color: var(--text);
+  overscroll-behavior: contain;
 }
 .gov-backups-dialog header {
   display: flex;
@@ -5520,6 +5539,8 @@ button.tag.gov-rule-link:focus-visible {
   padding: 12px 16px;
   overflow-y: auto;
   max-height: 52vh;
+  overscroll-behavior-y: auto;
+  overscroll-behavior-x: contain;
 }
 .gov-backups-dialog footer {
   display: flex;
@@ -5578,6 +5599,85 @@ button.tag.gov-rule-link:focus-visible {
   }
   .gov-inst-actions {
     margin-left: 0;
+  }
+}
+
+/* ---------- Nested Scroll Chaining & Overlay Isolation Boundaries ---------- */
+.hw-cpu-overview-pane,
+.hw-mem-body,
+.gpu-ov-procs,
+.gpu-engine-list,
+#netAdaptersGrid {
+  overscroll-behavior-y: auto;
+  overscroll-behavior-x: contain;
+}
+
+dialog.lx-dialog {
+  overscroll-behavior: contain;
+}
+
+/* Narrow / short / high-DPI viewport fallbacks: never clip GPU process table or crush drawer net table */
+@media (max-width: 1100px), (max-height: 760px) {
+  #view-hardware.view-section.active[data-hw-tab="gpu"] {
+    flex: 0 0 auto;
+    height: auto;
+    min-height: calc(100vh - 72px);
+    overflow: visible;
+  }
+  #view-hardware[data-hw-tab="gpu"] .hw-gpu-list {
+    overflow: visible;
+  }
+  #view-hardware[data-hw-tab="gpu"] .gpu-proc-section {
+    flex: 0 0 auto;
+    min-height: 220px;
+  }
+  #view-hardware[data-hw-tab="gpu"] .gpu-proc-scroll {
+    max-height: clamp(180px, 42vh, 340px);
+  }
+}
+
+@media (max-height: 500px) {
+  #view-network.view-section.active {
+    flex: 0 0 auto;
+    height: auto;
+    min-height: calc(100vh - 72px);
+    overflow: visible;
+  }
+  #view-network.view-section.active > .card:last-child {
+    flex: 0 0 auto;
+    overflow: visible;
+  }
+  #netConnTableScroll {
+    flex: 0 0 auto;
+    min-height: 180px;
+    max-height: clamp(180px, 46vh, 320px);
+  }
+}
+
+@media (max-height: 440px) {
+  .main-area.is-overview {
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+  #view-overview.view-section.active {
+    height: auto;
+    min-height: 100%;
+    grid-template-rows: var(--overview-top-h, 146px) var(--timeline-h, 36px) minmax(240px, auto);
+  }
+  #view-overview .deck-card {
+    min-height: 240px;
+  }
+  #procTableScroll {
+    min-height: 160px;
+    max-height: clamp(160px, 56vh, 300px);
+  }
+  .drawer-net-pane {
+    flex: 0 0 auto;
+    overflow: visible;
+  }
+  .drawer-net-scroll {
+    min-height: 150px;
+    max-height: 240px;
   }
 }
 @media (forced-colors: active) {
