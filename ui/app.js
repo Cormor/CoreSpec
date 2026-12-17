@@ -2768,6 +2768,7 @@
     const refocusNav = document.activeElement?.closest('#navRail') ||
       (prevView !== viewName && mainArea.contains(document.activeElement));
     if (prevView !== viewName) {
+      window.CoreSpecNestedScroll?.cancel();
       if (prevView === 'about') cancelAboutScroll();
       if (prevView === 'network') {
         cancelNetAdapterScroll();
@@ -4879,7 +4880,10 @@
   function switchDrawerTab(tab, opts = {}) {
     const norm = ['overview', 'affinity', 'net', 'svc', 'files', 'diag'].includes(tab) ? tab : 'overview';
     const prev = state.drawerTab;
-    if (prev !== norm) document.getElementById('drawerBody').scrollTop = 0;
+    if (prev !== norm) {
+      window.CoreSpecNestedScroll?.cancel();
+      document.getElementById('drawerBody').scrollTop = 0;
+    }
     if (norm !== 'overview') state.drawerFocusGpu = false;
     state.drawerTab = norm;
     syncTab(tabCtrls.drawer, 'dtab-' + norm);
@@ -4910,6 +4914,7 @@
     inspectionIssue = inspectionLock = '';
     readOnlyOrigin = false;
     destroyDrawerSegs();
+    window.CoreSpecNestedScroll?.cancel();
     window.CoreSpecInfoTips?.dismiss(document.getElementById('inspectorDrawer'));
     state.selectedKey = null;
     state.selectedProc = null;
@@ -8283,6 +8288,7 @@
 
   function withPreservedGovFocusAndScroll(containerEl, fn) {
     if (!containerEl) { fn(); return; }
+    window.CoreSpecNestedScroll?.flushFor(containerEl);
     const activeEl = document.activeElement;
     const focusKey = activeEl && containerEl.contains(activeEl) ? activeEl.getAttribute('data-gov-focus-key') : null;
     const panelScrolls = new Map();
@@ -11952,6 +11958,7 @@
     initGovernance();
     bindProcessTableDelegation();
     bindProcScrollLazyPatch();
+    window.CoreSpecNestedScroll?.mount({ isReducedMotion: isReducedMotionEffective });
     bindPortalTooltips();
     initOverviewResizer();
 
