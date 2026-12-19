@@ -78,3 +78,52 @@
     word-break: keep-all;
   }
 }
+
+/* Extreme-narrow boundary fallback (< 600px): prevent 3-col top grid clipping and KPI title truncation. */
+@media (max-width: 599px) {
+  .main-area.is-overview {
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+  #view-overview.view-section.active {
+    height: auto;
+    min-height: 100%;
+    grid-template-rows: minmax(var(--overview-top-h, 146px), auto) auto minmax(270px, auto);
+  }
+  #view-overview .overview-top-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+  #view-overview .overview-top-grid .card {
+    min-height: auto;
+  }
+  #view-overview .deck-card {
+    min-height: 270px;
+  }
+  #procTableScroll {
+    min-height: 150px;
+    max-height: clamp(150px, 50vh, 280px);
+  }
+  #netAdaptersGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  #view-overview .timeline-card {
+    flex-wrap: nowrap;
+    height: auto;
+    min-height: var(--timeline-h, 36px);
+  }
+  #view-overview .timeline-card .timeline-canvas-wrap {
+    min-width: 40px;
+  }
+  .timeline-right {
+    grid-template-columns: auto;
+  }
+  .timeline-right #timelineHint {
+    display: none;
+  }
+  .deck-toolbar {
+    flex-wrap: wrap;
+    height: auto;
+    min-height: 34px;
+  }
+}

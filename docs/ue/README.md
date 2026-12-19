@@ -10,13 +10,13 @@
 
 - **读数可用性**：磁盘、物理网络、环回和各进程的时间基线相互独立。缺测和真实空闲的显示、历史比较与兼容规则见[采样口径](telemetry-and-metrics.md)。
 
-- **版本**：`v2.6.2`（PE `2.6.2.0`）
+- **版本**：`v2.6.3`（PE `2.6.3.0`）
 - **交付**：Windows 10 / 11 x64 单文件 `CoreSpec.exe`，WinForms、`net6.0-windows`、`WinExe`。应用内置 .NET 运行时 6.0.36，主控台需要 WebView2 Runtime。项目仍以 .NET 6 为目标；[该运行时已结束上游支持](https://dotnet.microsoft.com/en-us/platform/support/policy/dotnet-core)，维护时不能把锁定补丁当作持续的安全更新。
 - **按需分层**：托盘和原生快览不创建浏览器。主控台按需加载内嵌页面，默认软件绘制；不把启动参数等同于任意设备上的显存读数。普通权限下的 NVIDIA 传感器按需在同一 EXE 的独立进程里运行。真实常驻、显卡采样退场和打开 WebView2 后的开销分开记录，判据见[生命周期与构建](tray-and-lifecycle.md)。
 - **2.1 交互与兼容性**：从[快览与关窗防丢](tray-and-lifecycle.md)进入[主控台查找、对照和草稿](main-console-and-viz.md)；[整机与分组采样](telemetry-and-metrics.md)区分空闲、缺测和恢复，直接约束[动态选核及治理](process-governance-and-rules.md)的判定。
 - **页面与命令**：`AllowedViews` 保持七项，显卡页属于 `hardwareSubTab="gpu"`。进程搜索、规则目标、对照与治理实时观测/试匹配/演练/回滚分别走 `process.search`、`process.ruleTargets`、`history.leaders`、`governance.getObservation / observationChanged / testPattern / dryRun / listBackups / rollbackBackup`，不在常态帧塞入全量详情。按需检查更新使用 `update.check / download / apply / openReleaseUrl`。
 - **更新接续**：`update.session` 只恢复本进程检查和下载状态，不重放安装请求。
-- **资源与边界**：Web 与 Design 共用 `LixingComponents 0.3.3`（`0017813`），构建校验两份 `release.json`。控件和设计包只读引用；主题调整、仪表、快捷查找和回顾留在项目层。支持开发图资在 `ui/assets/support/`，更新公钥为 `assets/release-certificate.cer`；完整离屏验收脚本独立嵌入，不随正常页面运行。
+- **资源与边界**：Web 与 Design 共用 `LixingComponents 0.3.4`（`2294ab0f`），构建校验两份 `release.json`。控件和设计包只读引用；主题调整、仪表、快捷查找和回顾留在项目层。支持开发图资在 `ui/assets/support/`，更新公钥为 `assets/release-certificate.cer`；完整离屏验收脚本独立嵌入，不随正常页面运行。
 - **用户数据与运行缓存落点**：
   - 用户配置、挂起恢复账本、治理规则与更新信任锚：`%USERPROFILE%\.lixing\corespec\`（`settings.json`、`suspended-ledger.json`、`governance.json`、`update-trust\win32-x64-stable\<version>.sha256`）
   - WebView2 运行数据、一次性交接文件、治理恢复账本、更新暂存包与有界轮转日志：普通权限 `%LOCALAPPDATA%\Lixing\CoreSpec\WebView2\`、提权运行 `%LOCALAPPDATA%\Lixing\CoreSpec\WebView2-Elevated\`（跨 IL 物理隔离）、一次性现场交接与任务操作状态文件（`handoff-<32hex>.json` / `autostart-takeover.json` / `taskop-<32hex>.json`，读后即焚）、崩溃自愈治理恢复账本 `governance-recovery.json`、签名更新暂存目录 `%LOCALAPPDATA%\Lixing\CoreSpec\updates\`、日志 `%LOCALAPPDATA%\Lixing\CoreSpec\logs\`（`corespec.log` 与 `governance-actions.jsonl`，有界轮转，不记敏感命令行）
@@ -28,7 +28,7 @@
 | --- | --- | --- |
 | [遥测采集、指标口径与 60s 回放](telemetry-and-metrics.md) | 异构核拓扑透传（`CpuSetId/Group/LogicalProcessorIndex/CoreIndex`）、300ms 4 槽去量子化滑窗、CPU 双口径与等效核数、`SYSTEM_PROCESS_INFORMATION` 单次批采、内存六分区、异步单循环 `GpuTelemetrySampler` 与 WDK 官方 ABI 物理卡去重、ETW 单进程焦点连接追踪、冻结 `telemetry.gpu`/`telemetry.network` JSON 契约、64 位严格无损解析、最近 60 个刻度、压力记录、短时观测与 `SelectedProcess` | `src/CoreSpec.Native/`、`src/CoreSpec.Telemetry/` |
 | [L0 托盘、L1 原生 HUD 与 L2 生命周期](tray-and-lifecycle.md) | 单实例 Mutex+NamedPipe、跨 IL 全现场交接、手动请求提权偏好（初始关闭）、L0 4 样式动态托盘、`TaskbarCreated` UIPI 放行、L1 原生无焦点 HUD、L2 WebView2 状态机、软件/硬件绘制状态核查、默认关窗恢复、冷态与硬件采样退场 `--self-bench=35 --warm-exit`、`corespec.localhost` 安全桥与非重入 `dialog.pickExecutable` | `src/CoreSpec.Host/` |
-| [L2 3D 光学主控台与人因交互](main-console-and-viz.md) | `LixingComponents 0.3.3`（C34/C20/C21/C38）、按需微动效、快速定位、负载对照、全景四象限显卡与 6 列紧凑粘性磁盘表、900px 单屏显卡专页、全站单滚动容器粘性表、抽屉独立网络/服务页签与四组 C20 优先级、全宽启动与服务双页签、治理顶部粘性操作栏、编辑外实时展开命中清单、多维筛选与排序防误锁、双向穿透定位与置顶派生、CPU 拓扑亲和力矩阵、C21 6 档目标选择器与离线演练台 | `ui/`、`ui/modules/` |
+| [L2 3D 光学主控台与人因交互](main-console-and-viz.md) | `LixingComponents 0.3.4`（C34/C20/C21/C38/NestedScroll）、按需微动效、快速定位、负载对照、全景四象限显卡与 6 列紧凑粘性磁盘表、900px 单屏显卡专页、全站单滚动容器粘性表、抽屉独立网络/服务页签与四组 C20 优先级、全宽启动与服务双页签、治理顶部粘性操作栏、编辑外实时展开命中清单、多维筛选与排序防误锁、双向穿透定位与置顶派生、CPU 拓扑亲和力矩阵、C21 6 档目标选择器与离线演练台 | `ui/`、`ui/modules/` |
 | [进程控制护栏、启动项、服务与开机自启](process-control-and-governance.md) | 单句柄 `(pid, createTime)` 绑定、Fail-Closed L3+`IsProcessCritical`+`dwm.exe`+`audiodg.exe` 保护锁、非嵌套线程模拟令牌 `RunWithThreadPrivilege<T>`、WDDM GPU 优先级（`InspectGpuPriorityCapability`/`SetGpuPriority`）、多组硬亲和与原生 `CpuSetIds`、`WinVerifyTrust` 启动项与服务（`ServiceDll`）元数据与三态自启 | `src/CoreSpec.Control/` |
 | [进程持续治理引擎、持久化规则与动作审计](process-governance-and-rules.md) | 锁外单写者治理通道、统一路径匹配引擎（`path_glob` + `regex` 四层防 ReDoS 与超时熔断）、多规则裁决器 `GovernanceRuleArbiter` 与跨规则脱离条件回退、按需差分实时观测推送（6 态生效差异与稳态 0 字节去重）、A/B 两级容错加载 + 滚动快照一键回滚 + 零副作用 `dryRun`、引擎草稿逐字段合并、自动治理目标边界（同用户同会话、≤ High，含启动瞬间应用与运行中校准）、ProBalance/SmartTrim/CPU Limiter/Watchdog I/O 5s 自动恢复闭环、单属性独占账本与审计日志 | `src/CoreSpec.Control/` |
 

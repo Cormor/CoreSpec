@@ -853,7 +853,7 @@
         if (clamped) reserveToastLane(clamped);
         return;
       }
-      if (hasPortalPopup()) closeAllPopups({ restoreFocus: false });
+      if (hasPortalPopup()) closeAllPopups({ restoreFocus: false, immediate: true });
       else hideTooltip();
     });
 
@@ -873,7 +873,7 @@
         const rect = triggerEl.getBoundingClientRect();
         if (rect.width && rect.height && rect.left === triggerRect.left && rect.top === triggerRect.top) return;
       }
-      if (hasPortalPopup()) closeAllPopups({ restoreFocus: false });
+      if (hasPortalPopup()) closeAllPopups({ restoreFocus: false, immediate: true });
       else hideTooltip();
     }, true);
 

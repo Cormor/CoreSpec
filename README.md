@@ -23,7 +23,7 @@ Windows 托盘里的系统监视器。平时看趋势，忙时找进程，想弄
 
 </div>
 
-> 本页介绍仓库版本 **2.6.2**。公开下载以 [Releases](https://github.com/Cormor/CoreSpec/releases) 的版本和说明为准。图中是生产页面与原生快览控件，使用示例工作站数据演示，没有展示真实用户的程序和路径。
+> 本页介绍仓库版本 **2.6.3**。公开下载以 [Releases](https://github.com/Cormor/CoreSpec/releases) 的版本和说明为准。图中是生产页面与原生快览控件，使用示例工作站数据演示，没有展示真实用户的程序和路径。
 
 **这一版，关窗也能接着记。** 只留托盘时，磁盘读写、网卡收发和环回接口仍按原来的节奏采集。打开主控台能接上关窗时那段曲线。想知道是谁在忙，看[负载对照](#回看负载)；想核实系统进程的调度设置，看[只读检查器](#只读检查器)。
 
@@ -233,7 +233,7 @@ npm test
   - [主控台布局、读数可视化、动效与键鼠交互](docs/ue/main-console-and-viz.md)
   - [进程控制安全护栏、启动项、服务与开机自启契约](docs/ue/process-control-and-governance.md)
   - [进程持续治理引擎、持久化规则、ProBalance 与动作审计契约](docs/ue/process-governance-and-rules.md)
-- 项目协作与构建维护规则见 [AGENTS.md](AGENTS.md)；公共控件消费锁定 `LixingComponents 0.3.3`（提交 `0017813`），归属见 [ui/vendor/lixing-components/NOTICE.txt](ui/vendor/lixing-components/NOTICE.txt)。
+- 项目协作与构建维护规则见 [AGENTS.md](AGENTS.md)；公共控件消费锁定 `LixingComponents 0.3.4`（提交 `2294ab0f`），归属见 [ui/vendor/lixing-components/NOTICE.txt](ui/vendor/lixing-components/NOTICE.txt)。
 
 ---
 
