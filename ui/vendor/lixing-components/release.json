@@ -1,13 +1,13 @@
 {
   "schema": 1,
-  "version": "0.3.3",
-  "revision": "0017813c5dc4b09f078631376c46c59c5eb9bba5",
+  "version": "0.3.4",
+  "revision": "2294ab0f9da0138c1c1c90c9bc5aa87a834c1c81",
   "definitionSHA256": "54a4d1840caada7b1238fa916a533a549854f7540e83cabdb1ce53269c110147",
   "files": {
-    "CATALOG.md": "48cc252edb8872e4494a3d1ac22cc9f00892234256948c6e795f79f9cbc07895",
+    "CATALOG.md": "e66f3c6e3ec04757430f20274b21bacbf9ff4f0619b967997542b016e08963d4",
     "NOTICE.txt": "2449c0865c19bc849066e0f89220b2f8ddb37882e751ae0cd84152c25c46f302",
-    "components.css": "129620c2a46dded2947969d8b1125755776aa71dfadc2fcc4c66b0e9ef8c6301",
-    "components.js": "30d6bd7a8c590e9be9dc93a13c9c933954b5ccbc386f89ea4e0634d3b6a852a0",
+    "components.css": "dee9a71f46382b7bd2fe55d1de8416ae2b61553ed41600562b6e214fb7e454bb",
+    "components.js": "4c6dc98164323b185fc3bc2c1c0b9f249dd82105468230899dd4964bf142c003",
     "motion.js": "615266fe9377714ff05937c9ec51ffa9eed9ffd39c8361896fb413e99c548f5f",
     "tokens.css": "0c91221dcf2a2def7b0e256758268227b0dd888607bb3002c2f707a0665a5e83"
   }

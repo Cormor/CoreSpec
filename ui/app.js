@@ -2768,7 +2768,7 @@
     const refocusNav = document.activeElement?.closest('#navRail') ||
       (prevView !== viewName && mainArea.contains(document.activeElement));
     if (prevView !== viewName) {
-      window.CoreSpecNestedScroll?.cancel();
+      window.LixingComponents?.NestedScroll?.cancel();
       if (prevView === 'about') cancelAboutScroll();
       if (prevView === 'network') {
         cancelNetAdapterScroll();
@@ -4881,7 +4881,7 @@
     const norm = ['overview', 'affinity', 'net', 'svc', 'files', 'diag'].includes(tab) ? tab : 'overview';
     const prev = state.drawerTab;
     if (prev !== norm) {
-      window.CoreSpecNestedScroll?.cancel();
+      window.LixingComponents?.NestedScroll?.cancel();
       document.getElementById('drawerBody').scrollTop = 0;
     }
     if (norm !== 'overview') state.drawerFocusGpu = false;
@@ -4914,7 +4914,7 @@
     inspectionIssue = inspectionLock = '';
     readOnlyOrigin = false;
     destroyDrawerSegs();
-    window.CoreSpecNestedScroll?.cancel();
+    window.LixingComponents?.NestedScroll?.cancel();
     window.CoreSpecInfoTips?.dismiss(document.getElementById('inspectorDrawer'));
     state.selectedKey = null;
     state.selectedProc = null;
@@ -8288,7 +8288,7 @@
 
   function withPreservedGovFocusAndScroll(containerEl, fn) {
     if (!containerEl) { fn(); return; }
-    window.CoreSpecNestedScroll?.flushFor(containerEl);
+    window.LixingComponents?.NestedScroll?.flushFor(containerEl);
     const activeEl = document.activeElement;
     const focusKey = activeEl && containerEl.contains(activeEl) ? activeEl.getAttribute('data-gov-focus-key') : null;
     const panelScrolls = new Map();
@@ -11958,7 +11958,10 @@
     initGovernance();
     bindProcessTableDelegation();
     bindProcScrollLazyPatch();
-    window.CoreSpecNestedScroll?.mount({ isReducedMotion: isReducedMotionEffective });
+    window.LixingComponents?.NestedScroll?.mount({
+      isReducedMotion: isReducedMotionEffective,
+      boundarySelector: '.portal-popover, .portal-menu, .portal-layer, .inspector-drawer'
+    });
     bindPortalTooltips();
     initOverviewResizer();
 

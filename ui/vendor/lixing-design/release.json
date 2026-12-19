@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "version": "0.3.3",
-  "revision": "0017813c5dc4b09f078631376c46c59c5eb9bba5",
+  "version": "0.3.4",
+  "revision": "2294ab0f9da0138c1c1c90c9bc5aa87a834c1c81",
   "definitionSHA256": "54a4d1840caada7b1238fa916a533a549854f7540e83cabdb1ce53269c110147",
   "files": {
     "definitions.json": "54a4d1840caada7b1238fa916a533a549854f7540e83cabdb1ce53269c110147",

@@ -922,7 +922,7 @@ span.lx-window-button { cursor: default; }
 .lx-table thead { background: var(--lx-c34-states-heading-fill); }
 .lx-table :is(.lx-numeric,.lx-table__num) { text-align: end; font-variant-numeric: tabular-nums; }
 :where(.lx-table:not(.lx-table--sticky)) th:has(> .lx-col-resizer) { position: relative; }
-.lx-table-scroll { position: relative; overflow: auto; max-inline-size: 100%; min-block-size: 0; overscroll-behavior: contain; }
+.lx-table-scroll { position: relative; overflow: auto; max-inline-size: 100%; min-block-size: 0; overscroll-behavior-y: auto; overscroll-behavior-x: contain; }
 .lx-table--sticky thead { position: sticky; inset-block-start: 0; z-index: 10; }
 .lx-table--sticky thead th { position: relative; z-index: auto; background: var(--lx-c34-states-heading-fill); box-shadow: inset 0 calc(0px - var(--lx-c34-g-divider)) 0 var(--lx-c34-states-default-divider); }
 .lx-table--sticky thead th:last-child > .lx-col-resizer { inset-inline-end: 0; }
@@ -1189,6 +1189,33 @@ span.lx-window-button { cursor: default; }
 .lx-dialog-scrim { position: absolute; inset: 0; background: var(--scrim); }
 [data-command-results] { max-height: min(45dvh,calc(6 * var(--lx-control-height))); overflow: auto; }
 [data-command-results] .lx-option[aria-selected="true"] { background-color: var(--selection); color: var(--on-selection); }
+
+.lx-autoscroll-anchor {
+  position: fixed;
+  z-index: 2147483647;
+  inline-size: 28px;
+  block-size: 28px;
+  margin-inline-start: -14px;
+  margin-block-start: -14px;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong,var(--border));
+  background: var(--surface-raised,var(--surface));
+  color: var(--text);
+  box-shadow: var(--shadow-md,0 4px 12px rgba(0,0,0,.28));
+  display: grid;
+  place-items: center;
+  pointer-events: none !important;
+  user-select: none;
+}
+.lx-autoscroll-anchor svg {
+  inline-size: 16px;
+  block-size: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
 
 .lx-toast-stack { position: fixed; inset: var(--space-4) var(--space-4) auto auto; z-index: var(--lx-listbox-layer,100); display: grid; gap: var(--space-2); inline-size: min(24rem,calc(100% - 32px)); pointer-events: none; }
 .lx-toast-stack[data-placement="bottom"] { inset-block: auto var(--space-4); }

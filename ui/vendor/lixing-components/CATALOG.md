@@ -1,6 +1,6 @@
-# LixingComponents Web 速查清单 (v0.3.3 · design 3.0.0)
+# LixingComponents Web 速查清单 (v0.3.4 · design 3.0.0)
 
-> 自动生成自 `definitions.json`（提交 `0017813`，定义 SHA-256 `54a4d1840caa`）；禁止消费仓手改，消费端写界面前必查此表。
+> 自动生成自 `definitions.json`（提交 `2294ab0`，定义 SHA-256 `54a4d1840caa`）；禁止消费仓手改，消费端写界面前必查此表。
 
 ## C01–C40 公共控件速查
 
@@ -28,7 +28,8 @@
 | **C20** 分段切换 | `.lx-segments` / `Segments` | 离散单选/多选/可空切换 | **C40** 命令面板 | `.lx-special-surface` / `CommandPalette` | 模糊过滤快捷命令弹窗 |
 
 ## 高频修饰类与运行时选项
-- **表格（C34）**：`.lx-table--sticky`（吸顶表头）、`.lx-table--compact`（紧凑行）、`td[data-heat]`（热力着色）、`.lx-col-resizer` / `.lx-col-drop-indicator`（列宽拖拽与重排指示）。
+- **表格（C34）**：`.lx-table--sticky`（吸顶表头）、`.lx-table--compact`（紧凑行）、`td[data-heat]`（热力着色）、`.lx-col-resizer` / `.lx-col-drop-indicator`（列宽拖拽与重排指示）；`.lx-table-scroll` 默认 `overscroll-behavior-y: auto; overscroll-behavior-x: contain;` 支持纵向嵌套接力。
+- **单次滚动无缝嵌套（L1 `NestedScroll`）**：`components.js` 开箱自动挂载 `LixingComponents.NestedScroll`，同源支持单次滚轮跨界接力与鼠标中键自动滚动（单击切换 + 按住拖滚，带设计令牌中心锚点且退出全清理），具备物理实测位移扣减、高 DPI 亚像素免疫、平滑容器瞬时接力、触控板零延迟直通与移出非嵌套区反向急停；默认隔离 `dialog` / `[role="dialog"]` / `.lx-listbox` / `.lx-floating` / `.lx-popover` / `.lx-menu-panel` / `[data-lx-scroll-boundary]` 与 `overscroll-behavior-y: contain|none`；支持 `mount(opts)` / `configure({ boundarySelector, isReducedMotion, enabled })` / `cancel()` / `flushFor(el)` / `unmount()` / `destroy()` / `isAutoscrolling()`，局部豁免可标 `data-lx-nested-scroll="off"` 或 `data-lx-no-autoscroll`。
 - **分段切换（C20）**：`.lx-segments--compact` / `.lx-segments--wrap`；`new LixingComponents.Segments(el, { nullable: true, activation: 'manual', multiple, value, onChange })`。
 - **富建议框（C21）**：`new LixingComponents.Combobox(input, { openOnFocus: true, options: [{ value, label, description, meta, group, keywords }], clear, onInput, onChange })`（多词 AND 过滤，自动启用 `.lx-option--rich`）。
 - **遥测与微图（C07/C38）**：`.lx-meter-cell`（单元格内联仪表）、`.lx-range-preset`（滑杆预设胶囊）、`LixingComponents.sparklinePath(points, { width, height, min, max, from, to, maxGapMs })`（断点自动分段）。

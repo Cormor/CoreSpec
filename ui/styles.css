@@ -1581,13 +1581,9 @@ html, body {
   overflow: hidden;
 }
 
-.lx-table-scroll,
 .table-scroll {
   overscroll-behavior-y: auto;
   overscroll-behavior-x: contain;
-}
-
-.table-scroll {
   position: relative;
   width: 100%;
   flex: 1 1 auto;

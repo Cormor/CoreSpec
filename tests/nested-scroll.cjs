@@ -7,7 +7,7 @@ const { chromium } = require('playwright');
 const loadUI = require('./ui-fixture.cjs');
 
 async function waitForRelaySettled(page, timeoutMs = 450) {
-  await page.waitForFunction(() => !window.CoreSpecNestedScroll?.isActive(), null, { timeout: timeoutMs });
+  await page.waitForFunction(() => !window.LixingComponents?.NestedScroll?.isActive(), null, { timeout: timeoutMs });
   await page.waitForTimeout(24);
 }
 
@@ -178,7 +178,7 @@ async function assertNestedChain(page, { label, inner, outer, delta = 220, maxSt
 async function assertSingleWheelSeamlessRelay(page, { label, inner, outer, remainingPx = 20, wheelDelta = 120 }) {
   // --- Downward single-wheel split ---
   const downSetup = await page.evaluate(({ innerSel, outerSel, rem }) => {
-    window.CoreSpecNestedScroll?.cancel();
+    window.LixingComponents?.NestedScroll?.cancel();
     const inEl = document.querySelector(innerSel);
     const outEl = document.querySelector(outerSel);
     const maxIn = Math.max(0, inEl.scrollHeight - inEl.clientHeight);
@@ -248,7 +248,7 @@ async function assertSingleWheelSeamlessRelay(page, { label, inner, outer, remai
 
   // --- Upward single-wheel split ---
   const upSetup = await page.evaluate(({ innerSel, outerSel, rem }) => {
-    window.CoreSpecNestedScroll?.cancel();
+    window.LixingComponents?.NestedScroll?.cancel();
     const inEl = document.querySelector(innerSel);
     const outEl = document.querySelector(outerSel);
     const maxOut = Math.max(0, outEl.scrollHeight - outEl.clientHeight);
@@ -707,7 +707,16 @@ async function runDpiMatrixCheck(browser, scale, viewport) {
 
     await loadUI(page, true, true, false);
 
-    // 1. Computed overscroll-behavior invariants across all static containers
+    // 1. Computed overscroll-behavior invariants across all static containers & L1 NestedScroll ownership
+    const l1Owner = await page.evaluate(() => ({
+      privateRemoved: typeof window.CoreSpecNestedScroll === 'undefined',
+      l1Mounted: Boolean(window.LixingComponents?.NestedScroll?.getState().mounted),
+      version: window.LixingComponents?.version || ''
+    }));
+    assert.equal(l1Owner.privateRemoved, true, 'Private window.CoreSpecNestedScroll must be removed');
+    assert.equal(l1Owner.l1Mounted, true, 'L1 LixingComponents.NestedScroll must be mounted');
+    assert.equal(l1Owner.version, '0.3.4', 'CoreSpec must load LixingComponents 0.3.4');
+
     const obAudit = await page.evaluate(() => {
       const get = sel => [...document.querySelectorAll(sel)].map(el => {
         const cs = getComputedStyle(el);
@@ -759,7 +768,7 @@ async function runDpiMatrixCheck(browser, scale, viewport) {
 
     // 2B. Hardcore SINGLE-WHEEL simultaneous 3-level cascade (.gov-inst-panel 15px + #govRulesScroll 25px + #mainArea ~100px = 140px in ONE wheel!)
     const triSetup = await page.evaluate(() => {
-      window.CoreSpecNestedScroll?.cancel();
+      window.LixingComponents?.NestedScroll?.cancel();
       const panel = document.querySelector('#govRulesScroll .gov-inst-panel');
       const maxP = panel.scrollHeight - panel.clientHeight;
       const maxT = govRulesScroll.scrollHeight - govRulesScroll.clientHeight;
@@ -789,7 +798,7 @@ async function runDpiMatrixCheck(browser, scale, viewport) {
     } else {
       // Table scrolled panel above fold -> verify single-wheel upward 3-level cascade instead (panel 15px + table 25px + main ~100px)!
       const triUpSetup = await page.evaluate(() => {
-        window.CoreSpecNestedScroll?.cancel();
+        window.LixingComponents?.NestedScroll?.cancel();
         const panel = document.querySelector('#govRulesScroll .gov-inst-panel');
         mainArea.scrollTop = Math.min(mainArea.scrollHeight - mainArea.clientHeight, 160);
         govRulesScroll.scrollTop = 25;
@@ -812,7 +821,7 @@ async function runDpiMatrixCheck(browser, scale, viewport) {
 
     // 2C. Continuous high-frequency wheel (12ms cadence, zero pause) -> ZERO Chromium scroll latching!
     await page.evaluate(() => {
-      window.CoreSpecNestedScroll?.cancel();
+      window.LixingComponents?.NestedScroll?.cancel();
       const panel = document.querySelector('#govRulesScroll .gov-inst-panel');
       mainArea.scrollTop = 0;
       govRulesScroll.scrollTop = 0;
@@ -839,7 +848,7 @@ async function runDpiMatrixCheck(browser, scale, viewport) {
 
     // 2D. Trackpad high-frequency small-step direct pass-through (zero rAF latency!)
     await page.evaluate(() => {
-      window.CoreSpecNestedScroll?.cancel();
+      window.LixingComponents?.NestedScroll?.cancel();
       const panel = document.querySelector('#govRulesScroll .gov-inst-panel');
       mainArea.scrollTop = 0;
       govRulesScroll.scrollTop = 0;
@@ -850,7 +859,7 @@ async function runDpiMatrixCheck(browser, scale, viewport) {
     let sawRafOnTrackpad = false;
     for (let i = 0; i < 8; i++) {
       await page.mouse.wheel(0, 12);
-      const active = await page.evaluate(() => window.CoreSpecNestedScroll?.isActive());
+      const active = await page.evaluate(() => window.LixingComponents?.NestedScroll?.isActive());
       if (active) sawRafOnTrackpad = true;
     }
     const tpAfter = await page.evaluate(() => {
@@ -865,7 +874,7 @@ async function runDpiMatrixCheck(browser, scale, viewport) {
 
     // 2E. Rapid reverse braking: large downward wheel followed immediately by upward wheel must cancel stale downward momentum!
     await page.evaluate(() => {
-      window.CoreSpecNestedScroll?.cancel();
+      window.LixingComponents?.NestedScroll?.cancel();
       mainArea.scrollTop = 0;
       govRulesScroll.scrollTop = 200;
       const panel = document.querySelector('#govRulesScroll .gov-inst-panel');
@@ -890,7 +899,7 @@ async function runDpiMatrixCheck(browser, scale, viewport) {
     // 2F. Reduced-motion instant snap (zero rAF, synchronous single-wheel split!)
     await page.evaluate(() => {
       document.documentElement.setAttribute('data-lx-reduced-motion', '');
-      window.CoreSpecNestedScroll?.cancel();
+      window.LixingComponents?.NestedScroll?.cancel();
       const panel = document.querySelector('#govRulesScroll .gov-inst-panel');
       mainArea.scrollTop = 0;
       govRulesScroll.scrollTop = 0;
@@ -902,7 +911,7 @@ async function runDpiMatrixCheck(browser, scale, viewport) {
     const rmRes = await page.evaluate(() => {
       const panel = document.querySelector('#govRulesScroll .gov-inst-panel');
       const res = {
-        active: window.CoreSpecNestedScroll?.isActive(),
+        active: window.LixingComponents?.NestedScroll?.isActive(),
         pAtBottom: panel.scrollTop >= (panel.scrollHeight - panel.clientHeight) - 2,
         tTop: govRulesScroll.scrollTop
       };
@@ -914,7 +923,7 @@ async function runDpiMatrixCheck(browser, scale, viewport) {
 
     // 2G. Native passthrough guards: Ctrl+wheel (zoom), Shift+wheel (horizontal), and horizontal-dominant wheel must NOT be intercepted
     const passthrough = await page.evaluate(() => {
-      window.CoreSpecNestedScroll?.cancel();
+      window.LixingComponents?.NestedScroll?.cancel();
       const panel = document.querySelector('#govRulesScroll .gov-inst-panel');
       panel.scrollTop = 50;
       govRulesScroll.scrollTop = 50;
@@ -944,7 +953,7 @@ async function runDpiMatrixCheck(browser, scale, viewport) {
     await page.setViewportSize({ width: 960, height: 420 });
     await page.waitForTimeout(60);
     await page.evaluate(() => {
-      window.CoreSpecNestedScroll?.cancel();
+      window.LixingComponents?.NestedScroll?.cancel();
       const panel = document.querySelector('#govRulesScroll .gov-inst-panel');
       if (panel) panel.scrollTop = panel.scrollHeight;
       govRulesScroll.scrollTop = govRulesScroll.scrollHeight;
@@ -969,9 +978,9 @@ async function runDpiMatrixCheck(browser, scale, viewport) {
         mainMax: m.scrollHeight - m.clientHeight,
         mainTop: m.scrollTop,
         nx, ny,
-        nestedChainLen: window.CoreSpecNestedScroll.collectScrollChain(document.elementFromPoint(nx, ny)).chain.length,
+        nestedChainLen: window.LixingComponents?.NestedScroll.collectScrollChain(document.elementFromPoint(nx, ny)).chain.length,
         bx, by,
-        barChainLen: window.CoreSpecNestedScroll.collectScrollChain(document.elementFromPoint(bx, by)).chain.length
+        barChainLen: window.LixingComponents?.NestedScroll.collectScrollChain(document.elementFromPoint(bx, by)).chain.length
       };
     });
     assert.ok(exitSetup.nestedChainLen >= 2, `Expected nested point chainLength>=2, got ${JSON.stringify(exitSetup)}`);
@@ -980,16 +989,16 @@ async function runDpiMatrixCheck(browser, scale, viewport) {
     await page.mouse.wheel(0, 220);
     await page.waitForTimeout(16);
     const midExitState = await page.evaluate(() => ({
-      active: window.CoreSpecNestedScroll.isActive(),
-      pending: window.CoreSpecNestedScroll.getState().pendingDelta,
+      active: window.LixingComponents?.NestedScroll.isActive(),
+      pending: window.LixingComponents?.NestedScroll.getState().pendingDelta,
       mainTop: mainArea.scrollTop
     }));
     assert.equal(midExitState.active, true, `Mid-relay setup: downward relay should be active before moving out (${JSON.stringify({ exitSetup, midExitState })})`);
     await page.mouse.move(exitSetup.bx, exitSetup.by);
     await page.mouse.wheel(0, -120);
     const immediateAfterExit = await page.evaluate(() => ({
-      active: window.CoreSpecNestedScroll.isActive(),
-      pending: window.CoreSpecNestedScroll.getState().pendingDelta,
+      active: window.LixingComponents?.NestedScroll.isActive(),
+      pending: window.LixingComponents?.NestedScroll.getState().pendingDelta,
       mainTop: mainArea.scrollTop
     }));
     assert.equal(immediateAfterExit.active, false, 'Moving into non-nested outer area and wheeling must cancel stale relay rAF immediately');
@@ -1005,7 +1014,7 @@ async function runDpiMatrixCheck(browser, scale, viewport) {
 
     // 2G-3. CSS-class `scroll-behavior: smooth` on inner container must NOT fool physical displacement check into skipping inner!
     const smoothRes = await page.evaluate(() => {
-      window.CoreSpecNestedScroll?.cancel();
+      window.LixingComponents?.NestedScroll?.cancel();
       const style = document.createElement('style');
       style.id = 'testSmoothScrollStyle';
       style.textContent = '.test-css-smooth-scroll { scroll-behavior: smooth !important; }';
@@ -1018,7 +1027,7 @@ async function runDpiMatrixCheck(browser, scale, viewport) {
       const pBefore = panel.scrollTop;
       const computedBefore = getComputedStyle(panel).scrollBehavior;
       // Direct helper check: must synchronously consume ~20px in panel and ~100px in govRulesScroll
-      window.CoreSpecNestedScroll.applyDeltaToChain([panel, govRulesScroll], 120);
+      window.LixingComponents?.NestedScroll.applyDeltaToChain([panel, govRulesScroll], 120);
       const pDeltaSync = panel.scrollTop - pBefore;
       const tDeltaSync = govRulesScroll.scrollTop;
       const computedAfter = getComputedStyle(panel).scrollBehavior;
@@ -1041,7 +1050,7 @@ async function runDpiMatrixCheck(browser, scale, viewport) {
 
     // 2H. Full 3-level journey from 0 -> all 3 bottoms -> realtime observation push -> back to 0
     await page.evaluate(() => {
-      window.CoreSpecNestedScroll?.cancel();
+      window.LixingComponents?.NestedScroll?.cancel();
       mainArea.scrollTop = 0;
       govRulesScroll.scrollTop = 0;
       document.querySelector('#govRulesScroll .gov-inst-panel').scrollTop = 0;
@@ -1075,7 +1084,7 @@ async function runDpiMatrixCheck(browser, scale, viewport) {
 
     // Real-time observation push must preserve all 3 scroll positions AND seamlessly flush mid-relay without fighting
     await page.evaluate(() => {
-      window.CoreSpecNestedScroll?.cancel();
+      window.LixingComponents?.NestedScroll?.cancel();
       mainArea.scrollTop = 90;
       govRulesScroll.scrollTop = 80;
       document.querySelector('#govRulesScroll .gov-inst-panel').scrollTop = 110;
@@ -1099,7 +1108,7 @@ async function runDpiMatrixCheck(browser, scale, viewport) {
     await page.evaluate(() => { pushFrame(window.__makeObs(12), 'governance.observation'); });
     await waitForRelaySettled(page);
     const afterObsRelay = await page.evaluate(() => ({
-      active: window.CoreSpecNestedScroll?.isActive(),
+      active: window.LixingComponents?.NestedScroll?.isActive(),
       panel: Math.round(document.querySelector('#govRulesScroll .gov-inst-panel').scrollTop),
       table: Math.round(govRulesScroll.scrollTop),
       main: Math.round(mainArea.scrollTop)
@@ -1367,7 +1376,7 @@ async function runDpiMatrixCheck(browser, scale, viewport) {
       if (!c) return true;
       const ev = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -120 });
       c.dispatchEvent(ev);
-      return !window.CoreSpecNestedScroll?.isActive();
+      return !window.LixingComponents?.NestedScroll?.isActive();
     });
     assert.equal(canvasZoomOk, true, '3D core canvas wheel zoom must not be hijacked by nested-scroll relay');
     const procPt = await centerOf(page, '#procTableScroll');
@@ -1467,6 +1476,59 @@ async function runDpiMatrixCheck(browser, scale, viewport) {
     assert.equal(Math.round(await page.evaluate(() => mainArea.scrollTop)), 95, 'Modal inner->body seamless relay must NEVER leak scroll to background #mainArea');
     await page.keyboard.press('Escape');
     await page.waitForTimeout(160);
+
+    // 13. Middle-click nested autoscroll in real CoreSpec governance rules table -> #mainArea
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.waitForTimeout(60);
+    await page.click('button[data-view="governance"]');
+    await page.click('button[data-gov-tab="rules"]');
+    await page.waitForSelector('#govRulesBody tr');
+    const mcSetup = await page.evaluate(() => {
+      window.LixingComponents?.NestedScroll?.cancel();
+      const tbl = document.getElementById('govRulesScroll');
+      const main = document.getElementById('mainArea');
+      main.scrollTo({ top: 120, behavior: 'instant' });
+      tbl.scrollTo({ top: Math.max(0, tbl.scrollHeight - tbl.clientHeight - 30), behavior: 'instant' });
+      const box = tbl.getBoundingClientRect();
+      // Pick a non-interactive text cell inside the visible area of #govRulesScroll
+      let hitPt = null;
+      for (const td of tbl.querySelectorAll('tbody tr td')) {
+        if (td.querySelector('button,input,select,a')) continue;
+        const r = td.getBoundingClientRect();
+        if (r.width >= 20 && r.height >= 16 && r.top >= Math.max(box.top, 48) + 28 && r.bottom <= Math.min(box.bottom, window.innerHeight - 140)) {
+          hitPt = { x: r.left + r.width * 0.5, y: r.top + r.height * 0.5 };
+          break;
+        }
+      }
+      return {
+        tblMax: tbl.scrollHeight - tbl.clientHeight,
+        mainMax: main.scrollHeight - main.clientHeight,
+        mainBefore: main.scrollTop,
+        hitPt
+      };
+    });
+    assert.ok(mcSetup.tblMax > 20 && mcSetup.mainMax > mcSetup.mainBefore + 60, 'CoreSpec middle-click autoscroll requires overflowing table + mainArea');
+    assert.ok(mcSetup.hitPt, 'CoreSpec middle-click autoscroll could not find visible non-interactive cell in #govRulesScroll');
+    await page.mouse.move(mcSetup.hitPt.x, mcSetup.hitPt.y);
+    await page.mouse.down({ button: 'middle' });
+    await page.mouse.move(mcSetup.hitPt.x, mcSetup.hitPt.y + 110);
+    await page.waitForTimeout(320);
+    await page.mouse.up({ button: 'middle' });
+    await page.waitForTimeout(30);
+    const mcAfter = await page.evaluate(() => {
+      const tbl = document.getElementById('govRulesScroll');
+      const main = document.getElementById('mainArea');
+      return {
+        tblAtBottom: tbl.scrollTop >= (tbl.scrollHeight - tbl.clientHeight) - 2,
+        mainTop: main.scrollTop,
+        asActive: Boolean(window.LixingComponents?.NestedScroll?.isAutoscrolling()),
+        anchors: document.querySelectorAll('[data-lx-autoscroll-anchor]').length
+      };
+    });
+    assert.ok(mcAfter.tblAtBottom, 'CoreSpec middle-click autoscroll must finish #govRulesScroll to bottom');
+    assert.ok(mcAfter.mainTop > mcSetup.mainBefore + 40, `CoreSpec middle-click autoscroll must seamlessly drive #mainArea (before=${mcSetup.mainBefore}, after=${mcAfter.mainTop})`);
+    assert.equal(mcAfter.asActive, false, 'Middle-click release must exit autoscroll cleanly');
+    assert.equal(mcAfter.anchors, 0, 'Middle-click anchor must be cleaned up');
 
     assert.deepEqual(errors, [], 'Zero page errors expected in Part A');
     await page.close();
