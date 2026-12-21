@@ -170,7 +170,7 @@ const { chromium } = require('playwright');
             change({compressedGb:null, inversionCount:null});
             check(labels.includes('高提交 —'), 'missing process snapshot shown as zero');
             change({inversionCount:null});
-            check(labels.some(t => t.startsWith('压缩 0.0G')) && labels.includes('高提交 —'), 'compression zero not restored');
+            check(labels.some(t => t.startsWith(w === 321 ? '压缩 0.0 GiB' : '压缩 0.0G')) && labels.includes('高提交 —'), 'compression zero not restored');
             change({});
             check(labels.includes('高提交 0 项'), 'zero count not restored');
             change({inversionCount:1,topInversionRatio:10000000});
@@ -189,7 +189,7 @@ const { chromium } = require('playwright');
         }
         labels.length = 0;
         memory.render({...sample, kernelPagedGb:1.3},null,{sync:true});
-        check(labels.some(t => t.includes('2.3G')), 'stale kernel reading');
+        check(labels.some(t => t.includes('2.3 GiB') || t.includes('2.3G')), 'stale kernel reading');
         labels.length = 0;
         capAngles.length = 0;
         memory.render({...sample, commitLimitGb:0, commitPct:0},null,{sync:true});

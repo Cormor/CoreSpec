@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
@@ -325,7 +326,9 @@ public sealed class FlyoutHudForm : Form
     private long _lastPaintTickMs;
     private System.Windows.Forms.Timer? _trailingRepaintTimer;
     internal int RepaintRequestCountForTest { get; private set; }
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal Func<long> TickProvider { get; set; } = () => Environment.TickCount64;
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal Func<Point, (Rectangle WorkArea, Rectangle MonitorBounds, int Dpi)>? MonitorGeometryProviderForTest { get; set; }
     internal int CurrentShowGenerationForTest => _showGeneration;
 
@@ -368,6 +371,7 @@ public sealed class FlyoutHudForm : Form
     internal bool MotionRunning => _motionTimer?.Enabled == true;
     internal bool HasMotionScene => _motionScene != null;
     internal int MotionPaintCount { get; private set; }
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal Func<bool>? OffscreenMotionPreference { get; set; }
 
     // Dismiss hooks (only installed while visible and NOT pinned)
@@ -1572,9 +1576,9 @@ public sealed class FlyoutHudForm : Form
             return ("—", cpu.UtilityPct is double utility ? $"效用 {utility:0}%" : "CPU 时间缺测");
 
         string detail = cpu.UtilityPct is double pct
-            ? $"{cpu.EquivCores:0.0}/{cpu.LogicalCores} 核 · 效用 {pct:0}%"
-            : $"{cpu.EquivCores:0.0}/{cpu.LogicalCores} 核 · 效用 —";
-        return ($"{cpu.TimePct:0.0}%", detail);
+            ? $"{cpu.EquivCores:F2}/{cpu.LogicalCores} 核 · 效用 {pct:0}%"
+            : $"{cpu.EquivCores:F2}/{cpu.LogicalCores} 核 · 效用 —";
+        return ($"{cpu.TimePct:F1}%", detail);
     }
 
     internal static string CoreTitle(CpuTelemetry? cpu, int groupSize)
@@ -1747,7 +1751,7 @@ public sealed class FlyoutHudForm : Form
         }
         else if (cpu != null)
         {
-            string dpcLabel = $"用户 {cpu.UserPct:0}% · 内核 {cpu.KernelPurePct:0}% · DPC {cpu.DpcPct:F1}%";
+            string dpcLabel = $"用户 {cpu.UserPct:F1}% · 内核 {cpu.KernelPurePct:F1}% · DPC {cpu.DpcPct:F1}%";
             DrawTextEllipsis(g, dpcLabel, fSmall, bMuted,
                 new RectangleF(coreBox.Left + coreBox.Width * 0.48f, coreBox.Top + S(4f), coreBox.Width * 0.52f - S(9f), S(16f)),
                 align: StringAlignment.Far);
@@ -1810,12 +1814,12 @@ public sealed class FlyoutHudForm : Form
         {
             float trackSpacing = lay.IsCompact ? S(20f) : S(22f);
             DrawProgressTrack(g, memBox.Left + S(9f), memBox.Top + S(5f), memBox.Width - S(18f),
-                havePhysical ? $"物理内存 {mem.PhysicalUsedGb:F1} / {mem.PhysicalTotalGb:F1} GiB ({mem.PhysicalUsedPct:0}%)" : "物理内存 —",
+                havePhysical ? $"物理内存 {mem.PhysicalUsedGb:F1} / {mem.PhysicalTotalGb:F1} GiB ({mem.PhysicalUsedPct:F1}%)" : "物理内存 —",
                 havePhysical ? mem.PhysicalUsedPct / 100.0 : null, mem.PhysicalUsedPct >= 85 ? pal.Danger : pal.VizMemPhys, fSmall, pal);
 
             bool haveCommit = mem is { CommitChargeGb: not null, CommitLimitGb: > 0, CommitPct: not null };
             DrawProgressTrack(g, memBox.Left + S(9f), memBox.Top + S(5f) + trackSpacing, memBox.Width - S(18f),
-                haveCommit ? $"虚拟提交 {mem.CommitChargeGb:F1} / {mem.CommitLimitGb:F1} GiB ({mem.CommitPct:0}%)" : "虚拟提交 —",
+                haveCommit ? $"虚拟提交 {mem.CommitChargeGb:F1} / {mem.CommitLimitGb:F1} GiB ({mem.CommitPct:F1}%)" : "虚拟提交 —",
                 haveCommit ? mem.CommitPct / 100.0 : null, mem.CommitPct >= 80 ? pal.Warning : pal.VizMemCommit, fSmall, pal);
         }
 
@@ -1909,10 +1913,10 @@ public sealed class FlyoutHudForm : Form
 
             string metricText = _sortBy switch
             {
-                "mem" => $"专用 {p.PrivateWsMb:0} · 提交 {p.CommitMb:0} MiB",
+                "mem" => $"专用 {FormatMemoryMb(p.PrivateWsMb)} · 提交 {FormatMemoryMb(p.CommitMb)}",
                 "commit" => p.CommitRatio is double ratio
-                    ? $"提交 {p.CommitMb:0} MiB ({ratio:0.0}×)" : $"提交 {p.CommitMb:0} MiB · —",
-                "disk" => $"{p.IoReadMbSec + p.IoWriteMbSec:F1} MiB/s",
+                    ? $"提交 {FormatMemoryMb(p.CommitMb)} ({FormatCommitRatio(ratio)})" : $"提交 {FormatMemoryMb(p.CommitMb)} · —",
+                "disk" => FormatDiskRate(p.IoReadMbSec + p.IoWriteMbSec),
                 "net" => etwActive
                     ? p.CreateTime > 0 ? FormatNetRowRate(p.NetDownBytesSec, p.NetUpBytesSec, _netRateUnit) : "—"
                     : $"{p.ActiveConnections} 连接",
@@ -1930,8 +1934,8 @@ public sealed class FlyoutHudForm : Form
             // Reserve per metric, not per value, to keep labels stable during live updates.
             float metricReserveW = S(_sortBy switch
             {
-                "mem" => 154f,
-                "commit" => 132f,
+                "mem" => 162f,
+                "commit" => 142f,
                 "net" when etwActive => 124f,
                 _ => 100f
             });
@@ -1997,14 +2001,41 @@ public sealed class FlyoutHudForm : Form
         DrawCenteredText(g, "打开主控台 →", fBody, pal.OnAccentFill, _openConsoleRect);
     }
 
+    internal static string FormatMemoryMb(double mb)
+    {
+        if (!double.IsFinite(mb) || mb < 0) return "—";
+        if (mb >= 1023.95)
+            return $"{Math.Round(mb / 1024.0, 2, MidpointRounding.AwayFromZero).ToString("F2", System.Globalization.CultureInfo.InvariantCulture)} GiB";
+        if (mb > 0 && mb < 0.05) return "<0.1 MiB";
+        if (mb >= 100.0)
+            return $"{Math.Round(mb, 0, MidpointRounding.AwayFromZero).ToString("F0", System.Globalization.CultureInfo.InvariantCulture)} MiB";
+        return $"{Math.Round(mb, 1, MidpointRounding.AwayFromZero).ToString("F1", System.Globalization.CultureInfo.InvariantCulture)} MiB";
+    }
+
+    internal static string FormatCommitRatio(double ratio)
+    {
+        if (!double.IsFinite(ratio) || ratio < 0) return "—";
+        if (ratio > 0 && ratio < 0.005) return "<0.01×";
+        if (ratio >= 1000.0)
+            return $"{Math.Round(ratio, 0, MidpointRounding.AwayFromZero).ToString("F0", System.Globalization.CultureInfo.InvariantCulture)}×";
+        return $"{Math.Round(ratio, 2, MidpointRounding.AwayFromZero).ToString("F2", System.Globalization.CultureInfo.InvariantCulture)}×";
+    }
+
     internal static string FormatDiskRate(double rate, bool compact = false)
     {
         if (!double.IsFinite(rate) || rate < 0) return "—";
         if (rate == 0 || rate * 1024 >= 1023.95)
-            return compact ? $"{rate:F0} MiB/s" : $"{rate:F1} MiB/s";
+        {
+            double mib = compact
+                ? Math.Round(rate, 0, MidpointRounding.AwayFromZero)
+                : Math.Round(rate, 1, MidpointRounding.AwayFromZero);
+            return mib.ToString(compact ? "F0" : "F1", System.Globalization.CultureInfo.InvariantCulture) + " MiB/s";
+        }
         double bytes = rate * 1048576;
         if (bytes < .5) return "<1 B/s";
-        return bytes < 1023.5 ? $"{bytes:F0} B/s" : $"{rate * 1024:F1} KiB/s";
+        if (bytes < 1023.5)
+            return Math.Round(bytes, 0, MidpointRounding.AwayFromZero).ToString("F0", System.Globalization.CultureInfo.InvariantCulture) + " B/s";
+        return Math.Round(rate * 1024, 1, MidpointRounding.AwayFromZero).ToString("F1", System.Globalization.CultureInfo.InvariantCulture) + " KiB/s";
     }
 
     internal static (string Title, string Primary, string Detail, bool HasTotal) DiskReadout(DiskTelemetry? disk)
@@ -2211,7 +2242,7 @@ public sealed class FlyoutHudForm : Form
             case "disk":
             {
                 double totalDisk = Math.Max(0.0, p.IoReadMbSec + p.IoWriteMbSec);
-                double ratio = totalDisk > 0 ? Math.Clamp(Math.Log10(1.0 + totalDisk) / Math.Log10(501.0), 0.02, 1.0) : 0.0;
+                double ratio = totalDisk > 0 ? Math.Clamp(Math.Log10(1.0 + totalDisk) / 2.8, 0.0, 1.0) : 0.0;
                 Color col = totalDisk >= 400.0 ? pal.Danger
                     : totalDisk >= 100.0 ? pal.Warning
                     : (p.IoWriteMbSec > p.IoReadMbSec ? pal.VizDiskWrite : pal.VizDiskRead);
@@ -2221,8 +2252,9 @@ public sealed class FlyoutHudForm : Form
             {
                 if (etwActive)
                 {
-                    double mbSec = Math.Max(0.0, p.NetTotalBytesSec / 1_000_000.0);
-                    double ratio = mbSec > 0.0001 ? Math.Clamp(Math.Log10(1.0 + mbSec) / Math.Log10(101.0), 0.02, 1.0) : 0.0;
+                    double bytesSec = Math.Max(0.0, p.NetTotalBytesSec);
+                    double mbSec = bytesSec / 1_000_000.0;
+                    double ratio = bytesSec > 0 ? Math.Clamp(Math.Log10(1.0 + bytesSec / 1000.0) / 5.2, 0.0, 1.0) : 0.0;
                     Color col = mbSec >= 50.0 ? pal.Danger
                         : mbSec >= 10.0 ? pal.Warning
                         : (p.NetUpBytesSec > p.NetDownBytesSec ? pal.VizNetUp : pal.VizNetDown);

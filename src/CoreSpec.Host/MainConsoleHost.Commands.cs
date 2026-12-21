@@ -37,6 +37,14 @@ public sealed partial class MainConsoleHost
                     await InitializePageAsync(request);
                     break;
 
+                case "ui.firstPaint":
+                    if (request.Page.CanDeliverTo(_generation))
+                    {
+                        _uiSync.Post(_ => DismissLoadingOverlay(), null);
+                    }
+                    PostReply(request, true, "OK", 0, "ok");
+                    break;
+
                 case "ui.closeDecision":
                 {
                     bool accepted = AcceptCloseDecision(request.Page, GetOptionalString(payload, "id"),

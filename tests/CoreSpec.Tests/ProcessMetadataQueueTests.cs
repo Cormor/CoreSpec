@@ -72,4 +72,26 @@ public sealed class ProcessMetadataQueueTests
         Assert.Same(Resolved, cache.GetOrSchedule(101, 1));
         Assert.Equal(2, Volatile.Read(ref attempts));
     }
+
+    [Fact]
+    public void LazyWorkers_ExitToZeroWhenIdle_And_TryGetCachedNeverEnqueues()
+    {
+        int calls = 0;
+        using var cache = new ProcessMetadataCache(8, (_, _) =>
+        {
+            Interlocked.Increment(ref calls);
+            return Resolved;
+        }, () => 0, idleTimeoutMs: 80);
+
+        Assert.Equal(0, cache.ActiveWorkerCount);
+        Assert.Null(cache.TryGetCached(201, 1));
+        Assert.Equal(0, cache.ActiveWorkerCount);
+        Assert.Equal(0, cache.EnqueuedCount);
+        Assert.Equal(0, Volatile.Read(ref calls));
+
+        cache.GetOrSchedule(201, 1);
+        Assert.True(SpinWait.SpinUntil(() => cache.CachedCount == 1, 5000));
+        Assert.Same(Resolved, cache.TryGetCached(201, 1));
+        Assert.True(SpinWait.SpinUntil(() => cache.ActiveWorkerCount == 0, 3000));
+    }
 }

@@ -1,14 +1,14 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net6.0-windows</TargetFramework>
+    <TargetFramework>net10.0-windows</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
     <PlatformTarget>x64</PlatformTarget>
     <Platforms>x64</Platforms>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <LangVersion>10.0</LangVersion>
+    <LangVersion>14.0</LangVersion>
 
     <AssemblyName>CoreSpec</AssemblyName>
     <RootNamespace>CoreSpec.Host</RootNamespace>
@@ -17,9 +17,9 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
 
     <!-- PE Version Metadata -->
-    <Version>2.6.3</Version>
-    <AssemblyVersion>2.6.3.0</AssemblyVersion>
-    <FileVersion>2.6.3.0</FileVersion>
+    <Version>2.7.0</Version>
+    <AssemblyVersion>2.7.0.0</AssemblyVersion>
+    <FileVersion>2.7.0.0</FileVersion>
     <AssemblyTitle>核鉴 · CoreSpec 系统资源与进程监视器</AssemblyTitle>
     <Product>CoreSpec 核鉴系统资源与进程监视器</Product>
     <Company>Lixing 砺行</Company>
@@ -39,26 +39,27 @@
 
   <PropertyGroup Condition="'$(CoreSpecSingleFile)' == 'true'">
     <DefineConstants>$(DefineConstants);CORESPEC_SINGLE_FILE</DefineConstants>
-    <!-- The self-contained runtime is embedded, not serviced by Windows Update. -->
-    <CoreSpecRuntimePatch>6.0.36</CoreSpecRuntimePatch>
-    <RuntimeFrameworkVersion>$(CoreSpecRuntimePatch)</RuntimeFrameworkVersion>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
-    <SelfContained>true</SelfContained>
     <PublishSingleFile>true</PublishSingleFile>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(CoreSpecSingleFile)' == 'true' and '$(CoreSpecFlavor)' != 'lite'">
+    <!-- The self-contained runtime is embedded, not serviced by Windows Update. -->
+    <CoreSpecRuntimePatch>10.0.16</CoreSpecRuntimePatch>
+    <RuntimeFrameworkVersion>$(CoreSpecRuntimePatch)</RuntimeFrameworkVersion>
+    <SelfContained>true</SelfContained>
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
 
-    <!-- Assembly-Level Trimming: drop unused BCL/WPF assemblies while keeping every referenced assembly's members 100% intact -->
+    <!-- Partial trimming: trim IsTrimmable BCL assemblies while keeping WinForms/CoreSpec members intact -->
     <PublishTrimmed Condition="'$(CoreSpecDisableTrim)' == 'true'">false</PublishTrimmed>
     <PublishTrimmed Condition="'$(PublishTrimmed)' == ''">true</PublishTrimmed>
     <_SuppressWinFormsTrimError>true</_SuppressWinFormsTrimError>
-    <TrimMode>copyused</TrimMode>
-    <TrimmerDefaultAction>copyused</TrimmerDefaultAction>
+    <TrimMode>partial</TrimMode>
+    <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
     <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
     <DebuggerSupport>false</DebuggerSupport>
     <EventSourceSupport>false</EventSourceSupport>
-    <EnableUnsafeBinaryFormatterSerialization>false</EnableUnsafeBinaryFormatterSerialization>
-    <EnableUnsafeBinaryFormatterInDesigntimeLicenseContextSerialization>false</EnableUnsafeBinaryFormatterInDesigntimeLicenseContextSerialization>
     <HttpActivityPropagationSupport>false</HttpActivityPropagationSupport>
     <MetadataUpdaterSupport>false</MetadataUpdaterSupport>
     <EnableUnsafeUTF7Encoding>false</EnableUnsafeUTF7Encoding>
@@ -66,16 +67,22 @@
     <CustomResourceTypesSupport>false</CustomResourceTypesSupport>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(CoreSpecSingleFile)' == 'true' and '$(CoreSpecFlavor)' == 'lite'">
+    <SelfContained>false</SelfContained>
+    <EnableCompressionInSingleFile>false</EnableCompressionInSingleFile>
+    <PublishTrimmed>false</PublishTrimmed>
+    <RollForward>Minor</RollForward>
+  </PropertyGroup>
+
   <ItemGroup>
-    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="7" />
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="9" />
     <RuntimeHostConfigurationOption Include="System.GC.RetainVM" Value="false" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(CoreSpecSingleFile)' == 'true'">
-    <TrimmerRootAssembly Include="System.Text.Json" />
-    <!-- SDK 6.0.410 otherwise reuses runtimeconfig.json after a servicing
-         version change: its incremental cache key omits RuntimeFrameworkVersion. -->
-    <_GenerateRuntimeConfigurationPropertyInputsCacheToHash Include="CoreSpecRuntime-$(CoreSpecRuntimePatch)" />
+    <TrimmerRootAssembly Include="System.Text.Json" Condition="'$(SelfContained)' == 'true'" />
+    <!-- Include flavor/mode so incremental cache never bleeds runtimeconfig.json across flavors. -->
+    <_GenerateRuntimeConfigurationPropertyInputsCacheToHash Include="CoreSpecRuntime-$(CoreSpecFlavor)-$(SelfContained)-$(CoreSpecRuntimePatch)" />
   </ItemGroup>
 
   <ItemGroup>
@@ -100,23 +107,25 @@
   </ItemGroup>
 
   <Target Name="CheckCoreSpecRuntimePacks" BeforeTargets="GenerateSingleFileBundle"
-          DependsOnTargets="ResolveFrameworkReferences" Condition="'$(CoreSpecSingleFile)' == 'true'">
+          DependsOnTargets="ResolveFrameworkReferences" Condition="'$(CoreSpecSingleFile)' == 'true' and '$(SelfContained)' == 'true'">
     <ItemGroup>
       <_CoreSpecPacks Include="@(ResolvedRuntimePack)"
           Condition="'%(ResolvedRuntimePack.FrameworkName)' == 'Microsoft.NETCore.App' or '%(ResolvedRuntimePack.FrameworkName)' == 'Microsoft.WindowsDesktop.App'" />
-      <_CoreSpecPacks Include="@(ResolvedSingleFileHostPack)" />
+      <_CoreSpecHostPacks Include="@(ResolvedSingleFileHostPack)" />
     </ItemGroup>
-    <Error Condition="'@(_CoreSpecPacks->Count())' != '3' or '%(_CoreSpecPacks.NuGetPackageVersion)' != '$(CoreSpecRuntimePatch)'"
-           Text="Expected .NET, Windows Desktop and single-file host $(CoreSpecRuntimePatch); got @(_CoreSpecPacks->'%(NuGetPackageId) %(NuGetPackageVersion)')." />
+    <Error Condition="'@(_CoreSpecPacks->Count())' != '2' or '%(_CoreSpecPacks.NuGetPackageVersion)' != '$(CoreSpecRuntimePatch)'"
+           Text="Expected .NET and Windows Desktop runtime packs $(CoreSpecRuntimePatch); got @(_CoreSpecPacks->'%(NuGetPackageId) %(NuGetPackageVersion)')." />
+    <Error Condition="'@(_CoreSpecHostPacks->Count())' != '1' or '$([System.IO.Path]::GetFileName(&quot;%(_CoreSpecHostPacks.PackageDirectory)&quot;))' != '$(CoreSpecRuntimePatch)'"
+           Text="Expected single-file host pack $(CoreSpecRuntimePatch); got @(_CoreSpecHostPacks->'%(PackageDirectory)')." />
   </Target>
 
   <Target Name="PruneUnusedWpfAndDesignFromSingleFile"
           AfterTargets="ComputeResolvedFilesToPublishList;ILLink"
           BeforeTargets="GeneratePublishDependencyFile;GenerateSingleFileBundle"
-          Condition="'$(CoreSpecSingleFile)' == 'true'">
+          Condition="'$(CoreSpecSingleFile)' == 'true' and '$(SelfContained)' == 'true'">
     <PropertyGroup>
       <_PruneSingleFileExactNames>|d3dcompiler_47_cor3.dll|wpfgfx_cor3.dll|presentationnative_cor3.dll|penimc_cor3.dll|vcruntime140_cor3.dll|system.windows.forms.design.dll|system.design.dll|system.windows.forms.design.editors.dll|</_PruneSingleFileExactNames>
-      <_PruneSingleFileExactNames Condition="'$(PublishTrimmed)' == 'false'">$(_PruneSingleFileExactNames)directwriteforwarder.dll|presentationcore.dll|presentationframework.dll|presentationframework.aero.dll|presentationframework.aero2.dll|presentationframework.aerolite.dll|presentationframework.classic.dll|presentationframework.luna.dll|presentationframework.royale.dll|presentationframework-systemcore.dll|presentationframework-systemdata.dll|presentationframework-systemdrawing.dll|presentationframework-systemxml.dll|presentationframework-systemxmllinq.dll|presentationui.dll|reachframework.dll|system.printing.dll|system.windows.controls.ribbon.dll|system.windows.input.manipulations.dll|system.windows.presentation.dll|system.xaml.dll|uiautomationclient.dll|uiautomationclientsideproviders.dll|uiautomationprovider.dll|uiautomationtypes.dll|windowsbase.dll|windowsformsintegration.dll|</_PruneSingleFileExactNames>
+      <_PruneSingleFileExactNames Condition="'$(PublishTrimmed)' == 'false'">$(_PruneSingleFileExactNames)directwriteforwarder.dll|presentationcore.dll|presentationframework.dll|presentationframework.fluent.dll|presentationframework.aero.dll|presentationframework.aero2.dll|presentationframework.aerolite.dll|presentationframework.classic.dll|presentationframework.luna.dll|presentationframework.royale.dll|presentationframework-systemcore.dll|presentationframework-systemdata.dll|presentationframework-systemdrawing.dll|presentationframework-systemxml.dll|presentationframework-systemxmllinq.dll|presentationui.dll|reachframework.dll|system.printing.dll|system.windows.controls.ribbon.dll|system.windows.input.manipulations.dll|system.windows.presentation.dll|system.xaml.dll|uiautomationclient.dll|uiautomationclientsideproviders.dll|uiautomationprovider.dll|uiautomationtypes.dll|windowsbase.dll|windowsformsintegration.dll|</_PruneSingleFileExactNames>
     </PropertyGroup>
     <ItemGroup>
       <_PruneRuntimePackAssets Include="@(RuntimePackAsset)"

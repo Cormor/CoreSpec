@@ -73,10 +73,11 @@ const loadUI = require('./ui-fixture.cjs');
     assert.match(gameRowText, /运行中校准：开/);
     assert.match(gameRowText, /主力游戏/);
     assert.match(gameRowText, /当前命中 1 实例/);
-    assert.match(gameRowText, /被第 1 条「\*」遮蔽调度/);
+    assert.match(gameRowText, /被第 1 条「\*」遮蔽（命中即停）/);
 
-    // Click "移至其上方" moves GameA.exe above *.
+    // Click "移至其上方" opens confirmation dialog (explicitly required by user), then confirms moving GameA.exe above *.
     await page.locator('#govRulesBody .gov-shadow-btn').click();
+    await page.locator('.portal-menu.gov-menu').getByRole('menuitem', { name: '确认移动' }).click();
     await page.waitForFunction(() => document.querySelectorAll('#govRulesBody .gov-shadow-btn').length === 0);
     const reorderedPatterns = await page.locator('#govRulesBody tr td:nth-child(2)').allTextContents();
     assert.deepEqual(reorderedPatterns, ['GameA.exe', '*']);
@@ -111,11 +112,11 @@ const loadUI = require('./ui-fixture.cjs');
     assert.match(allText, /受保护将跳过/);
     assert.match(allText, /explorer\.exe/);
 
-    // Switch back to dir, set passThrough + recalibrateAffinity + note, save and inspect payload.
+    // Switch back to dir, save empty whitelist rule + note (no passThrough toggle exists!).
     await page.locator('.re-mode-seg button', { hasText: '目录下程序' }).click();
     await page.locator('.re-target-input').fill('D:\\Games');
     await page.locator('.re-target-input').dispatchEvent('input');
-    await page.locator('#govEditor').getByRole('switch', { name: '不干预放行' }).click();
+    assert.equal(await page.locator('#govEditor').getByRole('switch', { name: '不干预放行' }).count(), 0);
     await page.locator('#govEditor input[name="note"]').fill('游戏目录白名单');
     await page.locator('#govSubmit').click();
     await page.waitForFunction(() => document.getElementById('govEditor').hidden);
@@ -123,7 +124,7 @@ const loadUI = require('./ui-fixture.cjs');
     const savedRule = await page.evaluate(() => sent.filter(m => m.cmd === 'governance.upsertRule').at(-1)?.payload?.rule);
     assert.equal(savedRule.matchMode, 'dir');
     assert.equal(savedRule.pattern, 'D:\\Games');
-    assert.equal(savedRule.passThrough, true);
+    assert.equal('passThrough' in savedRule, false);
     assert.equal(savedRule.note, '游戏目录白名单');
 
     // 3. Clone button opens new editor with copied settings and blank pattern.

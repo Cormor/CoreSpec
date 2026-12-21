@@ -12,6 +12,7 @@ namespace CoreSpec.Control;
 /// </summary>
 public static class GovernanceRuleMatcher
 {
+    public const int MaxExtraMatches = 31;
     public const int MaxGlobPatternLength = 260;
     public const int MaxRegexPatternLength = 256;
     public const int MaxExplicitRepeat = 200;
@@ -67,8 +68,22 @@ public static class GovernanceRuleMatcher
             matchMode.Equals("path_glob", StringComparison.OrdinalIgnoreCase) ||
             matchMode.Equals("regex", StringComparison.OrdinalIgnoreCase));
 
-    public static bool IsCatchAllRule(GovernanceRule rule) =>
-        rule != null && IsCatchAll(rule.MatchMode, rule.Pattern);
+    public static bool IsCatchAllRule(GovernanceRule rule)
+    {
+        if (rule == null) return false;
+        foreach (var (mode, pattern) in rule.GetAllMatches())
+        {
+            if (IsCatchAll(mode, pattern)) return true;
+        }
+        return false;
+    }
+
+    public static string FormatPatternLabel(GovernanceRule rule)
+    {
+        if (rule == null) return "";
+        int extraCount = rule.ExtraMatches?.Count(e => e != null && !string.IsNullOrWhiteSpace(e.Pattern)) ?? 0;
+        return extraCount > 0 ? $"{rule.Pattern} (+{extraCount})" : (rule.Pattern ?? "");
+    }
 
     public static bool IsCatchAll(string? matchMode, string? pattern)
     {
@@ -78,11 +93,20 @@ public static class GovernanceRuleMatcher
         switch (mode)
         {
             case "wildcard":
-                return p == "*" || p == "*.*";
+            {
+                // Matches "*", "**", "*.*", "**.*", etc. (aligned with frontend /^[*]+(?:\.[*]+)?$/).
+                string[] parts = p.Split('.');
+                return parts.Length is 1 or 2 && parts.All(seg => seg.Length > 0 && seg.All(ch => ch == '*'));
+            }
             case "path_glob":
             {
                 string norm = NormalizeGlobPattern(p);
-                return norm.Length > 0 && norm.All(ch => ch == '*');
+                if (norm.Length == 0) return false;
+                if (norm.All(ch => ch == '*')) return true;
+                // Catch common wildcard-all forms such as "*.*", "*/*", "**/*".
+                return norm is "*.*" or "*/*" or "**/*" ||
+                    norm.Split('/', StringSplitOptions.RemoveEmptyEntries) is { Length: > 0 } segs &&
+                    segs.All(seg => seg is "*" or "**" or "*.*" || seg.All(ch => ch == '*'));
             }
             case "regex":
             {
@@ -782,77 +806,68 @@ public static class GovernanceRuleMatcher
     }
 }
 
-public sealed class CompiledRule
+public sealed class CompiledCondition
 {
-    public GovernanceRule Rule { get; }
-    public string Kind { get; }
-    /// <summary>True 1-based slot index inside its configuration list.</summary>
-    public int Rank { get; }
     public string MatchMode { get; }
+    public string RawPattern { get; }
     public string NormalizedPattern { get; }
     public string DirPrefix { get; }
     public string EffectiveGlobPattern { get; }
     public string? PathFileName { get; }
     public Regex? CompiledRegex { get; private set; }
     internal void OverrideRegexForTest(Regex rx) => CompiledRegex = rx;
-    public bool IsQuarantined => Rule.IsQuarantined;
-    public bool IsActive => Rule.Enabled && !Rule.IsQuarantined;
     public bool IsPathBased { get; }
     public bool IsCatchAll { get; }
 
     private int _consecutiveTimeouts;
     private volatile bool _regexTimeoutTripped;
-    private int _tripLogged;
 
     public bool RegexTimeoutTripped => _regexTimeoutTripped;
 
-    public CompiledRule(GovernanceRule rule, string kind, int rank)
+    public CompiledCondition(string? matchMode, string? rawPattern, bool isQuarantined)
     {
-        Rule = rule;
-        Kind = kind;
-        Rank = rank;
-        MatchMode = (rule.MatchMode ?? "name").Trim().ToLowerInvariant();
+        MatchMode = (matchMode ?? "name").Trim().ToLowerInvariant();
+        RawPattern = rawPattern ?? "";
         IsPathBased = GovernanceRuleMatcher.RequiresPath(MatchMode);
-        IsCatchAll = GovernanceRuleMatcher.IsCatchAllRule(rule);
+        IsCatchAll = GovernanceRuleMatcher.IsCatchAll(MatchMode, RawPattern);
         NormalizedPattern = "";
         DirPrefix = "";
         EffectiveGlobPattern = "";
 
-        if (rule.IsQuarantined) return;
+        if (isQuarantined) return;
 
         switch (MatchMode)
         {
             case "path":
-                NormalizedPattern = GovernanceRuleMatcher.NormalizePathForMatch(rule.Pattern);
-                PathFileName = Path.GetFileName(rule.Pattern);
+                NormalizedPattern = GovernanceRuleMatcher.NormalizePathForMatch(RawPattern);
+                PathFileName = Path.GetFileName(RawPattern);
                 break;
             case "dir":
-                NormalizedPattern = GovernanceRuleMatcher.NormalizePathForMatch(rule.Pattern);
+                NormalizedPattern = GovernanceRuleMatcher.NormalizePathForMatch(RawPattern);
                 DirPrefix = NormalizedPattern.Length == 0
                     ? ""
                     : (NormalizedPattern.EndsWith('/') ? NormalizedPattern : NormalizedPattern + "/");
                 break;
             case "path_glob":
-                NormalizedPattern = GovernanceRuleMatcher.NormalizeGlobPattern(rule.Pattern);
+                NormalizedPattern = GovernanceRuleMatcher.NormalizeGlobPattern(RawPattern);
                 EffectiveGlobPattern = GovernanceRuleMatcher.BuildEffectiveGlobPattern(NormalizedPattern);
                 break;
             case "regex":
-                NormalizedPattern = rule.Pattern;
-                if (GovernanceRuleMatcher.ValidatePattern("regex", rule.Pattern, out _, out _, out _, out _, out _, out var rx))
+                NormalizedPattern = RawPattern;
+                if (GovernanceRuleMatcher.ValidatePattern("regex", RawPattern, out _, out _, out _, out _, out _, out var rx))
                     CompiledRegex = rx;
                 break;
             default:
-                NormalizedPattern = rule.Pattern;
+                NormalizedPattern = RawPattern;
                 break;
         }
     }
 
     public bool Match(string processName, string? rawExePath, string? normalizedPath,
-        out int[]? matchSpan, out bool timedOut, bool allowDisabled = false)
+        out int[]? matchSpan, out bool timedOut)
     {
         matchSpan = null;
         timedOut = false;
-        if (IsQuarantined || (!allowDisabled && !Rule.Enabled)) return false;
         if (MatchMode == "regex" && _regexTimeoutTripped) return false;
 
         switch (MatchMode)
@@ -915,6 +930,74 @@ public sealed class CompiledRule
     }
 
     public void TripRegexTimeout() => _regexTimeoutTripped = true;
+}
+
+public sealed class CompiledRule
+{
+    public GovernanceRule Rule { get; }
+    public string Kind { get; }
+    /// <summary>True 1-based slot index inside its configuration list.</summary>
+    public int Rank { get; }
+    public CompiledCondition[] Conditions { get; }
+    public string MatchMode => Conditions[0].MatchMode;
+    public string NormalizedPattern => Conditions[0].NormalizedPattern;
+    public string DirPrefix => Conditions[0].DirPrefix;
+    public string EffectiveGlobPattern => Conditions[0].EffectiveGlobPattern;
+    public string? PathFileName => Conditions[0].PathFileName;
+    public Regex? CompiledRegex => Conditions[0].CompiledRegex;
+    internal void OverrideRegexForTest(Regex rx) => Conditions[0].OverrideRegexForTest(rx);
+    public bool IsQuarantined => Rule.IsQuarantined;
+    public bool IsActive => Rule.Enabled && !Rule.IsQuarantined;
+    public bool HasPathCondition { get; }
+    public bool HasNonPathCondition { get; }
+    public bool HasRegexCondition { get; }
+    public bool IsPathBased => HasPathCondition;
+    public bool IsCatchAll { get; }
+
+    private volatile bool _regexTimeoutTripped;
+    private int _tripLogged;
+
+    public bool RegexTimeoutTripped => _regexTimeoutTripped || Conditions.Any(c => c.RegexTimeoutTripped);
+
+    public CompiledRule(GovernanceRule rule, string kind, int rank)
+    {
+        Rule = rule;
+        Kind = kind;
+        Rank = rank;
+
+        var list = new List<CompiledCondition>(1 + (rule.ExtraMatches?.Count ?? 0));
+        foreach (var (mode, pat) in rule.GetAllMatches())
+            list.Add(new CompiledCondition(mode, pat, rule.IsQuarantined));
+        Conditions = list.ToArray();
+
+        HasPathCondition = Conditions.Any(c => c.IsPathBased);
+        HasNonPathCondition = Conditions.Any(c => !c.IsPathBased);
+        HasRegexCondition = Conditions.Any(c => c.MatchMode == "regex");
+        IsCatchAll = Conditions.Any(c => c.IsCatchAll);
+    }
+
+    public bool Match(string processName, string? rawExePath, string? normalizedPath,
+        out int[]? matchSpan, out bool timedOut, bool allowDisabled = false, bool allowPath = true)
+    {
+        matchSpan = null;
+        timedOut = false;
+        if (IsQuarantined || (!allowDisabled && !Rule.Enabled) || RegexTimeoutTripped) return false;
+
+        for (int i = 0; i < Conditions.Length; i++)
+        {
+            var cond = Conditions[i];
+            if (!allowPath && cond.IsPathBased) continue;
+            if (cond.Match(processName, rawExePath, normalizedPath, out var span, out bool condTo))
+            {
+                matchSpan = span;
+                return true;
+            }
+            if (condTo) timedOut = true;
+        }
+        return false;
+    }
+
+    public void TripRegexTimeout() => _regexTimeoutTripped = true;
 
     public bool TryClaimTripLog() => Interlocked.CompareExchange(ref _tripLogged, 1, 0) == 0;
 }
@@ -932,6 +1015,12 @@ public sealed class CompiledGovernanceRuleSet
     public CompiledRule[] ActiveGlobOrRegexRules { get; }
     public bool HasEnabledPathRules { get; }
     public bool HasEnabledRegexRules { get; }
+    public bool HasAggregateOrInstanceCountRules { get; }
+    public bool HasEnabledForceScopeRules { get; }
+    public bool HasEnabledForceScopePathRules { get; }
+    public HashSet<string> ForceExactPathNames { get; }
+    public string[] ForceDirPrefixes { get; }
+    public CompiledRule[] ForceGlobOrRegexRules { get; }
 
     public CompiledGovernanceRuleSet(GovernanceConfig config)
     {
@@ -942,31 +1031,87 @@ public sealed class CompiledGovernanceRuleSet
         AllActiveRules = Rules.Concat(Limiters).Concat(Watchdogs).Where(r => r.IsActive).ToArray();
 
         ActiveExactPathNames = AllActiveRules
-            .Where(r => r.MatchMode == "path" && !string.IsNullOrEmpty(r.PathFileName))
-            .Select(r => r.PathFileName!)
+            .SelectMany(r => r.Conditions)
+            .Where(c => c.MatchMode == "path" && !string.IsNullOrEmpty(c.PathFileName))
+            .Select(c => c.PathFileName!)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         // R18-A: Include KeepRunningPath file names for path-based KeepRunning rules so another process
         // with the same image name in a different directory always gets its verified path queried instead of
         // leaving row.Path == null and causing KeepRunning to falsely treat the target as alive.
         ActiveKeepRunningPathFileNames = Rules
-            .Where(r => r.IsActive && r.IsPathBased && r.Rule is ProcessRule { KeepRunning: true } pr && !string.IsNullOrEmpty(pr.KeepRunningPath))
+            .Where(r => r.IsActive && r.HasPathCondition && r.Rule is ProcessRule { KeepRunning: true } pr && !string.IsNullOrEmpty(pr.KeepRunningPath))
             .Select(r => Path.GetFileName(((ProcessRule)r.Rule).KeepRunningPath))
             .Where(name => !string.IsNullOrEmpty(name))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         ActiveDirPrefixes = AllActiveRules
-            .Where(r => r.MatchMode == "dir" && !string.IsNullOrEmpty(r.DirPrefix))
-            .Select(r => r.DirPrefix)
+            .SelectMany(r => r.Conditions)
+            .Where(c => c.MatchMode == "dir" && !string.IsNullOrEmpty(c.DirPrefix))
+            .Select(c => c.DirPrefix)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
 
         ActiveGlobOrRegexRules = AllActiveRules
-            .Where(r => r.MatchMode is "path_glob" or "regex")
+            .Where(r => r.Conditions.Any(c => c.MatchMode is "path_glob" or "regex"))
             .ToArray();
 
-        HasEnabledPathRules = AllActiveRules.Any(r => r.IsPathBased);
-        HasEnabledRegexRules = AllActiveRules.Any(r => r.MatchMode == "regex");
+        var activeForceRules = Rules
+            .Where(r => r.IsActive && r.Rule is ProcessRule { ForceScope: true })
+            .ToArray();
+        HasEnabledForceScopeRules = activeForceRules.Length > 0;
+        HasEnabledForceScopePathRules = activeForceRules.Any(r => r.HasPathCondition);
+        ForceExactPathNames = activeForceRules
+            .SelectMany(r => r.Conditions)
+            .Where(c => c.MatchMode == "path" && !string.IsNullOrEmpty(c.PathFileName))
+            .Select(c => c.PathFileName!)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        ForceDirPrefixes = activeForceRules
+            .SelectMany(r => r.Conditions)
+            .Where(c => c.MatchMode == "dir" && !string.IsNullOrEmpty(c.DirPrefix))
+            .Select(c => c.DirPrefix)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        ForceGlobOrRegexRules = activeForceRules
+            .Where(r => r.Conditions.Any(c => c.MatchMode is "path_glob" or "regex"))
+            .ToArray();
+
+        HasEnabledPathRules = AllActiveRules.Any(r => r.HasPathCondition);
+        HasEnabledRegexRules = AllActiveRules.Any(r => r.HasRegexCondition);
+        HasAggregateOrInstanceCountRules =
+            Rules.Any(cr => cr.IsActive && cr.Rule is ProcessRule pr &&
+                (pr.MaxInstances > 0 || pr.InstanceBalance || pr.PerformanceMode) &&
+                cr.HasNonPathCondition) ||
+            Watchdogs.Any(cr => cr.IsActive && cr.Rule is WatchdogRule wr &&
+                wr.Metric == "instance_count" && cr.HasNonPathCondition);
+    }
+
+    public bool CoarseNeedsForceVerifiedPath(
+        string processName,
+        string? cachedExePath,
+        FrameRegexBudget? regexBudget = null,
+        Action<CompiledRule>? onRegexTimeoutTripped = null)
+    {
+        if (ForceExactPathNames.Contains(processName)) return true;
+        if (ForceDirPrefixes.Length == 0 && ForceGlobOrRegexRules.Length == 0) return false;
+        if (string.IsNullOrEmpty(cachedExePath)) return true;
+
+        string norm = GovernanceRuleMatcher.NormalizePathForMatch(cachedExePath);
+        if (norm.Length == 0) return true;
+
+        for (int i = 0; i < ForceDirPrefixes.Length; i++)
+        {
+            if (norm.StartsWith(ForceDirPrefixes[i], StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        for (int i = 0; i < ForceGlobOrRegexRules.Length; i++)
+        {
+            var cr = ForceGlobOrRegexRules[i];
+            if (GovernanceRuleArbiter.MatchWithBudget(cr, processName, cachedExePath, norm,
+                    allowDisabled: false, regexBudget, onRegexTimeoutTripped, out _))
+                return true;
+        }
+        return false;
     }
 
     public bool CoarseNeedsVerifiedPath(

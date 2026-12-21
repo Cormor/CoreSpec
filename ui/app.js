@@ -119,6 +119,7 @@
     activeView: 'overview',
     governance: null, govSubTab: 'overview',
     hwSubTab: 'all',           // 'all' | 'cpu' | 'memory' | 'gpu' | 'disk'
+    diskViewMode: 'physical',  // 'physical' | 'logical'
     startupSubTab: 'startup',  // 'startup' | 'services'
     hideMsSigned: false,
     netShowAllAdapters: false,
@@ -158,6 +159,7 @@
       trayStyle: 'bars',
       l2IdleDisposeSec: 20,
       hardwareGpuAccel: false,
+      preferEfficiencyCores: true,
       minimizeToTrayOnClose: true,
       tablePrefsVersion: 2,
       tablePrefs: {},
@@ -229,6 +231,87 @@
     return Boolean(state.settings.reducedMotion || (rmMediaQuery && rmMediaQuery.matches));
   }
 
+  function isMotionEnabled() {
+    return !isReducedMotionEffective() && !contrast?.matches && !document.hidden;
+  }
+
+  function getCompactOverviewHeightPx() {
+    return window.innerWidth <= 680 ? 168 : 146;
+  }
+
+  function triggerOneShotClass(el, className, fallbackMs = 220) {
+    if (!el || !isMotionEnabled()) return;
+    el.classList.remove(className);
+    void el.offsetWidth;
+    el.classList.add(className);
+    clearTimeout(el._oneShotTimers?.[className]);
+    el._oneShotTimers = el._oneShotTimers || {};
+    el._oneShotTimers[className] = setTimeout(() => {
+      el.classList.remove(className);
+    }, fallbackMs);
+  }
+
+  let suppressBannerMotion = false;
+
+  function setBannerHiddenAnimated(el, shouldHide) {
+    if (!el) return;
+    const wasHidden = el.hidden;
+    el.hidden = shouldHide;
+    if (shouldHide) {
+      el._heightFoldAnim?.cancel();
+      el._heightFoldAnim = null;
+      return;
+    }
+    if (!suppressBannerMotion && wasHidden && !shouldHide && isMotionEnabled() && el.closest?.('.view-section.active, .inspector-drawer.open')) {
+      el._heightFoldAnim?.cancel();
+      const targetH = el.scrollHeight;
+      if (targetH <= 0) return;
+      el.style.overflow = 'hidden';
+      const anim = el.animate([
+        { height: '0px', opacity: 0 },
+        { height: targetH + 'px', opacity: 1 }
+      ], { duration: 160, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' });
+      el._heightFoldAnim = anim;
+      const done = () => {
+        if (el._heightFoldAnim === anim) {
+          el._heightFoldAnim = null;
+          el.style.overflow = '';
+        }
+      };
+      anim.onfinish = done;
+      anim.oncancel = done;
+    }
+  }
+
+  function animateHeightFold(el, mutate) {
+    if (!el || typeof mutate !== 'function') return;
+    if (!isMotionEnabled() || !el.closest?.('.view-section.active')) {
+      el._heightFoldAnim?.cancel();
+      el._heightFoldAnim = null;
+      mutate();
+      return;
+    }
+    el._heightFoldAnim?.cancel();
+    const startH = el.getBoundingClientRect().height;
+    mutate();
+    const endH = el.getBoundingClientRect().height;
+    if (Math.abs(endH - startH) < 1) return;
+    el.style.overflow = 'hidden';
+    const anim = el.animate([
+      { height: startH + 'px' },
+      { height: endH + 'px' }
+    ], { duration: 180, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' });
+    el._heightFoldAnim = anim;
+    const done = () => {
+      if (el._heightFoldAnim === anim) {
+        el._heightFoldAnim = null;
+        el.style.overflow = '';
+      }
+    };
+    anim.onfinish = done;
+    anim.oncancel = done;
+  }
+
   // ---------- Table Definitions (6 + 1 Tables) ----------
   const PROCESS_COLUMNS = [
     { id: 'name', label: '进程名称', group: '核心标识', align: 'left', defaultVisible: true, defaultWidth: 220, growTo: [272, 390], compactBelow: 242, minWidth: 150, maxWidth: 800, locked: true, defaultSortDesc: false },
@@ -250,7 +333,7 @@
     { id: 'netDown', label: '下载网速', group: '网络', align: 'right', defaultVisible: false, defaultWidth: 96, growTo: [114, 132], minWidth: 80, maxWidth: 800, defaultSortDesc: true },
     { id: 'netUp', label: '上传网速', group: '网络', align: 'right', defaultVisible: false, defaultWidth: 96, growTo: [114, 132], minWidth: 80, maxWidth: 800, defaultSortDesc: true },
     { id: 'netLoopback', label: '环回网速', group: '网络', align: 'right', defaultVisible: false, defaultWidth: 96, growTo: [114, 132], minWidth: 80, maxWidth: 800, defaultSortDesc: true },
-    { id: 'threads', label: '线程数', group: '状态与诊断', align: 'right', defaultVisible: false, defaultWidth: 72, minWidth: 58, maxWidth: 800, defaultSortDesc: true },
+    { id: 'threads', label: '线程数', group: '状态与诊断', align: 'right', defaultVisible: false, defaultWidth: 72, minWidth: 64, maxWidth: 800, defaultSortDesc: true },
     { id: 'handles', label: '句柄数', group: '状态与诊断', align: 'right', defaultVisible: false, defaultWidth: 78, minWidth: 62, maxWidth: 800, defaultSortDesc: true },
     { id: 'status', label: '运行状态', group: '状态与诊断', align: 'left', defaultVisible: false, defaultWidth: 78, minWidth: 66, maxWidth: 800, defaultSortDesc: true },
     { id: 'risk', label: '防护等级', group: '状态与诊断', align: 'left', defaultVisible: false, defaultWidth: 88, minWidth: 72, maxWidth: 800, defaultSortDesc: true },
@@ -515,6 +598,7 @@
     procScrollClientH: 0,
     procRowH: 0,
     memCardNarrow: false,
+    memBtnTight: false,
     diskCardNarrow: false,
     diskCardConciseMini: false,
     netCardNarrow: false
@@ -534,6 +618,7 @@
   let rafId = 0;
   let lastRafTs = 0;
   let overviewPendingForceText = false;
+  let overviewPendingForceMeasure = false;
   let lastTimelineSig = '';
   let timelineLastNeedsMore = false;
   let hasInitialTelemetryPainted = false;
@@ -551,8 +636,7 @@
   }
 
   function isCompactCanvasMode() {
-    const mode = getEffectiveHeaderMode();
-    return mode === 'compact' || window.innerWidth < 1120;
+    return getEffectiveHeaderMode() === 'compact';
   }
 
   function getOverviewMinFrameMs() {
@@ -570,6 +654,7 @@
       'kpiDiskMini', 'collapsedDiskVal', 'collapsedDiskFill',
       'kpiNetMini', 'collapsedNetVal', 'collapsedNetFill',
       'procTableBody', 'procTableScroll', 'procEmptyState', 'procEmptyMessage',
+      'procEmptyHint', 'btnKeepCoreOnly',
       'btnClearProcFilters', 'procFooterSummary', 'procRowLocator', 'btnUnlockNetSpeed',
       'railHealthTitle', 'railHealthDesc', 'selfCpuVal', 'selfTotalMemVal',
       'badgeProcCount', 'badgeCoreCount', 'badgeNetConn', 'badgeSpikes',
@@ -686,6 +771,7 @@
     const pal = Viz.getPalette();
     const effReduced = isReducedMotionEffective();
     const isSync = Boolean(opts.sync);
+    const forceMeasure = Boolean(opts.forceMeasure);
     const updateText = opts.updateText !== false;
     const collapsed = isOverviewCollapsed();
     const compactPanels = getEffectiveHeaderMode() === 'compact';
@@ -705,12 +791,14 @@
         const needs3D = Boolean(core3D.render(state.snapshot.cpu.cores, pal, dtSec, effReduced, {
           dt: dtSec,
           sync: isSync,
+          forceMeasure,
           reducedMotion: effReduced,
           updateText,
           sampleIntervalMs,
           hardwareGpuAccel,
           compact: compact3D
         }));
+        syncReset3DButton();
         canvasDirty.core = needs3D && !isSync && !effReduced;
         if (canvasDirty.core) anyStillNeeds = true;
       }
@@ -719,6 +807,7 @@
         const needsMem = Boolean(memViz.render(state.snapshot.memory, pal, {
           dt: dtSec,
           sync: isSync,
+          forceMeasure,
           reducedMotion: effReduced,
           updateText,
           compact: compactPanels,
@@ -735,7 +824,7 @@
         replayTimeline: state.snapshot.isReplay ? state.snapshot.timeline || [] : null,
         replayTimestampMs: state.snapshot.isReplay ? state.snapshot.timestampMs : 0,
         replayOffsetSec: state.replayOffsetSec,
-        dt: dtSec, sync: isSync, reducedMotion: effReduced, updateText, compact: compactPanels
+        dt: dtSec, sync: isSync, forceMeasure, reducedMotion: effReduced, updateText, compact: compactPanels
       };
       if (canvasDirty.disk && diskViz && state.snapshot.disk) {
         const needsDisk = Boolean(diskViz.render(state.snapshot.disk, pal, {
@@ -765,11 +854,12 @@
       const sig = typeof timelineViz.getStateSignature === 'function'
         ? timelineViz.getStateSignature(state.snapshot.timeline, state.replayOffsetSec, state.timelineMetric, pal, state.streamState === 'REPLAY')
         : '';
-      if (isSync || sig !== lastTimelineSig || timelineLastNeedsMore) {
+      if (isSync || forceMeasure || sig !== lastTimelineSig || timelineLastNeedsMore) {
         const needsTl = Boolean(timelineViz.render(state.snapshot.timeline, state.replayOffsetSec, pal, {
           replay: state.streamState === 'REPLAY',
           dt: dtSec,
           sync: isSync,
+          forceMeasure,
           reducedMotion: effReduced,
           metric: state.timelineMetric
         }));
@@ -800,6 +890,9 @@
     if (opts.forceText) {
       overviewPendingForceText = true;
     }
+    if (opts.forceMeasure) {
+      overviewPendingForceMeasure = true;
+    }
 
     if (!hasAnyDirtyOverviewCanvas()) {
       return;
@@ -808,8 +901,10 @@
     if (isReducedMotionEffective() || opts.sync === true) {
       stopOverviewAnimRaf();
       const allowText = overviewPendingForceText || shouldUpdateCanvasText(performance.now(), true);
+      const forceMeasure = overviewPendingForceMeasure;
       overviewPendingForceText = false;
-      renderAllOverviewCanvases(0.016, { sync: Boolean(opts.sync), updateText: allowText });
+      overviewPendingForceMeasure = false;
+      renderAllOverviewCanvases(0.016, { sync: Boolean(opts.sync), forceMeasure, updateText: allowText });
       return;
     }
 
@@ -838,9 +933,11 @@
     lastRafTs = ts;
 
     const allowText = overviewPendingForceText || shouldUpdateCanvasText(ts, false);
+    const forceMeasure = overviewPendingForceMeasure;
     overviewPendingForceText = false;
+    overviewPendingForceMeasure = false;
 
-    const stillNeeds = renderAllOverviewCanvases(dtSec, { sync: false, updateText: allowText });
+    const stillNeeds = renderAllOverviewCanvases(dtSec, { sync: false, forceMeasure, updateText: allowText });
     if (stillNeeds) {
       rafId = requestAnimationFrame(onOverviewAnimRaf);
     } else {
@@ -868,14 +965,15 @@
 
   function fmtMb(mb) {
     const v = Number(mb) || 0;
-    if (v >= 1024) return `${(v / 1024).toFixed(2)} GiB`;
-    if (v > 0 && v < .1) return '<0.1 MiB';
+    if (v >= 1023.95) return `${(v / 1024).toFixed(2)} GiB`;
+    if (v > 0 && v < 0.05) return '<0.1 MiB';
     return `${v.toFixed(v >= 100 ? 0 : 1)} MiB`;
   }
 
   function fmtCommitRatio(ratio, digits = 2) {
     if (!Number.isFinite(ratio)) return '—';
-    if (ratio > 0 && ratio < .01) return '<0.01×';
+    const threshold = 0.5 * Math.pow(10, -digits);
+    if (ratio > 0 && ratio < threshold) return `<${(1 / Math.pow(10, digits)).toFixed(digits)}×`;
     return ratio.toFixed(ratio >= 1000 ? 0 : digits) + '×';
   }
 
@@ -1227,11 +1325,16 @@
     return clamp(Math.log10(1 + Math.max(0, bytesSec) / 1000) / 5.2, 0, 1);
   }
 
-  function fmtFileTime(fileTime) {
+  function filetimeToUnixMs(fileTime) {
     const bi = parseBigIntSafe(fileTime);
-    if (bi <= 0n) return '-';
+    if (bi <= 0n) return null;
     const ms = Number(bi / 10000n) - FILETIME_EPOCH_DIFF_MS;
-    if (!Number.isFinite(ms) || ms < 946684800000) return '-';
+    return Number.isFinite(ms) && ms >= 946684800000 ? ms : null;
+  }
+
+  function fmtFileTime(fileTime) {
+    const ms = filetimeToUnixMs(fileTime);
+    if (ms == null) return '-';
     const d = new Date(ms);
     if (Number.isNaN(d.getTime())) return '-';
     const now = new Date();
@@ -1282,6 +1385,7 @@
     }
 
     const root = document.documentElement;
+    if (root.style.background) root.style.background = '';
     if (!opts.sync) {
       root.classList.add('theme-switching');
     }
@@ -1293,6 +1397,7 @@
     if (effReduced || contrast?.matches) {
       streamFeedback?.cancel();
       adapterFold?.cancel();
+      cancelOverviewHeaderMotion();
     }
     Viz.invalidatePaletteCache?.();
     window.LixingComponents?.setReducedMotion?.(effReduced, document);
@@ -1318,7 +1423,7 @@
   const VISUAL_SETTING_KEYS = ['palette', 'theme', 'a11y', 'reducedMotion', 'themeFollowMode'];
   const settingWrites = new window.CoreSpecSettingWrites(state.settings);
 
-  function applySettingValues(patch) {
+  function applySettingValues(patch, opts = {}) {
     Object.assign(state.settings, patch);
     const hasVisualPatch = Boolean(
       patch &&
@@ -1338,7 +1443,9 @@
       markAllCanvasesDirty();
       wake3D({ forceText: true });
     }
-    if ('overviewHeaderMode' in patch || 'overviewHeaderHeightPx' in patch) applyOverviewHeaderMode();
+    if ('overviewHeaderMode' in patch || 'overviewHeaderHeightPx' in patch) {
+      applyOverviewHeaderMode({ animate: Boolean(opts.animate) });
+    }
     if ('netRateUnit' in patch && state.snapshot) onTelemetrySnapshot(state.snapshot, false, { forceTextUpdate: true });
     syncSettingsControls();
   }
@@ -1349,7 +1456,7 @@
 
   async function saveSettingsPatch(patch, opts = {}) {
     const finish = settingWrites.begin(patch);
-    applySettingValues(patch);
+    applySettingValues(patch, opts);
     const reply = await Bridge.invoke('settings.save', patch);
     const { current, effective } = finish(reply);
     const corrections = {};
@@ -1612,6 +1719,26 @@
       : state.browserHardwareAccel === null ? (gpuOn ? '设为开启' : '设为关闭')
       : gpuOn === state.browserHardwareAccel ? (gpuOn ? '已开启' : '已关闭') : (gpuOn ? '下次开启' : '下次关闭'));
 
+    // C19 LixingSwitch: 优先运行在能效核（E 核）
+    const btnEffCores = document.getElementById('btnTogglePreferEfficiencyCores');
+    const descEffCores = document.getElementById('preferEfficiencyCoresDesc');
+    const isHybridCpu = Boolean(state.topology?.isHeterogeneous ?? state.snapshot?.cpu?.isHeterogeneous);
+    const effOn = state.settings.preferEfficiencyCores !== false;
+    if (switchInstances.preferEfficiencyCores) switchInstances.preferEfficiencyCores.setChecked(effOn);
+    else if (btnEffCores) btnEffCores.setAttribute('aria-checked', String(effOn));
+    if (btnEffCores) {
+      btnEffCores.disabled = !isHybridCpu;
+      btnEffCores.setAttribute('aria-disabled', String(!isHybridCpu));
+    }
+    setText('preferEfficiencyCoresStateLabel', !isHybridCpu ? '不适用'
+      : settingWrites.busy('preferEfficiencyCores') ? '保存中'
+      : effOn ? '已开启' : '已关闭');
+    if (descEffCores) {
+      descEffCores.textContent = isHybridCpu
+        ? '混合架构 CPU 上默认将核鉴及子进程调度至 E 核，避免占用性能核（P 核）。'
+        : '当前处理器非混合大小核架构，无需单独调度至 E 核。';
+    }
+
     const followUpOn = state.settings.trayFollowUp !== false;
     if (switchInstances.trayFollowUp) switchInstances.trayFollowUp.setChecked(followUpOn);
     else document.getElementById('btnTrayFollowUp').setAttribute('aria-checked', String(followUpOn));
@@ -1787,8 +1914,10 @@
         const isNarrow = w > 0 && w < 275;
         target.classList.toggle('is-narrow-card', isNarrow);
         if (target === uiRefs.memCardEl) {
-          if (layoutCache.memCardNarrow !== isNarrow) kpiNarrowChanged = true;
+          const nextTight = w > 0 && w < 215;
+          if (layoutCache.memCardNarrow !== isNarrow || layoutCache.memBtnTight !== nextTight) kpiNarrowChanged = true;
           layoutCache.memCardNarrow = isNarrow;
+          layoutCache.memBtnTight = nextTight;
         } else if (target === uiRefs.diskCardEl) {
           const nextConcise = w > 0 && w < 340;
           if (layoutCache.diskCardNarrow !== isNarrow || layoutCache.diskCardConciseMini !== nextConcise) {
@@ -1832,10 +1961,13 @@
       : state.clusterFilter && state.topology?.clusterFilterSupported ? state.clusterFilter + ' 核' : '';
     const text = label ? label + ' 候选 ×' : '';
     if (badge.textContent !== text) {
+      const wasHidden = badge.hidden;
       badge.textContent = text;
       badge.hidden = !label;
+      if (wasHidden && label) triggerOneShotClass(badge, 'chip-arrive', 180);
       badge.title = label ? label + ' · ' + coreCandidates + '。点击清除。' : '';
       badge.setAttribute('aria-label', '清除' + label + '候选进程筛选');
+      layoutCategoryPills?.();
     }
   }
 
@@ -1861,15 +1993,63 @@
     }
   }
 
+  function syncReset3DButton() {
+    const btnReset3D = document.getElementById('btnReset3D');
+    if (!btnReset3D) return;
+    const is2D = isOverviewCollapsed() || isCompactCanvasMode() || core3D?.canvas?.dataset.renderMode === '2d';
+    btnReset3D.hidden = Boolean(is2D);
+  }
+
+  let headerMotionRaf = 0;
+  let headerMotionTimer = 0;
+  let headerMotionEndHandler = null;
+
+  function cancelOverviewHeaderMotion(settle = false) {
+    const view = document.getElementById('view-overview');
+    if (headerMotionRaf) {
+      cancelAnimationFrame(headerMotionRaf);
+      headerMotionRaf = 0;
+    }
+    if (headerMotionTimer) {
+      clearTimeout(headerMotionTimer);
+      headerMotionTimer = 0;
+    }
+    if (view && headerMotionEndHandler) {
+      view.removeEventListener('transitionend', headerMotionEndHandler);
+      headerMotionEndHandler = null;
+    }
+    if (view) {
+      view.classList.remove('header-motion', 'header-collapsing');
+    }
+    if (settle) {
+      markAllCanvasesDirty();
+      wake3D({ sync: true, forceMeasure: true, forceText: true });
+    }
+  }
+
   function applyOverviewHeaderMode(opts = {}) {
     const view = document.getElementById('view-overview');
     if (!view) return;
 
     const eff = getEffectiveHeaderMode();
-    const switchingGroups = (view.dataset.headerMode === 'collapsed') !== (eff === 'collapsed');
+    const prevMode = view.dataset.headerMode || '';
+    const modeChanged = prevMode !== eff;
+    const switchingGroups = (prevMode === 'collapsed') !== (eff === 'collapsed');
     const followControl = switchingGroups && view.contains(document.activeElement) &&
       document.activeElement.matches('button[data-header-mode], .collapsed-metric-btn');
+    const shouldAnimate = Boolean(opts.animate && modeChanged && state.activeView === 'overview' && isMotionEnabled() && !view.classList.contains('is-resizing-header'));
     const hPx = clamp(Number(state.settings.overviewHeaderHeightPx) || 248, 148, 360);
+
+    if (!opts.animate) {
+      cancelOverviewHeaderMotion(false);
+    } else if (shouldAnimate) {
+      cancelOverviewHeaderMotion(false);
+      view.classList.add('header-motion');
+      if (eff === 'collapsed') view.classList.add('header-collapsing');
+      // Force initial row track commitment before updating data-header-mode so grid-template-rows interpolates.
+      void view.offsetHeight;
+    }
+
     view.setAttribute('data-header-mode', eff);
     view.style.setProperty('--overview-top-custom-h', `${hPx}px`);
 
@@ -1885,16 +2065,35 @@
       document.getElementById(group).querySelector('[aria-pressed="true"]')?.focus({ preventScroll:true });
     }
 
-    const btnReset3D = document.getElementById('btnReset3D');
-    if (btnReset3D) {
-      btnReset3D.hidden = Boolean(isCompactCanvasMode());
+    if (core3D) {
+      core3D.setCompactMode(isCompactCanvasMode());
     }
+    syncReset3DButton();
 
     updateCoreFilterBadge();
     markAllCanvasesDirty();
     markOffscreenProcRowsDirtyAndFlushVisible(true);
     if (state.snapshot) updateOverviewKpis(state.snapshot, { updateText: true });
-    wake3D({ sync: Boolean(opts.sync), forceText: true });
+    wake3D({ sync: Boolean(opts.sync), forceMeasure: Boolean(modeChanged || opts.forceMeasure), forceText: true });
+
+    if (shouldAnimate) {
+      const targetIsCollapsed = eff === 'collapsed';
+      const settle = () => cancelOverviewHeaderMotion(true);
+      headerMotionEndHandler = (e) => {
+        if (e.target === view && e.propertyName === 'grid-template-rows') settle();
+      };
+      view.addEventListener('transitionend', headerMotionEndHandler);
+      headerMotionTimer = setTimeout(settle, 120);
+      if (!targetIsCollapsed) {
+        const tick = () => {
+          if (!view.classList.contains('header-motion')) { headerMotionRaf = 0; return; }
+          markAllCanvasesDirty();
+          wake3D({ forceMeasure: true });
+          headerMotionRaf = requestAnimationFrame(tick);
+        };
+        headerMotionRaf = requestAnimationFrame(tick);
+      }
+    }
   }
 
   function isRailCollapsed() {
@@ -2142,8 +2341,10 @@
     if (!pill || !cntEl) return;
 
     const effectiveCount = Math.max(0, state.suspendedLedgerCount || 0);
+    const wasHidden = pill.hidden;
     cntEl.textContent = String(effectiveCount);
     pill.hidden = effectiveCount <= 0;
+    if (wasHidden && !pill.hidden) triggerOneShotClass(pill, 'chip-arrive', 180);
   }
 
   function syncLocalSuspendedLedger(proc, suspended) {
@@ -2364,7 +2565,7 @@
   }
 
   const DISCRETE_WS_KEYS = new Set([
-    'activeView', 'hardwareSubTab', 'railCollapsed', 'clusterFilter', 'coreFilterIndex',
+    'activeView', 'hardwareSubTab', 'diskViewMode', 'railCollapsed', 'clusterFilter', 'coreFilterIndex',
     'governanceSubTab',
     'timelineMetric', 'processCategory', 'netDomain', 'aboutTechExpanded',
     'drawerTab', 'flyoutSortBy', 'flyoutPinned'
@@ -2507,7 +2708,14 @@
           state.replayOffsetSec = res.data.replayOffsetSec ?? state.replayOffsetSec;
         }
         if (state.streamState !== 'REPLAY' && res.data.isReplay) return res;
-        onTelemetrySnapshot(res.data, false, { forceTextUpdate: true });
+        const replySeq = Number(res.data.frameSeq ?? res.data.FrameSeq ?? 0);
+        const suppliesOmittedDetails = Boolean(state.snapshot?.detailsOmitted) && res.data.detailsOmitted !== true;
+        const staleLiveReply = !refreshingProcesses && !suppliesOmittedDetails &&
+          state.streamState !== 'REPLAY' && !res.data.isReplay && !state.snapshot?.isReplay &&
+          replySeq > 0 && state.lastFullFrameSeq > 0 && replySeq < state.lastFullFrameSeq;
+        if (!staleLiveReply) {
+          onTelemetrySnapshot(res.data, false, { forceTextUpdate: true });
+        }
         if (res.data.isReplay) updateStreamBadge();
       } else if (state.snapshot?.isReplay) {
         state.streamState = 'REPLAY';
@@ -2833,24 +3041,30 @@
     }
     if (!opts.deferProjection) syncHostViewState();
 
-    if (viewName === 'startup') {
-      setStartupSubTab(state.startupSubTab, { skipRender: true });
-      renderServiceElevationBar();
-      renderStartupElevationBar();
-      loadStartupAndServices();
-    } else if (viewName === 'hardware' && state.snapshot) {
-      renderHardwareView(state.snapshot);
-    } else if (viewName === 'network' && state.snapshot) {
-      renderNetworkView(state.snapshot);
-    } else if (viewName === 'governance') {
-      renderGovernance();
-      if (!opts.skipSave) refreshGovTab();
-    } else if (viewName === 'settings') {
-      if (state.snapshot) renderSpikesTable(state.snapshot.spikes || []);
-      syncSettingsControls();
-      refreshAutoStartStatus();
-    } else if (viewName === 'about' && state.snapshot) {
-      updateAboutDiagnostics(state.snapshot);
+    const prevSuppressBanner = suppressBannerMotion;
+    suppressBannerMotion = true;
+    try {
+      if (viewName === 'startup') {
+        setStartupSubTab(state.startupSubTab, { skipRender: true });
+        renderServiceElevationBar();
+        renderStartupElevationBar();
+        loadStartupAndServices();
+      } else if (viewName === 'hardware' && state.snapshot) {
+        renderHardwareView(state.snapshot);
+      } else if (viewName === 'network' && state.snapshot) {
+        renderNetworkView(state.snapshot);
+      } else if (viewName === 'governance') {
+        renderGovernance();
+        if (!opts.skipSave) refreshGovTab();
+      } else if (viewName === 'settings') {
+        if (state.snapshot) renderSpikesTable(state.snapshot.spikes || []);
+        syncSettingsControls();
+        refreshAutoStartStatus();
+      } else if (viewName === 'about' && state.snapshot) {
+        updateAboutDiagnostics(state.snapshot);
+      }
+    } finally {
+      suppressBannerMotion = prevSuppressBanner;
     }
   }
 
@@ -2886,17 +3100,22 @@
     if (!list.length) { el.replaceChildren(); return; }
     const nodes = [];
     list.forEach((chunk, idx) => {
-      if (showSep && idx > 0) {
-        const sep = document.createElement('span');
-        sep.className = 'metric-sep';
-        sep.setAttribute('aria-hidden', 'true');
-        sep.textContent = '·';
-        nodes.push(sep);
-      }
       const span = document.createElement('span');
       span.className = 'metric-chunk';
       span.textContent = chunk;
-      nodes.push(span);
+      if (showSep && idx > 0) {
+        const item = document.createElement('span');
+        item.className = 'metric-item';
+        const sep = document.createElement('span');
+        sep.className = 'metric-sep';
+        sep.setAttribute('aria-hidden', 'true');
+        sep.textContent = ' · ';
+        item.append(sep, span);
+        nodes.push(item);
+      } else {
+        if (idx > 0) nodes.push(document.createTextNode(' '));
+        nodes.push(span);
+      }
     });
     el.replaceChildren(...nodes);
   }
@@ -3236,9 +3455,11 @@
         setText('cpuEquivTag', available && Number.isFinite(cpu.equivCores)
           ? `${cpu.equivCores.toFixed(2)} / ${cpu.logicalCores} 核` : `${cpu.logicalCores} 逻辑核`);
         setText('kpiCpuTime', time);
-        renderMetricFlow('kpiCpuSub', available
-          ? [utility, `用户 ${cpuPercent(cpu.userPct)}`, `内核 ${cpuPercent(cpu.kernelPurePct)}`, `DPC ${cpuPercent(cpu.dpcPct)}`]
-          : ['CPU 时间未采集', utility]);
+        const cpuChunks = [utility, `用户 ${cpuPercent(cpu.userPct)}`, `内核 ${cpuPercent(cpu.kernelPurePct)}`, `DPC ${cpuPercent(cpu.dpcPct)}`];
+        if (Number.isFinite(cpu.isrPct) && cpu.isrPct >= 0.05) {
+          cpuChunks.push(`中断 ${cpuPercent(cpu.isrPct)}`);
+        }
+        renderMetricFlow('kpiCpuSub', available ? cpuChunks : ['CPU 时间未采集', utility]);
         setText('collapsedCpuVal', time);
       }
     }
@@ -3275,7 +3496,7 @@
         }
 
         const high = mem.inversionCount > 0 ? ` (${mem.inversionCount})` : '';
-        setText('btnFilterInversion', isNarrowMem ? '高虚拟提交' : '高虚拟提交' + high);
+        setText('btnFilterInversion', layoutCache.memBtnTight ? '高虚拟提交' : '高虚拟提交' + high);
       }
     }
 
@@ -3549,10 +3770,12 @@
     const row = focused || (pointerRow && uiRefs.procTableScroll.scrollLeft > 0 ? pointerRow : null);
     const p = row?._lastProc;
     if (locator.hidden === !p && locator.dataset.key === (row?.dataset?.key || '')) return;
+    const wasHidden = locator.hidden;
     locator.hidden = !p;
     locator.dataset.key = p ? row.dataset.key : '';
     locator.firstElementChild.textContent = p ? 'PID ' + p.pid : '';
     locator.lastElementChild.textContent = p?.name || '';
+    if (wasHidden && !locator.hidden) triggerOneShotClass(locator, 'chip-arrive', 180);
   }
 
   function bindProcessTableDelegation() {
@@ -4076,9 +4299,21 @@
         break;
       }
       case 'ruleBadge': {
-        const label = matchingRules(p).join(' / ');
-        td.textContent = label || '-';
-        td.title = label;
+        const entries = matchingRuleEntries(p).filter(e => e.stateTag !== 'overridden');
+        const rulesById = new Map(governanceRules('Rule').map(r => [String(r.id).toLowerCase(), r]));
+        const displayLabels = entries.map(e => {
+          const ruleObj = e.kind === 'Rule' ? rulesById.get(String(e.ruleId || e.id || '').toLowerCase()) : null;
+          const note = ruleObj?.note?.trim();
+          return note || e.label;
+        });
+        const label = displayLabels.join(' / ');
+        const fullTitle = entries.map(e => {
+          const ruleObj = e.kind === 'Rule' ? rulesById.get(String(e.ruleId || e.id || '').toLowerCase()) : null;
+          const note = ruleObj?.note?.trim();
+          return note ? `${note} · ${e.label}` : e.label;
+        }).join(' / ');
+        if (td.textContent !== (label || '-')) td.textContent = label || '-';
+        if (td.title !== fullTitle) td.title = fullTitle;
         setStyleColor(td, label ? 'var(--accent)' : 'var(--text-muted)');
         break;
       }
@@ -4403,6 +4638,38 @@
             ? '当前显示的是上次保存的筛选条件，未匹配到进程'
             : '没有匹配的进程';
           if (msgEl.textContent !== msgTxt) msgEl.textContent = msgTxt;
+        }
+        const hintEl = uiRefs.procEmptyHint || document.getElementById('procEmptyHint');
+        const keepCoreBtn = uiRefs.btnKeepCoreOnly || document.getElementById('btnKeepCoreOnly');
+        const coreLabel = canSelectCore(state.coreFilterIndex)
+          ? (state.topology.cores.find(core => core.logicalIndex === state.coreFilterIndex)?.label || '')
+          : (state.clusterFilter && state.topology?.clusterFilterSupported ? `${state.clusterFilter} 核` : '');
+        const hasCoreFilter = Boolean(coreLabel);
+        const catMeta = state.category && state.category !== 'all'
+          ? (CATEGORY_LABELS[state.category] || state.category)
+          : '';
+        const hasExtraCond = Boolean(catMeta || (state.search || '').trim());
+        if (hintEl) {
+          let hintTxt = '';
+          if (hasCoreFilter && hasExtraCond) {
+            const parts = [];
+            if (catMeta) parts.push(`分类「${catMeta}」`);
+            if ((state.search || '').trim()) parts.push(`搜索「${state.search.trim()}」`);
+            parts.push(`核心「${coreLabel} 候选」`);
+            hintTxt = `当前组合：${parts.join(' · ')}。按已知亲和性且近期活跃（CPU ≥ 0.05%）筛选，该核心负载可能来自其他分类进程。`;
+          } else if (hasCoreFilter) {
+            hintTxt = `当前按「${coreLabel} 候选」筛选（已知亲和性且近期活跃 CPU ≥ 0.05%），暂未发现符合条件的活跃进程。`;
+          }
+          if (hintEl.textContent !== hintTxt) hintEl.textContent = hintTxt;
+          hintEl.hidden = !hintTxt;
+        }
+        if (keepCoreBtn) {
+          const showKeepCore = hasCoreFilter && hasExtraCond;
+          keepCoreBtn.hidden = !showKeepCore;
+          if (showKeepCore) {
+            const keepTxt = `仅看 ${coreLabel} 候选`;
+            if (keepCoreBtn.textContent !== keepTxt) keepCoreBtn.textContent = keepTxt;
+          }
         }
         const clearBtn = uiRefs.btnClearProcFilters || document.getElementById('btnClearProcFilters');
         if (clearBtn) clearBtn.classList.toggle('primary', Boolean(state.restoredFilters.proc));
@@ -5295,7 +5562,7 @@
     const reason = inspectionIssue === 'access_denied' ? '系统拒绝本次读取' : reasonText(inspectionIssue);
     const staleNotice = stale ? reason + '，进程详情保留上次读数。' : '';
     setText('drawerReadStatus', staleNotice);
-    setElHidden(document.getElementById('drawerReadStatus'), !stale);
+    setBannerHiddenAnimated(document.getElementById('drawerReadStatus'), !stale);
     if (isReplay) {
       renderHistoryDrawer(body, p);
       return;
@@ -5535,7 +5802,9 @@
       }
       const btnExp = document.getElementById('actRestartExplorer');
       if (btnExp && !ctrlDisabled) {
-        btnExp.addEventListener('click', () => runCtrl('process.restartExplorer', { pid: p.pid, createTime: ct }));
+        btnExp.addEventListener('click', () => confirmGovAction(btnExp,
+          '确定安全重启桌面外壳（explorer.exe）？任务栏将短暂刷新，已打开的文件夹窗口会关闭。',
+          '确认重启外壳', () => runCtrl('process.restartExplorer', { pid: p.pid, createTime: ct })));
       }
 
       const btnKill = document.getElementById('actKill');
@@ -5819,6 +6088,7 @@
     if (fillerTd.parentNode !== tr || tr.lastElementChild !== fillerTd) {
       tr.appendChild(fillerTd);
     }
+    let expected = tr.firstElementChild;
     for (const col of visCols) {
       let td = cells.get(col.id);
       if (!td) {
@@ -5826,7 +6096,11 @@
         if (col.align === 'right' && !td.classList.contains('num-col')) td.classList.add('num-col');
         cells.set(col.id, td);
       }
-      tr.insertBefore(td, fillerTd);
+      if (td !== expected) {
+        tr.insertBefore(td, expected || fillerTd);
+      } else {
+        expected = expected.nextElementSibling;
+      }
     }
   }
 
@@ -6009,6 +6283,7 @@
       if (diskTemps.length) parts.push('Windows 盘温');
       else if (hasDiskElevReq) parts.push('盘温需提权');
       if (cpu?.tempSource === 'hwinfo') parts.push('HWiNFO 共享内存');
+      else if (cpu?.tempSource === 'afterburner') parts.push('MSI Afterburner 共享内存');
       else if (cpu?.tempSource === 'acpi_zone') parts.push('ACPI 热区');
       else parts.push('零驱动策略');
       const nextSrc = parts.join(' · ');
@@ -6037,7 +6312,7 @@
         核鉴不安装额外的内核驱动。读数取决于设备、驱动和权限；回放只显示当时采到的数据。
       </div>
       <div class="code-box" style="font-size:11.5px;line-height:1.55;">
-        <div><strong>处理器</strong>：优先使用 HWiNFO 共享读数，其次显示 Windows ACPI 热区。热区不是单个核心温度。当前来源：<span class="mono">${esc(cpuSrc)}</span>。</div>
+        <div><strong>处理器</strong>：优先使用 HWiNFO 共享读数，其次尝试 MSI Afterburner（<span class="mono">MAHMSharedMemory</span>）只读共享内存，最后显示 Windows ACPI 热区。热区不是单个核心温度。当前来源：<span class="mono">${esc(cpuSrc)}</span>。</div>
         <div style="margin-top:4px;"><strong>磁盘</strong>：通过 Windows 读取设备或控制器报告的温度。部分设备需要管理员权限，也有设备不提供读数。</div>
         <div style="margin-top:4px;"><strong>显卡</strong>：仅显示能匹配到当前显卡的传感器读数。没有温度时，利用率仍可单独显示。</div>
       </div>
@@ -6358,27 +6633,171 @@
     }
   }
 
+  const expandedPhysicalDisks = new Set();
+  const justExpandedDisks = new Set();
+  let diskViewModeCtrl = null;
+
+  function buildDiskDisplayModel(snap) {
+    const drives = snap?.disk?.drives || [];
+    const phys = Array.isArray(snap?.disk?.physicalDisks) ? snap.disk.physicalDisks : [];
+    const driveByName = new Map();
+    const physCounts = new Map();
+    for (const d of drives) {
+      if (d?.name) driveByName.set(String(d.name).toUpperCase(), d);
+      if (Number.isInteger(d?.physicalDiskIndex)) {
+        physCounts.set(d.physicalDiskIndex, (physCounts.get(d.physicalDiskIndex) || 0) + 1);
+      }
+    }
+    const sharedPhysIndices = new Set();
+    for (const [idx, cnt] of physCounts) {
+      if (cnt > 1) sharedPhysIndices.add(idx);
+    }
+    const usePhysical = state.diskViewMode === 'physical' && phys.length > 0;
+    if (!usePhysical) {
+      return { mode: 'logical', drives, phys, sharedPhysIndices, physicalRows: [] };
+    }
+    const coveredLetters = new Set();
+    const physicalRows = phys.map(p => {
+      const letters = Array.isArray(p.driveLetters) ? p.driveLetters.filter(Boolean) : [];
+      for (const l of letters) coveredLetters.add(String(l).toUpperCase());
+      const childDrives = letters.map(l => driveByName.get(String(l).toUpperCase())).filter(Boolean);
+      const isMulti = letters.length > 1;
+      const singleDrive = !isMulti && childDrives.length === 1 ? childDrives[0] : null;
+      const totalGb = Number.isFinite(p.totalGb) && p.totalGb > 0
+        ? p.totalGb
+        : childDrives.reduce((s, d) => s + (Number.isFinite(d.totalGb) && d.totalGb > 0 ? d.totalGb : 0), 0);
+      const freeGb = Number.isFinite(p.freeGb) && (p.totalGb > 0 || p.freeGb > 0)
+        ? p.freeGb
+        : childDrives.reduce((s, d) => s + (Number.isFinite(d.freeGb) && d.freeGb >= 0 ? d.freeGb : 0), 0);
+      const primaryTitle = isMulti
+        ? `Disk ${p.diskIndex} · ${letters.join(' ')}`
+        : (singleDrive ? singleDrive.name : (letters[0] || `Disk ${p.diskIndex}`));
+      const primarySub = isMulti
+        ? (p.model || '')
+        : (singleDrive?.label || '');
+      return {
+        kind: isMulti ? 'phys' : 'single',
+        key: `phys:${p.diskIndex}`,
+        diskIndex: p.diskIndex,
+        isMulti,
+        letters,
+        childDrives,
+        model: p.model || '',
+        name: primaryTitle,
+        label: primarySub,
+        readMbSec: p.readMbSec,
+        writeMbSec: p.writeMbSec,
+        readIops: p.readIops,
+        writeIops: p.writeIops,
+        avgLatencyMs: p.avgLatencyMs,
+        queueDepth: p.queueDepth,
+        activePct: p.activePct,
+        totalGb,
+        freeGb,
+        tempC: p.tempC,
+        tempStatus: p.tempStatus,
+        tempWarningC: p.tempWarningC,
+        tempCriticalC: p.tempCriticalC
+      };
+    });
+    // Include logical drives not mapped to any single physical disk (dynamic/spanned volumes, RAM/virtual disks).
+    for (const d of drives) {
+      const key = String(d.name || '').toUpperCase();
+      if (!key || coveredLetters.has(key)) continue;
+      physicalRows.push({
+        kind: 'single',
+        key: `log:${key}`,
+        diskIndex: null,
+        isMulti: false,
+        letters: [d.name],
+        childDrives: [d],
+        model: '',
+        name: d.name,
+        label: d.label || '',
+        readMbSec: d.readMbSec,
+        writeMbSec: d.writeMbSec,
+        readIops: d.readIops,
+        writeIops: d.writeIops,
+        avgLatencyMs: d.avgLatencyMs,
+        queueDepth: d.queueDepth,
+        activePct: d.activePct,
+        totalGb: d.totalGb,
+        freeGb: d.freeGb,
+        tempC: d.tempC,
+        tempStatus: d.tempStatus,
+        tempWarningC: d.tempWarningC,
+        tempCriticalC: d.tempCriticalC
+      });
+    }
+    return { mode: 'physical', drives, phys, sharedPhysIndices, physicalRows };
+  }
+
+  function togglePhysicalDiskExpand(diskIndex) {
+    if (expandedPhysicalDisks.has(diskIndex)) {
+      expandedPhysicalDisks.delete(diskIndex);
+      justExpandedDisks.delete(diskIndex);
+    } else {
+      expandedPhysicalDisks.add(diskIndex);
+      justExpandedDisks.add(diskIndex);
+    }
+    if (state.snapshot && state.activeView === 'hardware') renderVisibleDiskRows(state.snapshot);
+    justExpandedDisks.delete(diskIndex);
+  }
+
+  function setDiskViewMode(mode, opts = {}) {
+    const norm = mode === 'logical' ? 'logical' : 'physical';
+    state.diskViewMode = norm;
+    if (diskViewModeCtrl?.setValue) {
+      diskViewModeCtrl.setValue(norm);
+    }
+    document.querySelectorAll('#hwDiskViewModeSeg [data-disk-mode]').forEach(btn => {
+      btn.setAttribute('aria-pressed', String(btn.dataset.diskMode === norm));
+    });
+    if (!opts.skipSave) saveWorkspacePatch({ diskViewMode: norm });
+    if (state.snapshot && state.activeView === 'hardware') renderVisibleDiskRows(state.snapshot);
+  }
+
   function renderHardwareDiskQuickList(snap, allowDigitalText = true) {
     const tbody = document.getElementById('hwDiskOverviewBody');
     if (!tbody || !allowDigitalText) return;
-    const drives = snap?.disk?.drives || [];
-    if (!drives.length) {
+    const model = buildDiskDisplayModel(snap);
+    const items = [];
+    if (model.mode === 'physical') {
+      for (const p of model.physicalRows) {
+        items.push(p);
+        if (p.isMulti && expandedPhysicalDisks.has(p.diskIndex)) {
+          for (const d of p.childDrives) {
+            items.push({ ...d, kind: 'child', key: `child:${p.diskIndex}:${d.name}`, parentDiskIndex: p.diskIndex });
+          }
+        }
+      }
+    } else {
+      for (const d of model.drives) {
+        items.push({ ...d, kind: 'logical', key: `log:${d.name}`, sharedPhys: model.sharedPhysIndices.has(d.physicalDiskIndex) });
+      }
+    }
+    if (!items.length) {
       if (!tbody.querySelector('.lx-table__empty')) {
         tbody.innerHTML = '<tr><td colspan="6" class="lx-table__empty">暂无活动盘符采样数据</td></tr>';
       }
       return;
     }
     if (tbody.querySelector('.lx-table__empty')) tbody.replaceChildren();
-    while (tbody.rows.length > drives.length) tbody.deleteRow(-1);
-    drives.forEach((d, i) => {
-      const act = Number.isFinite(d.activePct) ? clamp(d.activePct, 0, 100) : null;
-      const drv = d.label ? `${d.name} ${d.label}` : d.name;
-      const tempTxt = d.tempC != null && Number.isFinite(d.tempC) ? `${Math.round(d.tempC)}°C` : (d.tempStatus === 'elevation_required' && canOfferDiskElevation(snap) ? '需提权' : '—');
-      const tempColor = d.tempC != null && d.tempC >= (d.tempCriticalC || 70) ? 'var(--danger)' : (d.tempC != null && d.tempC >= (d.tempWarningC || 55) ? 'var(--warning)' : '');
+    while (tbody.rows.length > items.length) tbody.deleteRow(-1);
+    items.forEach((d, i) => {
+      const isChild = d.kind === 'child';
+      const isMultiParent = d.kind === 'phys';
+      const act = !isChild && Number.isFinite(d.activePct) ? clamp(d.activePct, 0, 100) : null;
+      const tempTxt = isChild
+        ? '同盘'
+        : (d.tempC != null && Number.isFinite(d.tempC) ? `${Math.round(d.tempC)}°C` : (d.tempStatus === 'elevation_required' && canOfferDiskElevation(snap) ? '需提权' : '—'));
+      const tempColor = isChild ? 'var(--text-muted)'
+        : (d.tempC != null && d.tempC >= (d.tempCriticalC || 70) ? 'var(--danger)' : (d.tempC != null && d.tempC >= (d.tempWarningC || 55) ? 'var(--warning)' : ''));
       const rawIops = driveIops(d);
       const iops = Number.isFinite(rawIops) ? Math.round(rawIops) : '—';
-      const latency = Number.isFinite(d.avgLatencyMs) ? d.avgLatencyMs.toFixed(1) + ' ms' : '—';
-      const resp = latency + ' / ' + (Number.isFinite(d.queueDepth) ? d.queueDepth.toFixed(1) : '—');
+      const resp = isChild
+        ? '同盘'
+        : (Number.isFinite(d.avgLatencyMs) ? d.avgLatencyMs.toFixed(1) + ' ms' : '—') + ' / ' + (Number.isFinite(d.queueDepth) ? d.queueDepth.toFixed(1) : '—');
       let row = tbody.rows[i];
       if (!row) {
         row = tbody.insertRow();
@@ -6387,19 +6806,84 @@
           td.dataset.col = col;
           td.className = col === 'drive' ? 'mono' : 'lx-table__num mono';
         }
-        row.cells[0].append(document.createElement('strong'), ' ', document.createElement('span'));
+      }
+      row.className = isChild ? 'hw-disk-child-row' : '';
+      if (isChild && justExpandedDisks.has(d.diskIndex)) {
+        triggerOneShotClass(row, 'disk-child-arrive', 200);
       }
       const cells = row.cells;
-      const badge = cells[0].lastElementChild;
       const put = (node, text) => { if (node.textContent !== text) node.textContent = text; };
-      put(cells[0].firstElementChild, drv);
-      setElClassName(badge, 'tag ' + (act >= 85 ? 'danger' : act >= 60 ? 'warn' : ''));
-      put(badge, act === null ? '—' : act.toFixed(0) + '%');
+
+      const expanded = isMultiParent && expandedPhysicalDisks.has(d.diskIndex);
+      const baseDriveSig = `${d.kind}|${d.name}|${d.label || ''}|${d.model || ''}|${d.sharedPhys ? d.physicalDiskIndex : ''}`;
+      if (cells[0]._driveSig !== baseDriveSig) {
+        cells[0]._driveSig = baseDriveSig;
+        cells[0].replaceChildren();
+        const main = document.createElement('div');
+        main.className = isChild ? 'hw-disk-child-indent' : 'hw-disk-row-main';
+        if (isMultiParent) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'hw-disk-expand-btn';
+          const chev = document.createElement('span');
+          chev.className = 'hw-disk-chevron';
+          chev.textContent = '▸';
+          btn.append(chev);
+          btn.setAttribute('aria-expanded', String(expanded));
+          btn.setAttribute('aria-label', `${expanded ? '收起' : '展开'} ${d.name} 分区`);
+          btn.addEventListener('click', () => togglePhysicalDiskExpand(d.diskIndex));
+          main.append(btn, ' ');
+        }
+        const strong = document.createElement('strong');
+        strong.textContent = d.name;
+        main.append(strong);
+        if (isMultiParent && d.model) {
+          const sub = document.createElement('span');
+          sub.className = 'hw-disk-model-sub';
+          sub.textContent = d.model;
+          sub.title = d.model;
+          main.append(' ', sub);
+        } else if (d.label) {
+          const sub = document.createElement('span');
+          sub.textContent = d.label;
+          if (d.model) sub.title = d.model;
+          main.append(' ', sub);
+        }
+        if (d.kind === 'logical' && d.sharedPhys && Number.isInteger(d.physicalDiskIndex)) {
+          const pt = document.createElement('span');
+          pt.className = 'hw-disk-phys-tag';
+          pt.textContent = `盘${d.physicalDiskIndex}`;
+          main.append(' ', pt);
+        }
+        if (!isChild) {
+          const badge = document.createElement('span');
+          badge.className = 'tag';
+          main.append(' ', badge);
+          cells[0]._badgeEl = badge;
+        } else {
+          cells[0]._badgeEl = null;
+        }
+        if (d.model) cells[0].title = d.model;
+        else cells[0].removeAttribute('title');
+        cells[0].append(main);
+      }
+      if (isMultiParent) {
+        const expBtn = cells[0].querySelector('.hw-disk-expand-btn');
+        if (expBtn && expBtn.getAttribute('aria-expanded') !== String(expanded)) {
+          expBtn.setAttribute('aria-expanded', String(expanded));
+          expBtn.setAttribute('aria-label', `${expanded ? '收起' : '展开'} ${d.name} 分区`);
+        }
+      }
+      if (cells[0]._badgeEl) {
+        setElClassName(cells[0]._badgeEl, 'tag ' + (act >= 85 ? 'danger' : act >= 60 ? 'warn' : ''));
+        put(cells[0]._badgeEl, act === null ? '—' : act.toFixed(0) + '%');
+      }
       put(cells[1], fmtDiskRate(d.readMbSec));
       put(cells[2], fmtDiskRate(d.writeMbSec));
       setStyleColor(cells[3], tempColor);
       put(cells[3], tempTxt);
       put(cells[4], String(iops));
+      setStyleColor(cells[5], isChild ? 'var(--text-muted)' : '');
       put(cells[5], resp);
     });
   }
@@ -6414,8 +6898,11 @@
 
   function setHardwareSubTab(tab, opts = {}) {
     const norm = ['all', 'cpu', 'memory', 'gpu', 'disk'].includes(tab) ? tab : 'all';
-    state.hwSubTab = norm;
+    const prevTab = state.hwSubTab;
     const sec = document.getElementById('view-hardware');
+    const shouldReveal = prevTab !== norm && !opts.skipSave && state.activeView === 'hardware' && isMotionEnabled() && sec;
+
+    state.hwSubTab = norm;
     if (sec) sec.setAttribute('data-hw-tab', norm);
     syncTab(tabCtrls.hw, 'hw-tab-' + norm);
     document.querySelectorAll('#hwSubTabSeg [data-hw-tab]').forEach(btn => {
@@ -6436,6 +6923,21 @@
       saveWorkspacePatch({ hardwareSubTab: norm });
     }
     if (state.snapshot && state.activeView === 'hardware') renderHardwareView(state.snapshot);
+    if (shouldReveal) {
+      // Zero-displacement pure-opacity reveal (no transform/translate/scale) so
+      // TableEngine column widths, control hit-coordinates, and overflow:hidden bounds never shift.
+      sec.querySelectorAll('.hw-panel[data-hw-panel]').forEach(panel => {
+        const next = panel.getBoundingClientRect();
+        if (next.width <= 0 || next.height <= 0) return;
+        panel._flipAnim?.cancel();
+        const anim = panel.animate(
+          [{ opacity: 0.42 }, { opacity: 1 }],
+          { duration: 140, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
+        );
+        panel._flipAnim = anim;
+        anim.onfinish = anim.oncancel = () => { if (panel._flipAnim === anim) panel._flipAnim = null; };
+      });
+    }
     requestAnimationFrame(() => {
       if (norm === 'cpu') tables.hwCores?.applyColWidths?.();
       if (norm === 'disk') tables.hwDisks?.applyColWidths?.();
@@ -6550,7 +7052,7 @@
         const title = s.label + ' ' + s.gb.toFixed(2) + ' GiB';
         if (part.title !== title) part.title = title;
         const label = legendEl.children[i].lastElementChild;
-        const value = s.label + ' ' + s.gb.toFixed(1) + 'G';
+        const value = s.label + ' ' + s.gb.toFixed(1) + ' GiB';
         if (label.textContent !== value) label.textContent = value;
       });
     }
@@ -6598,18 +7100,21 @@
   }
 
   function renderHardwareDisksSection(snap, allowDigitalText = true) {
-    const drives = snap.disk?.drives || [];
+    const model = buildDiskDisplayModel(snap);
+    const drives = model.drives;
     if (allowDigitalText) {
       const disk = snap.disk;
       const rates = fmtDiskPair(disk?.totalReadMbSec, disk?.totalWriteMbSec);
       const iops = Number.isFinite(disk?.totalIops) ? Math.round(disk.totalIops) + ' IOPS' : 'IOPS —';
-      setText('hwDiskCount', `${drives.length} 个活动盘符 · ${rates} · ${iops}`);
+      setText('hwDiskCount', model.mode === 'physical'
+        ? `${model.phys.length} 块物理盘 · ${drives.length} 个盘符 · ${rates} · ${iops}`
+        : `${drives.length} 个活动盘符 · ${rates} · ${iops}`);
     }
     const nowMs = performance.now();
     const isReplay = Boolean(snap.isReplay);
     if (state.hwSubTab === 'all') return;
     const diskCtrl = tables.hwDisks;
-    const sortedDrives = diskCtrl ? sortItems(drives, diskCtrl.sortBy, diskCtrl.sortDesc, {
+    const sortAccessors = {
       drive: d => d.name,
       readMbSec: d => d.readMbSec,
       writeMbSec: d => d.writeMbSec,
@@ -6619,9 +7124,28 @@
       activePct: d => d.activePct,
       tempC: d => (d.tempC != null ? d.tempC : -999),
       capacity: d => (d.totalGb > 0 ? clamp((1 - d.freeGb / d.totalGb) * 100, 0, 100) : -1)
-    }) : drives;
+    };
+    let tableRows;
+    if (model.mode === 'physical') {
+      const sortedPhys = diskCtrl ? sortItems(model.physicalRows, diskCtrl.sortBy, diskCtrl.sortDesc, sortAccessors) : model.physicalRows;
+      tableRows = [];
+      for (const p of sortedPhys) {
+        tableRows.push(p);
+        if (p.isMulti && expandedPhysicalDisks.has(p.diskIndex)) {
+          for (const d of p.childDrives) {
+            tableRows.push({ ...d, kind: 'child', key: `child:${p.diskIndex}:${d.name}`, parentDiskIndex: p.diskIndex });
+          }
+        }
+      }
+    } else {
+      const sortedDrives = diskCtrl ? sortItems(drives, diskCtrl.sortBy, diskCtrl.sortDesc, sortAccessors) : drives;
+      tableRows = sortedDrives.map(d => ({
+        ...d, kind: 'logical', key: `log:${d.name}`,
+        sharedPhys: model.sharedPhysIndices.has(d.physicalDiskIndex)
+      }));
+    }
 
-    patchKeyedTableBody('hwDiskTableBody', diskCtrl, sortedDrives, d => d.name, (col) => {
+    patchKeyedTableBody('hwDiskTableBody', diskCtrl, tableRows, d => d.key, (col) => {
       const td = document.createElement('td');
       td.dataset.diskCol = col.id;
       if (col.id === 'drive') {
@@ -6650,13 +7174,59 @@
       return td;
     }, (colId, td, d) => {
       const canSetText = allowDigitalText || !td._hasText;
+      const isChild = d.kind === 'child';
+      const isMultiParent = d.kind === 'phys';
+      const heatKey = d.key;
       switch (colId) {
         case 'drive': {
-          const txt = `${d.name} ${d.label || ''}`;
-          if (td._cachedTxt !== txt) {
-            td._cachedTxt = txt;
-            td.innerHTML = `<strong>${esc(d.name)}</strong> <span>${esc(d.label)}</span>`;
-            applyTruncatedTooltip(td.lastElementChild, () => txt);
+          const expanded = isMultiParent && expandedPhysicalDisks.has(d.diskIndex);
+          const sig = `${d.kind}|${d.name}|${d.label || ''}|${d.model || ''}|${d.sharedPhys ? d.physicalDiskIndex : ''}`;
+          if (isChild && justExpandedDisks.has(d.diskIndex)) {
+            triggerOneShotClass(td.parentElement, 'disk-child-arrive', 200);
+          }
+          if (td._cachedTxt !== sig) {
+            td._cachedTxt = sig;
+            td.replaceChildren();
+            const main = document.createElement('div');
+            main.className = isChild ? 'hw-disk-child-indent' : 'hw-disk-row-main';
+            if (isMultiParent) {
+              const btn = document.createElement('button');
+              btn.type = 'button';
+              btn.className = 'hw-disk-expand-btn';
+              const chev = document.createElement('span');
+              chev.className = 'hw-disk-chevron';
+              chev.textContent = '▸';
+              btn.append(chev);
+              btn.setAttribute('aria-expanded', String(expanded));
+              btn.setAttribute('aria-label', `${expanded ? '收起' : '展开'} ${d.name} 分区`);
+              btn.addEventListener('click', () => togglePhysicalDiskExpand(d.diskIndex));
+              main.append(btn, ' ');
+            }
+            const strong = document.createElement('strong');
+            strong.textContent = d.name;
+            main.append(strong);
+            const subTxt = isMultiParent ? (d.model || '') : (d.label || '');
+            if (subTxt) {
+              const sub = document.createElement('span');
+              if (isMultiParent) sub.className = 'hw-disk-model-sub';
+              sub.textContent = subTxt;
+              applyTruncatedTooltip(sub, () => subTxt);
+              main.append(' ', sub);
+            }
+            if (d.kind === 'logical' && d.sharedPhys && Number.isInteger(d.physicalDiskIndex)) {
+              const pt = document.createElement('span');
+              pt.className = 'hw-disk-phys-tag';
+              pt.textContent = `盘${d.physicalDiskIndex}`;
+              main.append(' ', pt);
+            }
+            td.title = d.model || '';
+            td.append(main);
+          } else if (isMultiParent) {
+            const expBtn = td.querySelector('.hw-disk-expand-btn');
+            if (expBtn && expBtn.getAttribute('aria-expanded') !== String(expanded)) {
+              expBtn.setAttribute('aria-expanded', String(expanded));
+              expBtn.setAttribute('aria-label', `${expanded ? '收起' : '展开'} ${d.name} 分区`);
+            }
           }
           break;
         }
@@ -6666,11 +7236,25 @@
         case 'queueDepth':
         case 'iops':
         case 'activePct': {
-          const value = colId === 'latencyMs' ? d.avgLatencyMs : colId === 'iops' ? driveIops(d) : d[colId];
+          const isSharedCol = isChild && (colId === 'latencyMs' || colId === 'queueDepth' || colId === 'activePct');
           const target = td._refs?.textEl || td;
           const fill = td._refs?.fill;
+          if (isSharedCol) {
+            heatStateMap.get('disk')?.get(heatKey)?.delete(colId);
+            applyHeatAttrAndGlyph(td, td._refs?.glyphEl, 0);
+            setElHidden(fill, true);
+            quantizeMeter(fill, 0, '_qFill');
+            td.style.color = 'var(--text-muted)';
+            if (target.textContent !== '同盘') target.textContent = '同盘';
+            td.title = '该指标由同块物理盘共享，见上方主行';
+            td._hasText = true;
+            break;
+          }
+          td.style.color = '';
+          td.removeAttribute('title');
+          const value = colId === 'latencyMs' ? d.avgLatencyMs : colId === 'iops' ? driveIops(d) : d[colId];
           if (!Number.isFinite(value)) {
-            heatStateMap.get('disk')?.get(d.name)?.delete(colId);
+            heatStateMap.get('disk')?.get(heatKey)?.delete(colId);
             applyHeatAttrAndGlyph(td, td._refs?.glyphEl, 0);
             setElHidden(fill, true);
             quantizeMeter(fill, 0, '_qFill');
@@ -6692,7 +7276,7 @@
           } else {
             const latency = colId === 'latencyMs', queue = colId === 'queueDepth';
             const rule = latency ? 'diskLat' : queue ? 'diskQueue' : 'diskBw';
-            const heat = evalCellHeat('disk', d.name, colId, rule, value, isReplay, nowMs);
+            const heat = evalCellHeat('disk', heatKey, colId, rule, value, isReplay, nowMs);
             applyHeatAttrAndGlyph(td, td._refs?.glyphEl, heat);
             if (fill) quantizeMeter(fill, latency ? value / 60 : logScaleDiskMb(value), '_qFill');
             if (canSetText) txt = latency || queue
@@ -6705,7 +7289,13 @@
           break;
         }
         case 'tempC': {
-          if (d.tempC != null && Number.isFinite(d.tempC)) {
+          if (isChild) {
+            applyHeatAttrAndGlyph(td, null, 0);
+            td.style.color = 'var(--text-muted)';
+            td.title = '温度由同块物理盘共享，见上方主行';
+            if (td.textContent !== '同盘') td.textContent = '同盘';
+            td._hasText = true;
+          } else if (d.tempC != null && Number.isFinite(d.tempC)) {
             const crit = d.tempCriticalC || 70;
             const warn = d.tempWarningC || 55;
             const heat = d.tempC >= crit ? 2 : (d.tempC >= warn ? 1 : 0);
@@ -6730,11 +7320,7 @@
               button.addEventListener('click', () => {
                 if (!button.isConnected || state.activeView !== 'hardware' || state.hwSubTab !== 'disk') return;
                 const current = state.snapshot;
-                if (!canOfferDiskElevation(current) ||
-                    !current?.disk?.drives?.some(row => row.name === d.name && diskNeedsElevation(row))) {
-                  if (current) renderHardwareDisksSection(current);
-                  return;
-                }
+                if (!canOfferDiskElevation(current)) return;
                 triggerElevatedRelaunch({ activeView: 'hardware' });
               });
               td.replaceChildren(button);
@@ -6753,7 +7339,7 @@
         case 'capacity': {
           if (d.totalGb > 0) {
             const usedPct = clamp((1 - d.freeGb / d.totalGb) * 100, 0, 100);
-            const heat = evalCellHeat('disk', d.name, 'cap', 'volUsedPct', usedPct, isReplay, nowMs);
+            const heat = evalCellHeat('disk', heatKey, 'cap', 'volUsedPct', usedPct, isReplay, nowMs);
             applyHeatAttrAndGlyph(td, td._refs.glyphEl, heat);
             quantizeMeter(td._refs.fill, usedPct / 100, '_qFill');
             td.style.color = '';
@@ -6774,7 +7360,16 @@
           break;
         }
       }
-    }, { emptyText: '暂无磁盘数据', heatPrefix: 'disk' });
+    }, {
+      emptyText: '暂无磁盘数据',
+      heatPrefix: 'disk',
+      onRowBind: (tr, item) => {
+        tr.classList.toggle('hw-disk-child-row', item.kind === 'child');
+        tr.dataset.diskRowKind = item.kind;
+        if (item.diskIndex != null) tr.dataset.diskIndex = String(item.diskIndex);
+        else tr.removeAttribute('data-disk-index');
+      }
+    });
   }
 
   function patchHardwareFromFast(snap, allowDigitalText = false, memoryChanged = false) {
@@ -6814,7 +7409,7 @@
 
     const elevBanner = document.getElementById('netElevationBanner');
     const netActive = net.perProcessNetStatus === 'active';
-    if (elevBanner) elevBanner.hidden = state.isElevated || netActive;
+    if (elevBanner) setBannerHiddenAnimated(elevBanner, state.isElevated || netActive);
     const failure = document.getElementById('netTraceFailure');
     const reason = !isReplay && !netActive && state.isElevated && net.perProcessNetStatus === 'error'
       ? (net.perProcessNetError || '单进程网速采集失败，仍可查看网卡总速率。') : '';
@@ -7202,29 +7797,64 @@
   }
 
   let startupRequest = 0;
+  function setTableLoadingOverlay(overlayId, busy) {
+    const el = document.getElementById(overlayId);
+    if (!el) return;
+    el.hidden = !busy;
+    el.setAttribute('aria-busy', String(Boolean(busy)));
+  }
+
   function loadStartupAndServices(opts = {}) {
     const request = ++startupRequest;
     const isCurrent = () => request === startupRequest && state.activeView === 'startup';
     renderStartupElevationBar();
     renderServiceElevationBar();
+    const startupLoadingEmpty = !state.startupItems.length;
+    const serviceLoadingEmpty = !state.services.length;
+    if (startupLoadingEmpty) {
+      setTableLoadingOverlay('startupLoadingOverlay', true);
+      setText('startupFooterSummary', '正在读取开机启动项…');
+    }
+    if (serviceLoadingEmpty) {
+      setTableLoadingOverlay('serviceLoadingOverlay', true);
+      setText('serviceFooterSummary', '正在读取系统服务…');
+    }
+    let startupOk = false;
+    let serviceOk = false;
     const pStartup = Bridge.invoke('startup.list').then(res => {
       if (!isCurrent()) return res;
       if (res.ok && Array.isArray(res.data)) {
+        startupOk = true;
         state.startupItems = res.data;
         setText('badgeStartup', String(res.data.length));
         renderStartupTable();
         applyPendingHighlightIfReady();
       }
       return res;
+    }).finally(() => {
+      if (request === startupRequest) {
+        setTableLoadingOverlay('startupLoadingOverlay', false);
+        if (startupLoadingEmpty && !startupOk && !state.startupItems.length) {
+          setText('startupFooterSummary', '0 项启动项');
+        }
+      }
     });
     const pService = Bridge.invoke('service.list').then(res => {
       if (!isCurrent()) return res;
       if (res.ok && Array.isArray(res.data)) {
+        serviceOk = true;
         state.services = res.data;
         renderServiceTable();
         applyPendingHighlightIfReady();
       }
       return res;
+    }).finally(() => {
+      if (request === startupRequest) {
+        setTableLoadingOverlay('serviceLoadingOverlay', false);
+        if (serviceLoadingEmpty && !serviceOk && !state.services.length) {
+          setText('serviceFooterSummary', '0 项服务');
+        }
+      }
     });
     if (opts && opts.notify) {
       Promise.all([pStartup, pService]).then(([rSt, rSv]) => {
@@ -7732,7 +8362,7 @@
             const cur = td.closest('tr')?._item;
             if (!cur) return;
             if (cur.status === 'Running') {
-              runServiceCmd(cur, 'service.stop', '停止');
+              confirmGovAction(btn, `确定停止服务「${cur.displayName || cur.name}」？`, '确认停止', () => runServiceCmd(cur, 'service.stop', '停止'));
             } else {
               runServiceCmd(cur, 'service.start', '启动');
             }
@@ -7764,7 +8394,7 @@
                 {
                   label: '重启服务',
                   disabled: pending || Boolean(cur.isCritical) || (running && cur.canStop === false),
-                  onClick: () => runServiceCmd(cur, 'service.restart', '重启')
+                  onClick: () => confirmGovAction(moreBtn, `确定重启服务「${cur.displayName || cur.name}」？`, '确认重启', () => runServiceCmd(cur, 'service.restart', '重启'))
                 },
                 {
                   label: '复制服务名',
@@ -7778,7 +8408,10 @@
                 {
                   label: running ? '停止服务' : '启动服务',
                   disabled: pending || cannotStop,
-                  onClick: () => runServiceCmd(cur, running ? 'service.stop' : 'service.start', running ? '停止' : '启动')
+                  onClick: () => {
+                    if (running) confirmGovAction(moreBtn, `确定停止服务「${cur.displayName || cur.name}」？`, '确认停止', () => runServiceCmd(cur, 'service.stop', '停止'));
+                    else runServiceCmd(cur, 'service.start', '启动');
+                  }
                 }
               ]
             });
@@ -7915,7 +8548,7 @@
             && s.timestampMs >= (tl[0]?.timestampMs || 0) - 1500
             && s.timestampMs <= (tl[tl.length - 1]?.timestampMs || 0) + 1500;
           const clickable = s.culpritPid > 0 || inWindow;
-          tr.style.cursor = clickable ? 'pointer' : '';
+          tr.style.cursor = clickable ? 'var(--lx-cursor-pointer, pointer)' : '';
           tr.title = s.culpritPid > 0
             ? `点击回溯此刻波动并检查 ${s.culpritName} (PID ${s.culpritPid})`
             : (inWindow ? '点击回溯至 60 秒时间轴对应时刻' : '系统级记录（无对应单一用户进程）');
@@ -7941,13 +8574,19 @@
     logCategory: '', rulesIndex: [], matches: new WeakMap(), activeSummary: null, liveTargets: null,
     obsStore: window.CoreSpecGovObservation ? window.CoreSpecGovObservation.createStore() : null,
     expandedRuleIds: new Set(), showAllRuleIds: new Set(),
+    closingInstCopies: new Map(), activeInstFolds: new Map(),
     ruleFilters: { hit: 'all', mode: '', state: '' },
     autoFilters: { query: '', state: 'all' },
     ruleFilterCtrls: {}, autoFilterCtrls: {},
     listContext: null, pendingHighlightRuleId: null, pendingHighlightKind: null,
     savedHiddenNotice: null,
     draftDialog: null, draftDialogCallback: null,
-    backupsDialog: null, backupsLoading: false
+    backupsDialog: null, backupsLoading: false,
+    logShowAll: false,
+    lastLogSig: '',
+    logCellSigs: new WeakMap(),
+    presetsDialog: null,
+    renameDialog: null
   };
 
   function govReplay() {
@@ -7997,7 +8636,6 @@
       ];
     }
     const parts = [
-      r.passThrough && '不干预放行（停止匹配后续）',
       r.cpuPriority && 'CPU ' + PRIORITY_LABELS[r.cpuPriority],
       r.ioPriority != null && 'I/O ' + GOV_IO[r.ioPriority],
       r.memoryPriority != null && '内存 ' + r.memoryPriority,
@@ -8012,9 +8650,10 @@
       r.recalibrateAffinity === false && '运行中校准：关',
       r.excludeFromProBalance && 'ProBalance 豁免', r.performanceMode && '性能模式',
       r.disallowed && '禁止运行', r.keepRunning && '崩溃保活', r.maxInstances && '最多 ' + r.maxInstances + ' 个实例',
-      r.instanceBalance && '多实例核均衡'
+      r.instanceBalance && '多实例核均衡',
+      r.forceScope && '强制启用'
     ].filter(Boolean);
-    return parts.length ? parts : ['未指定动作'];
+    return parts.length ? parts : ['白名单（不调整）'];
   }
 
   function govRuleSummary(kind, r) {
@@ -8034,19 +8673,31 @@
     return i === pattern.length;
   }
 
+  function govSingleConditionMatches(mode, pattern, keyLower, nameLower, exeLower, rawExePath = '') {
+    if (mode === 'path') {
+      const OBS = window.CoreSpecGovObservation;
+      if (OBS) return Boolean(rawExePath || exeLower) && OBS.normalizePathForMatch(rawExePath || exeLower).toLowerCase() === OBS.normalizePathForMatch(pattern).toLowerCase();
+      return Boolean(exeLower) && keyLower === exeLower;
+    }
+    if (mode === 'dir') return Boolean(exeLower) && window.CoreSpecRuleEditor.isPathUnderDir(rawExePath || exeLower, pattern);
+    if (mode === 'path_glob') {
+      const OBS = window.CoreSpecGovObservation;
+      return Boolean(rawExePath || exeLower) && Boolean(OBS?.matchPathGlob(pattern, rawExePath || exeLower).matched);
+    }
+    if (mode === 'regex') return false;
+    return mode === 'name' ? nameLower === keyLower : govWildcard(keyLower, nameLower);
+  }
+
   function govRuleMatchesProc(r, nameLower, exeLower, rawExePath = '') {
-    if (r.mode === 'path') {
-      const OBS = window.CoreSpecGovObservation;
-      if (OBS) return Boolean(rawExePath || exeLower) && OBS.normalizePathForMatch(rawExePath || exeLower).toLowerCase() === OBS.normalizePathForMatch(r.pattern).toLowerCase();
-      return Boolean(exeLower) && r.key === exeLower;
+    if (govSingleConditionMatches(r.mode, r.pattern, r.key, nameLower, exeLower, rawExePath)) return true;
+    if (Array.isArray(r.extraMatches) && r.extraMatches.length) {
+      for (const m of r.extraMatches) {
+        if (!m?.pattern) continue;
+        const pat = String(m.pattern).trim();
+        if (pat && govSingleConditionMatches(m.matchMode || 'name', pat, pat.toLowerCase(), nameLower, exeLower, rawExePath)) return true;
+      }
     }
-    if (r.mode === 'dir') return Boolean(exeLower) && window.CoreSpecRuleEditor.isPathUnderDir(rawExePath || exeLower, r.pattern);
-    if (r.mode === 'path_glob') {
-      const OBS = window.CoreSpecGovObservation;
-      return Boolean(rawExePath || exeLower) && Boolean(OBS?.matchPathGlob(r.pattern, rawExePath || exeLower).matched);
-    }
-    if (r.mode === 'regex') return false;
-    return r.mode === 'name' ? nameLower === r.key : govWildcard(r.key, nameLower);
+    return false;
   }
 
   function indexGovernanceRules() {
@@ -8056,8 +8707,7 @@
         .filter(({ r }) => r.enabled && !r.isQuarantined)
         .map(({ r, rank }) => ({
           kind, id: r.id, rank, mode: r.matchMode, key: r.pattern.toLowerCase(),
-          passThrough: Boolean(r.passThrough),
-          hasOverlay: Boolean(r.excludeFromProBalance || r.performanceMode || r.disallowed || r.maxInstances),
+          extraMatches: Array.isArray(r.extraMatches) ? r.extraMatches : [],
           pattern: r.pattern,
           label: (kind === 'Rule' ? govRuleSummary(kind, r) : GOV_NAMES[kind]) + ' · ' + r.pattern
         })));
@@ -8086,7 +8736,43 @@
             : 'active'
         }));
       }
-      if (obs.byProcess) return [];
+      if (obs.byProcess && obs.byProcessComplete !== false) return [];
+      // When byProcess was trimmed (e.g. governance tab), reverse-lookup obs.byRule instances first
+      // so path/dir/path_glob/regex rules still resolve accurately even without p.exePath.
+      if (obs.byRule && typeof obs.byRule === 'object') {
+        const revHits = [];
+        const targetPid = Number(p.pid);
+        const targetCt = String(p.createTime);
+        for (const rObs of Object.values(obs.byRule)) {
+          if (!rObs || !Array.isArray(rObs.instances)) continue;
+          const inst = rObs.instances.find(x => Number(x.pid) === targetPid && String(x.createTime) === targetCt);
+          if (!inst) continue;
+          const kind = rObs.kind || 'Rule';
+          const list = governanceRules(kind);
+          const ruleObj = list.find(x => String(x.id).toLowerCase() === String(rObs.ruleId).toLowerCase());
+          const pat = ruleObj?.pattern || rObs.ruleId;
+          const lbl = ruleObj ? ((kind === 'Rule' ? govRuleSummary(kind, ruleObj) : GOV_NAMES[kind]) + ' · ' + pat) : pat;
+          revHits.push({
+            kind,
+            id: rObs.ruleId,
+            ruleId: rObs.ruleId,
+            rank: Number(rObs.rank || 0),
+            pattern: pat,
+            label: lbl,
+            role: inst.status === 'shadowed' ? 'shadowed' : (kind === 'Rule' ? 'primary' : 'automation'),
+            status: inst.status,
+            statusLabel: inst.statusLabel,
+            detail: inst.detail,
+            stateTag: inst.status === 'shadowed' ? 'overridden' : (kind === 'Rule' ? 'active' : 'automation')
+          });
+        }
+        if (revHits.length > 0) {
+          revHits.sort((a, b) => a.rank - b.rank);
+          return revHits;
+        }
+        const anyTruncated = Object.values(obs.byRule).some(r => r && Number(r.truncatedCount || 0) > 0);
+        if (!anyTruncated && obs.byProcessComplete !== false) return [];
+      }
     }
     if (!gov.rulesIndex.length) return [];
     const cached = gov.matches.get(p);
@@ -8099,9 +8785,11 @@
       if (r.kind === 'Rule' && stoppedPermanent) continue;
       if (!govRuleMatchesProc(r, name, exe, path || '')) continue;
       if (r.kind === 'Rule') {
-        const stateTag = !primaryRuleFound ? 'active' : (r.hasOverlay ? 'overlay' : 'overridden');
-        if (!primaryRuleFound) primaryRuleFound = true;
-        if (r.passThrough) stoppedPermanent = true;
+        const stateTag = !primaryRuleFound ? 'active' : 'overridden';
+        if (!primaryRuleFound) {
+          primaryRuleFound = true;
+          stoppedPermanent = true;
+        }
         entries.push({ ...r, ruleId: r.id, stateTag });
       } else {
         entries.push({ ...r, ruleId: r.id, stateTag: 'automation' });
@@ -8145,7 +8833,7 @@
         bkBtn.textContent = '历史快照';
         bkBtn.onclick = () => openGovBackupsDialog(bkBtn);
         alertEl.append(span, bkBtn);
-        alertEl.hidden = false;
+        setBannerHiddenAnimated(alertEl, false);
       } else if (issues.length > 0) {
         alertEl.dataset.tone = 'warning';
         alertEl.replaceChildren();
@@ -8191,9 +8879,9 @@
           actions.append(cfgBtn);
         }
         alertEl.append(span, actions);
-        alertEl.hidden = false;
+        setBannerHiddenAnimated(alertEl, false);
       } else {
-        alertEl.hidden = true;
+        setBannerHiddenAnimated(alertEl, true);
         alertEl.replaceChildren();
       }
     }
@@ -8211,9 +8899,9 @@
         backBtn.textContent = '返回继续编辑';
         backBtn.onclick = () => setGovSubTab(gov.editor.tab);
         bannerEl.append(txt, backBtn);
-        bannerEl.hidden = false;
+        setBannerHiddenAnimated(bannerEl, false);
       } else {
-        bannerEl.hidden = true;
+        setBannerHiddenAnimated(bannerEl, true);
         bannerEl.replaceChildren();
       }
     }
@@ -8299,12 +8987,73 @@
     const preserveMain = Boolean(mainArea && mainArea !== containerEl && mainArea.contains(containerEl));
     const mainScrollTop = preserveMain ? mainArea.scrollTop : 0;
     const containerScrollTop = containerEl.scrollTop;
+    const ownsPanelKey = pk => containerEl.id === 'govRulesScroll'
+      ? pk.startsWith('Rule:')
+      : containerEl.id === 'gov-automation'
+        ? (pk.startsWith('Limiter:') || pk.startsWith('Watchdog:'))
+        : true;
+    const savedActiveOpens = [];
+    if (gov.activeInstFolds.size > 0 && window.LixingComponents?.Disclosure) {
+      for (const [pk, fold] of [...gov.activeInstFolds]) {
+        if (!ownsPanelKey(pk)) continue;
+        const panel = containerEl.querySelector(`.gov-inst-panel[data-gov-panel-key="${CSS.escape(pk)}"]`);
+        const val = fold.fold?.value;
+        if (panel && Number.isFinite(val) && val > 0 && val < 1) {
+          savedActiveOpens.push({ pk, val, prevExtent: fold.fold.extent || 0 });
+        }
+        fold.destroy();
+        gov.activeInstFolds.delete(pk);
+      }
+    }
     fn();
     if (preserveMain) mainArea.scrollTop = mainScrollTop;
     containerEl.scrollTop = containerScrollTop;
     for (const [k, top] of panelScrolls) {
       const p = containerEl.querySelector(`.gov-inst-panel[data-gov-panel-key="${CSS.escape(k)}"]`);
       if (p) p.scrollTop = top;
+    }
+    if (gov.closingInstCopies.size > 0) {
+      for (const pk of [...gov.closingInstCopies.keys()]) {
+        if (!ownsPanelKey(pk)) continue;
+        const slot = containerEl.querySelector(`[data-gov-inst-slot="${CSS.escape(pk)}"]`);
+        if (slot) reattachGovClosingCopy(pk, slot);
+        else cleanupSettledGovInstCopy(pk);
+      }
+    }
+    for (const { pk, val, prevExtent } of savedActiveOpens) {
+      const newPanel = containerEl.querySelector(`.gov-inst-panel[data-gov-panel-key="${CSS.escape(pk)}"]`);
+      if (!newPanel || newPanel.hidden) continue;
+      const dummy = document.createElement('button');
+      const fold = new window.LixingComponents.Disclosure(dummy, newPanel, { scroll: false });
+      const fm = fold.fold;
+      if (fm?.measure && fm.start) {
+        fm.measure();
+        const nextDenom = (fm.extent || 0) + (fm.gap || 0);
+        const startP = nextDenom > 0 && prevExtent > 0
+          ? Math.min(1, Math.max(0, ((prevExtent + (fm.gap || 0)) * val) / nextDenom))
+          : val;
+        if (startP < 0.999) {
+          gov.activeInstFolds.set(pk, fold);
+          fm.owner.stop(fm.animation);
+          fm.value = startP;
+          fm.target = 1;
+          fm.animation = fm.start(startP);
+          fm.paint(newPanel, startP, false);
+          fm.animation.to(1);
+          const watchOpen = () => {
+            if (gov.activeInstFolds.get(pk) !== fold) return;
+            if (!newPanel.isConnected || fm.value === 1) {
+              fold.destroy();
+              gov.activeInstFolds.delete(pk);
+              return;
+            }
+            requestAnimationFrame(watchOpen);
+          };
+          requestAnimationFrame(watchOpen);
+          continue;
+        }
+      }
+      fold.destroy();
     }
     if (focusKey) {
       let target = containerEl.querySelector(`[data-gov-focus-key="${CSS.escape(focusKey)}"]`);
@@ -8348,6 +9097,16 @@
     }
   }
 
+  function govLogFingerprint(g) {
+    const logs = g?.actionLog || [];
+    const rulesSig = ['Rule', 'Limiter', 'Watchdog']
+      .map(k => (g?.config?.[GOV_GROUPS[k]] || []).map(r => `${r.id}:${r.pattern}`).join(','))
+      .join('|');
+    const head = logs[0]?.id || '';
+    const tail = logs.length ? logs[logs.length - 1]?.id || '' : '';
+    return `${logs.length}|${head}|${tail}|${rulesSig}`;
+  }
+
   function acceptGovernance(g) {
     if (!g?.config) return;
     const old = state.governance;
@@ -8355,6 +9114,9 @@
       || JSON.stringify(old?.loadIssues) !== JSON.stringify(g.loadIssues)
       || old?.readOnlyReason !== g.readOnlyReason
       || old?.backupCount !== g.backupCount;
+    const nextLogSig = govLogFingerprint(g);
+    const logsChanged = nextLogSig !== gov.lastLogSig;
+    gov.lastLogSig = nextLogSig;
     state.governance = g;
     if (old?.config.masterEnabled !== g.config.masterEnabled)
       commandPanel?.refreshCommand(masterCommand());
@@ -8371,7 +9133,13 @@
       renderRuleBadges();
     }
     govSummary();
-    if (state.activeView === 'governance' && (changed || !['rules','automation'].includes(state.govSubTab))) renderGovernance();
+    if (state.activeView === 'governance') {
+      if (state.govSubTab === 'logs') {
+        if (logsChanged || changed) renderGovLogs();
+      } else if (changed || !['rules', 'automation'].includes(state.govSubTab)) {
+        renderGovernance();
+      }
+    }
   }
 
   async function govRead(cmd, payload = {}) {
@@ -8480,7 +9248,10 @@
       btn.setAttribute('aria-pressed', String(selected));
       govEl('gov-' + btn.dataset.govTab).hidden = !selected || editing;
     }
-    govEl('govEditor').hidden = !editing;
+    const editorEl = govEl('govEditor');
+    const wasEditorHidden = editorEl.hidden;
+    editorEl.hidden = !editing;
+    if (wasEditorHidden && editing) triggerOneShotClass(editorEl, 'gov-editor-arrive', 220);
     renderGovLoadAndDraftAlerts();
     if (!state.governance || editing) return;
     if (tab === 'overview') renderEngine();
@@ -8703,7 +9474,9 @@
           <div class="gov-foot-info"><b>正在抑制</b><div id="govRestraints" class="gov-note"></div></div>
           <button type="button" class="tool-btn" id="govRestore">立即恢复全部</button>
         </div>`);
-      govEl('govRestore').onclick = () => govWrite('governance.restoreProBalanceNow', {}, '已请求条件恢复，请核对剩余抑制及日志');
+      govEl('govRestore').onclick = event => confirmGovAction(event.currentTarget,
+        '确定立即条件恢复所有 ProBalance / 临时抑制的进程状态？', '确认恢复全部',
+        () => govWrite('governance.restoreProBalanceNow', {}, '已请求条件恢复，请核对剩余抑制及日志'));
 
       const trim = engine.trim = panel('govTrim', 'SmartTrim · 智能内存修剪', config.smartTrim, 'trim', 'gov-fields--3col');
       trim.input('ramThresholdPct', '物理内存压力 %', 1, 100, 'any');
@@ -8716,7 +9489,9 @@
           <div class="gov-note gov-foot-info">立即执行仍受已保存的内存压力阈值、豁免与冷却限制。</div>
           <button type="button" class="tool-btn" id="govRunTrim">立即执行智能修剪</button>
         </div>`);
-      govEl('govRunTrim').onclick = () => govWrite('governance.triggerSmartTrimNow', {});
+      govEl('govRunTrim').onclick = event => confirmGovAction(event.currentTarget,
+        '确定立即执行 SmartTrim 智能内存修剪？将对满足已保存阈值与豁免条件的多个进程修剪工作集。', '确认修剪',
+        () => govWrite('governance.triggerSmartTrimNow', {}));
 
       engine.power = panel('govPower', '性能模式 · 电源方案', config.performanceMode, 'power', 'gov-fields--1col');
       delete engine.power.values.excludeForeground;
@@ -8730,7 +9505,11 @@
           <strong id="govPlanName" class="gov-note gov-foot-info"></strong>
           <button type="button" class="tool-btn" id="govApplyPlan">立即切换到所选方案</button>
         </div>`);
-      govEl('govApplyPlan').onclick = () => govWrite('governance.setPowerPlan', { guid: engine.power.values.targetPlanGuid }, '已切换电源方案');
+      govEl('govApplyPlan').onclick = event => {
+        const sel = planChoices().find(x => x.value === engine.power.values.targetPlanGuid);
+        confirmGovAction(event.currentTarget, `确定立即将系统电源方案切换为「${sel?.label || '所选方案'}」？`, '确认切换',
+          () => govWrite('governance.setPowerPlan', { guid: engine.power.values.targetPlanGuid }, '已切换电源方案'));
+      };
       govEl('govReset').onclick = () => {
         engine.base = null;
         renderEngine();
@@ -8959,40 +9738,62 @@
 
   function initGovRuleDrag() {
     const body = govEl('govRulesBody');
+    let pending = null;
     let dragId = null;
-    const clear = () => body.querySelectorAll('.gov-drop-before,.gov-drop-after,.gov-dragging')
-      .forEach(el => el.classList.remove('gov-drop-before', 'gov-drop-after', 'gov-dragging'));
-    const target = event => {
-      const tr = event.target.closest?.('tr');
+    let activePointerId = null;
+    const clear = () => {
+      body.querySelectorAll('.gov-drop-before,.gov-drop-after,.gov-dragging')
+        .forEach(el => el.classList.remove('gov-drop-before', 'gov-drop-after', 'gov-dragging'));
+      document.body.classList.remove('is-reordering-gov-rules');
+    };
+    const cancel = () => {
+      pending = null;
+      dragId = null;
+      activePointerId = null;
+      clear();
+    };
+    const targetAt = (clientX, clientY) => {
+      const hit = document.elementFromPoint(clientX, clientY);
+      const tr = hit?.closest?.('tr');
       if (!tr || !tr._item?.rule || tr.parentNode !== body) return null;
       const box = tr.getBoundingClientRect();
-      return { tr, id: tr._item.rule.id, after: event.clientY > box.top + box.height / 2 };
+      return { tr, id: tr._item.rule.id, after: clientY > box.top + box.height / 2 };
     };
-    body.addEventListener('dragstart', event => {
+    // Pointer-based direct manipulation keeps our theme-aware SVG grabbing cursor active
+    // (Chromium/WebView2 overrides CSS cursor with OS OLE drag icons during native HTML5 DnD).
+    body.addEventListener('pointerdown', event => {
+      if (event.button !== 0 || gov.writing || !govRuleDragEnabled()) return;
+      if (event.target.closest?.('button, a, input, select, textarea, [role="button"], .gov-hit-toggle, .gov-inst-panel')) return;
       const tr = event.target.closest?.('tr');
-      if (gov.writing || !govRuleDragEnabled() || !tr?._item?.rule) { event.preventDefault(); return; }
-      dragId = tr._item.rule.id;
-      event.dataTransfer.effectAllowed = 'move';
-      event.dataTransfer.setData('text/plain', dragId);
-      tr.classList.add('gov-dragging');
+      if (!tr || !tr._item?.rule || tr.parentNode !== body || tr.dataset.reorderable !== 'true') return;
+      pending = { id: tr._item.rule.id, tr, startX: event.clientX, startY: event.clientY, pointerId: event.pointerId };
+      activePointerId = event.pointerId;
     });
-    body.addEventListener('dragover', event => {
+    window.addEventListener('pointermove', event => {
+      if (activePointerId !== null && event.pointerId !== activePointerId) return;
+      if (!dragId && pending) {
+        if (Math.hypot(event.clientX - pending.startX, event.clientY - pending.startY) < 5) return;
+        if (gov.writing || !govRuleDragEnabled()) { cancel(); return; }
+        dragId = pending.id;
+        pending.tr.classList.add('gov-dragging');
+        document.body.classList.add('is-reordering-gov-rules');
+        pending = null;
+      }
       if (!dragId) return;
-      const t = target(event);
-      if (!t || t.id === dragId) { event.dataTransfer.dropEffect = 'none'; return; }
       event.preventDefault();
-      event.dataTransfer.dropEffect = 'move';
       body.querySelectorAll('.gov-drop-before,.gov-drop-after').forEach(el => el.classList.remove('gov-drop-before', 'gov-drop-after'));
-      t.tr.classList.add(t.after ? 'gov-drop-after' : 'gov-drop-before');
-    });
-    body.addEventListener('drop', event => {
-      if (!dragId) return;
-      const t = target(event);
+      const t = targetAt(event.clientX, event.clientY);
+      if (t && t.id !== dragId) {
+        t.tr.classList.add(t.after ? 'gov-drop-after' : 'gov-drop-before');
+      }
+    }, { passive: false });
+    window.addEventListener('pointerup', event => {
+      if (activePointerId !== null && event.pointerId !== activePointerId) return;
+      if (!dragId) { pending = null; activePointerId = null; return; }
       const moving = dragId;
-      dragId = null;
-      clear();
+      const t = targetAt(event.clientX, event.clientY);
+      cancel();
       if (!t || t.id === moving) return;
-      event.preventDefault();
       const order = governanceRules('Rule').map(r => r.id);
       const from = order.indexOf(moving);
       const rest = order.filter(id => id !== moving);
@@ -9001,7 +9802,14 @@
       rest.splice(at + (t.after ? 1 : 0), 0, moving);
       reorderGovRules(rest);
     });
-    body.addEventListener('dragend', () => { dragId = null; clear(); });
+    window.addEventListener('pointercancel', cancel);
+    window.addEventListener('blur', cancel);
+    window.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && dragId) {
+        event.preventDefault();
+        cancel();
+      }
+    });
   }
 
   function getNormalizedTopology() {
@@ -9084,7 +9892,11 @@
     const exactInSnap = snapProcs.find(p => Number(p.pid) === pid && instanceTime(p.createTime) === ct);
     const samePidDiffCt = !exactInSnap && snapProcs.some(p => Number(p.pid) === pid && instanceTime(p.createTime) !== ct);
     const obs = gov.obsStore?.getSnapshot();
-    const inObs = obs?.live && Boolean(gov.obsStore.getProcessObservation(pid, ct));
+    let inObs = obs?.live && Boolean(gov.obsStore.getProcessObservation(pid, ct));
+    if (!inObs && obs?.live && obs.byProcessComplete === false && obs.byRule && typeof obs.byRule === 'object') {
+      inObs = Object.values(obs.byRule).some(r => Array.isArray(r?.instances) &&
+        r.instances.some(x => Number(x.pid) === pid && instanceTime(x.createTime) === ct));
+    }
     const inTargets = Array.isArray(gov.liveTargets) && gov.liveTargets.some(p => Number(p.pid) === pid && instanceTime(p.createTime) === ct);
     if (!inObs && (samePidDiffCt || (!exactInSnap && !inTargets && snapProcs.length > 0))) {
       showToast('该实例已退出', 'warn');
@@ -9103,16 +9915,179 @@
     }
   }
 
-  function deriveGovRuleFromInstance({ mode, pattern, passThrough = false, note = '', insertBeforeRuleId }) {
+  function cleanupSettledGovInstCopy(panelKey) {
+    const entry = gov.closingInstCopies.get(panelKey);
+    if (!entry) return;
+    gov.closingInstCopies.delete(panelKey);
+    entry.fold?.destroy?.();
+    entry.copy?.remove?.();
+  }
+
+  function reattachGovClosingCopy(panelKey, hostEl) {
+    const entry = gov.closingInstCopies.get(panelKey);
+    if (!entry?.copy) return;
+    if (entry.copy.parentNode === hostEl) return;
+    hostEl.append(entry.copy);
+  }
+
+  function toggleGovHitPanel(kind, ruleId, containerEl, renderFn) {
+    const key = String(ruleId);
+    const panelKey = `${kind}:${key}`;
+    const Disclosure = window.LixingComponents?.Disclosure;
+    const isExpanded = gov.expandedRuleIds.has(key);
+
+    if (isExpanded) {
+      const livePanel = containerEl?.querySelector(`.gov-inst-panel[data-gov-panel-key="${CSS.escape(panelKey)}"]`);
+      let closingEntry = null;
+      if (Disclosure && livePanel && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+        const oldActive = gov.activeInstFolds.get(panelKey);
+        if (oldActive) gov.activeInstFolds.delete(panelKey);
+        cleanupSettledGovInstCopy(panelKey);
+        // Reuse the live Disclosure when reversing mid-expand so collapse continues from current progress.
+        const fold = (oldActive && oldActive.content === livePanel)
+          ? oldActive
+          : new Disclosure(document.createElement('button'), livePanel, { scroll: false });
+        fold.setExpanded(false, { animate: true, scroll: false });
+        const copy = livePanel.nextElementSibling?.classList.contains('lx-exit-visual') ? livePanel.nextElementSibling : null;
+        if (copy) {
+          closingEntry = { copy, fold };
+          gov.closingInstCopies.set(panelKey, closingEntry);
+          const watchDone = () => {
+            if (gov.closingInstCopies.get(panelKey) !== closingEntry) return;
+            if (!copy.isConnected || fold.fold?.value === 0) {
+              cleanupSettledGovInstCopy(panelKey);
+              return;
+            }
+            requestAnimationFrame(watchDone);
+          };
+          requestAnimationFrame(watchDone);
+        } else {
+          fold.destroy();
+        }
+      }
+      gov.expandedRuleIds.delete(key);
+      withPreservedGovFocusAndScroll(containerEl, renderFn);
+      if (closingEntry) {
+        const slot = containerEl?.querySelector(`[data-gov-inst-slot="${CSS.escape(panelKey)}"]`);
+        if (slot) reattachGovClosingCopy(panelKey, slot);
+        else cleanupSettledGovInstCopy(panelKey);
+      }
+      return;
+    }
+
+    cleanupSettledGovInstCopy(panelKey);
+    gov.expandedRuleIds.add(key);
+    withPreservedGovFocusAndScroll(containerEl, renderFn);
+    if (Disclosure && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      const newPanel = containerEl?.querySelector(`.gov-inst-panel[data-gov-panel-key="${CSS.escape(panelKey)}"]`);
+      if (newPanel) {
+        const oldActive = gov.activeInstFolds.get(panelKey);
+        if (oldActive) { oldActive.destroy(); gov.activeInstFolds.delete(panelKey); }
+        newPanel.hidden = true;
+        const dummy = document.createElement('button');
+        const fold = new Disclosure(dummy, newPanel, { scroll: false });
+        gov.activeInstFolds.set(panelKey, fold);
+        fold.setExpanded(true, { animate: true, scroll: false });
+        const watchOpen = () => {
+          if (gov.activeInstFolds.get(panelKey) !== fold) return;
+          if (!newPanel.isConnected || fold.fold?.value === 1) {
+            fold.destroy();
+            gov.activeInstFolds.delete(panelKey);
+            return;
+          }
+          requestAnimationFrame(watchOpen);
+        };
+        requestAnimationFrame(watchOpen);
+      }
+    }
+  }
+
+  function deriveGovRuleFromInstance({ mode, pattern, note = '', insertBeforeRuleId }) {
     if (!insertBeforeRuleId) return;
     openGovEditor('Rule', null, null, {
       matchMode: mode,
       pattern,
-      passThrough: Boolean(passThrough),
       note: note || '',
       enabled: true,
       insertBeforeRuleId
     });
+  }
+
+  function buildForceDerivedRule(sourceRule, inst) {
+    const exePath = String(inst?.exePath || '').trim();
+    const copy = { ...sourceRule };
+    delete copy.isQuarantined;
+    delete copy.invalidReason;
+    copy.id = newGovRuleId();
+    copy.matchMode = 'path';
+    copy.pattern = exePath;
+    copy.extraMatches = [];
+    copy.enabled = true;
+    copy.forceScope = true;
+    copy.note = ('强制：' + (inst?.name || '')).slice(0, 80);
+    const normPath = s => window.CoreSpecGovObservation?.normalizePathForMatch?.(s || '').toLowerCase() || String(s || '').trim().replace(/\\/g, '/').toLowerCase();
+    if (!copy.keepRunningPath || normPath(copy.keepRunningPath) !== normPath(exePath)) {
+      copy.keepRunning = false;
+      copy.keepRunningPath = '';
+    }
+    const gpuSkipped = copy.gpuPriority != null &&
+      window.CoreSpecRuleEditor?.isProtectedName?.(exePath, true);
+    if (gpuSkipped) copy.gpuPriority = null;
+    return { rule: copy, gpuSkipped };
+  }
+
+  function promptForceEnableRuleInstance(rule, inst, anchorEl) {
+    if (!rule || !inst || govReadOnlyReason() || govReplay()) return;
+    const OBS = window.CoreSpecGovObservation;
+    const RE = window.CoreSpecRuleEditor;
+    const exePath = String(inst.exePath || '').trim();
+    const isCatchAll = Boolean(OBS?.isCatchAllRule?.(rule));
+    const isBroad = ['dir', 'path_glob', 'regex', 'wildcard', 'name'].includes(rule.matchMode || 'name')
+      || (Array.isArray(rule.extraMatches) && rule.extraMatches.length > 0);
+    const canPinPath = Boolean(OBS?.isLocalExePath?.(exePath));
+    const willSkipGpu = rule.gpuPriority != null && Boolean(RE?.isProtectedName?.(exePath, true));
+
+    const items = [
+      { info: true, label: `强制启用：${inst.name || '进程'} · PID ${inst.pid}` },
+      { info: true, label: '将允许匹配该规则的其他用户、SYSTEM 及其他会话进程执行全部永久规则动作（含终止/挂起/禁止运行）；关键进程、L3 与核鉴自身仍永久锁定。' }
+    ];
+    if (!state.isElevated) {
+      items.push({ info: true, label: '提示：当前核鉴未以管理员身份运行，强制启用后系统仍会拒绝跨权写入；请先以管理员身份重启核鉴。' });
+    }
+    if (willSkipGpu && canPinPath) {
+      items.push({ info: true, label: '提示：受保护音视频进程置顶派生时将自动清空 GPU 优先级设置。' });
+    }
+    items.push({ separator: true });
+    items.push({ label: '取消' });
+
+    if (isBroad && canPinPath) {
+      items.push({
+        label: '仅为此路径置顶强制规则（推荐）',
+        onClick: async () => {
+          const { rule: derived, gpuSkipped } = buildForceDerivedRule(rule, inst);
+          const ok = await saveGovRule('Rule', derived, null, { insertBeforeRuleId: rule.id });
+          if (ok) {
+            if (gpuSkipped) showToast('已置顶强制规则（已跳过受保护目标 GPU 优先级）', 'info');
+            requestGovObservation();
+          }
+        }
+      });
+    }
+    if (!isCatchAll) {
+      items.push({
+        label: isBroad ? '对整条规则强制启用' : '确认对规则强制启用',
+        onClick: async () => {
+          const updated = { ...rule, forceScope: true };
+          delete updated.isQuarantined;
+          delete updated.invalidReason;
+          const ok = await saveGovRule('Rule', updated, rule);
+          if (ok) requestGovObservation();
+        }
+      });
+    }
+
+    const popup = Portal.openMenu({ anchorEl, className: 'portal-menu gov-menu', items });
+    popup?.querySelector('button:not(:disabled)')?.focus({ preventScroll: true });
   }
 
   function jumpToGovRule(ruleId, kind = 'Rule') {
@@ -9426,12 +10401,7 @@
           toggleBtn.setAttribute('aria-expanded', String(expanded));
           toggleBtn.textContent = cap.text + (expanded ? ' ▴' : ' ▾');
           toggleBtn.title = cap.title;
-          toggleBtn.onclick = () => {
-            const key = String(rule.id);
-            if (gov.expandedRuleIds.has(key)) gov.expandedRuleIds.delete(key);
-            else gov.expandedRuleIds.add(key);
-            withPreservedGovFocusAndScroll(govEl('gov-automation'), renderAutomation);
-          };
+          toggleBtn.onclick = () => toggleGovHitPanel(kind, rule.id, govEl('gov-automation'), renderAutomation);
           head.append(toggleBtn);
         }
 
@@ -9457,29 +10427,34 @@
         row.append(actions);
         govRuleActions(actions, kind, rule);
 
-        if (OBS && gov.expandedRuleIds.has(String(rule.id))) {
+        if (OBS && (gov.expandedRuleIds.has(String(rule.id)) || gov.closingInstCopies.has(`${kind}:${rule.id}`))) {
           const instHost = document.createElement('div');
           instHost.className = 'gov-rule-instances-host';
-          OBS.renderExpandedInstances(instHost, {
-            rule,
-            kind,
-            obs: ruleObs,
-            fallbackInstances: fallbackInsts,
-            live: obsSnap ? obsSnap.live : !govReplay(),
-            reason: obsSnap ? obsSnap.reason : (govReplay() ? 'REPLAY' : ''),
-            isReplay: govReplay(),
-            showAll: gov.showAllRuleIds.has(String(rule.id)),
-            onToggleShowAll: () => {
-              const key = String(rule.id);
-              if (gov.showAllRuleIds.has(key)) gov.showAllRuleIds.delete(key);
-              else gov.showAllRuleIds.add(key);
-              withPreservedGovFocusAndScroll(govEl('gov-automation'), renderAutomation);
-            },
-            onLocate: locateGovInstance,
-            onDerive: null, // Limiter/Watchdog never render permanent-rule derive actions!
-            onViewWinner: jumpToGovRule,
-            portal: Portal
-          });
+          instHost.dataset.govInstSlot = `${kind}:${rule.id}`;
+          if (gov.expandedRuleIds.has(String(rule.id))) {
+            OBS.renderExpandedInstances(instHost, {
+              rule,
+              kind,
+              obs: ruleObs,
+              fallbackInstances: fallbackInsts,
+              live: obsSnap ? obsSnap.live : !govReplay(),
+              reason: obsSnap ? obsSnap.reason : (govReplay() ? 'REPLAY' : ''),
+              isReplay: govReplay(),
+              showAll: gov.showAllRuleIds.has(String(rule.id)),
+              onToggleShowAll: () => {
+                const key = String(rule.id);
+                if (gov.showAllRuleIds.has(key)) gov.showAllRuleIds.delete(key);
+                else gov.showAllRuleIds.add(key);
+                withPreservedGovFocusAndScroll(govEl('gov-automation'), renderAutomation);
+              },
+              onLocate: locateGovInstance,
+              onDerive: null, // Limiter/Watchdog never render permanent-rule derive actions!
+              onViewWinner: jumpToGovRule,
+              portal: Portal
+            });
+          } else {
+            reattachGovClosingCopy(`${kind}:${rule.id}`, instHost);
+          }
           row.append(instHost);
         }
 
@@ -9703,6 +10678,13 @@
       <div class="gov-error" id="govError" role="alert"></div>
       <div class="gov-target-head" id="govTargetHead"><span class="re-section-label">目标与匹配方式</span></div>
       <div id="govTargetSlot" style="margin-bottom:8px;"></div>
+      <div class="gov-extra-matches" id="govExtraMatchesWrap"${kind !== 'Rule' ? ' hidden' : ''}>
+        <div class="gov-extra-head">
+          <span class="re-section-label">附加匹配条件 <span class="gov-note" id="govExtraCountNote">(0/31)</span></span>
+          <button type="button" class="tool-btn" id="govAddExtraMatchBtn">+ 添加匹配</button>
+        </div>
+        <div class="gov-extra-list" id="govExtraMatchesList"></div>
+      </div>
       <div class="gov-shadow-warn" id="govShadowWarn" role="status" hidden></div>`;
 
     if (insertBeforeRuleId) {
@@ -9716,7 +10698,7 @@
     }
 
     const defaults = {
-      Rule: old ? {} : { cpuSetMode: 'none', cpuSetIds: [], cpuSetIndices: [], affinityMask: null, affinityGroup: 0, gpuPriority: null, maxInstances: 0, recalibrateAffinity: null, passThrough: false, note: '' },
+      Rule: old ? {} : { cpuSetMode: 'none', cpuSetIds: [], cpuSetIndices: [], affinityMask: null, affinityGroup: 0, gpuPriority: null, maxInstances: 0, recalibrateAffinity: null, forceScope: false, note: '', extraMatches: [] },
       Limiter: { cpuThresholdPct: 50, triggerSeconds: 5, restrictSeconds: 15, targetMode: 'ecore', reduceCoresBy: 1, cooldownSeconds: 30 },
       Watchdog: { metric: 'cpu_pct', threshold: 80, durationSeconds: 5, action: 'log', targetIoPriority: 1, cooldownSeconds: 60, maxTriggersPerHour: 10 }
     };
@@ -9731,11 +10713,14 @@
 
     const dryRunBtn = govEl('govDryRunBtn');
     const dryRunPanel = govEl('govDryRunPanel');
-    const releaseDryRunFoldHeight = () => {
+    const releaseDryRunFoldHeight = (prevHeight = 0) => {
       if (!dryRunPanel || dryRunPanel.hidden) return;
-      dryRunFold?.fold?.show?.(true, null, false);
-      dryRunPanel.style.blockSize = '';
-      dryRunPanel.style.overflow = '';
+      if (dryRunFold?.fold?.remeasure) {
+        dryRunFold.fold.remeasure(prevHeight);
+      } else {
+        dryRunFold?.fold?.reset?.();
+        dryRunFold?.fold?.show?.(true, null, false);
+      }
     };
     const dryRunFold = window.LixingComponents?.Disclosure && dryRunBtn && dryRunPanel
       ? new window.LixingComponents.Disclosure(dryRunBtn, dryRunPanel, {
@@ -9774,22 +10759,108 @@
       patternError = err || '';
       syncSaveGate();
     };
+    const MAX_EXTRA = OBS?.MAX_EXTRA_MATCHES || 31;
+    const EXTRA_MODES = [
+      ['name', '同名程序'],
+      ['wildcard', '通配符'],
+      ['path', '仅此路径'],
+      ['dir', '目录下程序'],
+      ['path_glob', '部分路径'],
+      ['regex', '路径正则']
+    ];
+    let extraMatchRows = kind === 'Rule' && Array.isArray(v.extraMatches)
+      ? v.extraMatches.filter(m => m && String(m.pattern || '').trim()).slice(0, MAX_EXTRA).map(m => ({
+          matchMode: m.matchMode || 'name',
+          pattern: String(m.pattern || '').trim()
+        }))
+      : [];
+    const getExtraMatchesClean = () => extraMatchRows
+      .map(m => ({ matchMode: m.matchMode || 'name', pattern: String(m.pattern || '').trim() }))
+      .filter(m => Boolean(m.pattern));
+    const syncExtraMatchesUi = () => {
+      const listEl = govEl('govExtraMatchesList');
+      const countEl = govEl('govExtraCountNote');
+      const addBtn = govEl('govAddExtraMatchBtn');
+      if (countEl) countEl.textContent = `(${extraMatchRows.length}/${MAX_EXTRA})`;
+      if (addBtn) addBtn.disabled = extraMatchRows.length >= MAX_EXTRA;
+      if (!listEl) return;
+      listEl.replaceChildren();
+      extraMatchRows.forEach((row, idx) => {
+        const line = document.createElement('div');
+        line.className = 'gov-extra-row';
+        const sel = document.createElement('select');
+        sel.className = 'gov-extra-mode';
+        sel.setAttribute('aria-label', `附加匹配 ${idx + 1} 方式`);
+        for (const [mv, ml] of EXTRA_MODES) {
+          const opt = document.createElement('option');
+          opt.value = mv;
+          opt.textContent = ml;
+          if ((row.matchMode || 'name') === mv) opt.selected = true;
+          sel.append(opt);
+        }
+        sel.addEventListener('change', () => {
+          row.matchMode = sel.value;
+          onExtraMatchesChanged();
+        });
+        const inp = document.createElement('input');
+        inp.type = 'text';
+        inp.className = 'lx-input gov-extra-pattern';
+        inp.value = row.pattern || '';
+        inp.placeholder = '附加匹配目标（OR 关系，如 launcher.exe）…';
+        inp.setAttribute('aria-label', `附加匹配 ${idx + 1} 目标`);
+        inp.addEventListener('input', () => {
+          row.pattern = inp.value;
+          onExtraMatchesChanged();
+        });
+        const rm = document.createElement('button');
+        rm.type = 'button';
+        rm.className = 'tool-btn gov-extra-remove';
+        rm.textContent = '×';
+        rm.setAttribute('aria-label', `删除附加匹配 ${idx + 1}`);
+        rm.addEventListener('click', () => {
+          extraMatchRows.splice(idx, 1);
+          syncExtraMatchesUi();
+          onExtraMatchesChanged();
+        });
+        line.append(sel, inp, rm);
+        listEl.append(line);
+      });
+    };
+    const onExtraMatchesChanged = () => {
+      const cleaned = getExtraMatchesClean();
+      v.extraMatches = cleaned;
+      targetPicker?.setExtraMatches?.(cleaned);
+      setText('govError', '');
+      syncForceControls?.();
+      updateShadowWarn();
+      markDryRunStale();
+    };
+    govEl('govAddExtraMatchBtn')?.addEventListener('click', () => {
+      if (extraMatchRows.length >= MAX_EXTRA) return;
+      extraMatchRows.push({ matchMode: 'name', pattern: '' });
+      syncExtraMatchesUi();
+      const inputs = govEl('govExtraMatchesList')?.querySelectorAll('.gov-extra-pattern');
+      inputs?.[inputs.length - 1]?.focus();
+    });
+    if (kind === 'Rule') syncExtraMatchesUi();
+
     const updateShadowWarn = () => {
       const box = govEl('govShadowWarn');
       if (!box) return;
       if (kind !== 'Rule' || !v.pattern || !v.enabled || !RE?.findShadowingRules) { box.hidden = true; box.textContent = ''; return; }
       const existing = governanceRules('Rule');
+      const candRule = { id: old?.id || '', pattern: v.pattern, matchMode: v.matchMode, extraMatches: getExtraMatchesClean(), enabled: true };
       let idx = old ? existing.findIndex(r => r.id === old.id) : existing.length;
       if (insertBeforeRuleId) {
         const ins = existing.findIndex(r => String(r.id) === insertBeforeRuleId);
         if (ins >= 0) idx = ins;
-      } else if (!old && !RE.isCatchAllRule?.({ matchMode: v.matchMode, pattern: v.pattern })) {
+      } else if (!old && !RE.isCatchAllRule?.(candRule)) {
         while (idx > 0 && RE.isCatchAllRule?.(existing[idx - 1])) idx--;
       }
-      const blockers = RE.findShadowingRules(existing, { id: old?.id || '', pattern: v.pattern, matchMode: v.matchMode, enabled: true }, idx);
+      const blockers = RE.findShadowingRules(existing, candRule, idx);
       if (!blockers.length) { box.hidden = true; box.textContent = ''; return; }
       const first = blockers[0];
-      box.textContent = `提示：会被上方第 ${first.rank} 条规则「${first.rule.pattern}」${first.passThrough ? '放行截断' : '遮蔽调度设置（豁免/性能模式/禁止运行仍可叠加）'}，保存后可在列表上移调整优先级。`;
+      box.textContent = `提示：会被上方第 ${first.rank} 条规则「${first.rule.pattern}」遮蔽（命中即停），保存后可在列表上移调整优先级。`;
       box.hidden = false;
     };
     const historyPatterns = ['Rule', 'Limiter', 'Watchdog'].flatMap(k => governanceRules(k).map(r => ({ pattern: r.pattern, matchMode: r.matchMode })));
@@ -9799,6 +10870,7 @@
       history: historyPatterns,
       value: v.pattern,
       matchMode: v.matchMode,
+      extraMatches: getExtraMatchesClean(),
       forGpu: kind === 'Rule' && v.gpuPriority != null,
       onProtectionChange: updateProtection,
       onPatternError: updatePatternError,
@@ -9806,7 +10878,7 @@
       onLocateInstance: locateGovInstanceFromEditor,
       pickExecutable: () => Bridge.invoke('dialog.pickExecutable').then(r => r?.ok ? r.data : { canceled: true, path: null }),
       pickFolder: () => Bridge.invoke('dialog.pickFolder').then(r => r?.ok ? r.data : { canceled: true, path: null }),
-      onChange: ({ pattern: pt, matchMode: mm }) => { v.pattern = pt; v.matchMode = mm; setText('govError', ''); updateShadowWarn(); markDryRunStale(); }
+      onChange: ({ pattern: pt, matchMode: mm }) => { v.pattern = pt; v.matchMode = mm; setText('govError', ''); syncForceControls?.(); updateShadowWarn(); markDryRunStale(); }
     });
     if (targetPicker) {
       cleanups.push(() => targetPicker.destroy());
@@ -9842,10 +10914,40 @@
       f.toggle('instanceBalance', '多实例核均衡', false, switchBar);
       f.toggle('excludeFromProBalance', 'ProBalance 豁免', false, switchBar);
       f.toggle('performanceMode', '性能模式', false, switchBar);
-      f.toggle('passThrough', '不干预放行', false, switchBar);
+      const forceToggleBtn = f.toggle('forceScope', '强制启用', false, switchBar);
       f.toggle('disallowed', '禁止运行', false, switchBar);
       f.toggle('keepRunning', '崩溃保活', false, switchBar);
       f.input('keepRunningPath', '保活程序的完整本地 .exe 路径（可能激活第三方窗口）', null, null, null, true, switchSection).required = true;
+      const forceWarnEl = document.createElement('div');
+      forceWarnEl.className = 'gov-force-warn';
+      forceWarnEl.setAttribute('role', 'status');
+      forceWarnEl.hidden = true;
+      switchSection.append(forceWarnEl);
+      var syncForceControls = () => {
+        const catchAll = Boolean(OBS?.isCatchAllRule?.({ matchMode: v.matchMode, pattern: v.pattern, extraMatches: getExtraMatchesClean() }));
+        const blockReason = catchAll ? '全量兜底规则（如 *、*.*、**、.*）禁止开启强制启用' : '';
+        const forceEntry = f.controls.get('forceScope');
+        if (blockReason && v.forceScope) {
+          v.forceScope = false;
+          forceEntry?.control?.setChecked?.(false);
+        }
+        if (forceToggleBtn) {
+          forceToggleBtn.disabled = Boolean(blockReason);
+          forceToggleBtn.title = blockReason;
+        }
+        if (v.forceScope) {
+          forceWarnEl.textContent = state.isElevated
+            ? '强制启用：将对匹配的其他用户、SYSTEM 及其他会话进程生效（含禁止运行、结束、挂起及调度动作）；关键进程、静态 L3 与核鉴自身仍永久锁定。'
+            : '强制启用：将覆盖其他用户、SYSTEM 及其他会话进程（含终止/挂起）；当前核鉴未以管理员身份运行，系统仍会拒绝跨权写入，请先提权重启核鉴。';
+          forceWarnEl.hidden = false;
+        } else if (blockReason) {
+          forceWarnEl.textContent = blockReason;
+          forceWarnEl.hidden = false;
+        } else {
+          forceWarnEl.textContent = '';
+          forceWarnEl.hidden = true;
+        }
+      };
 
       const gpuSlot = document.createElement('div');
       gpuSlot.style.marginTop = '4px';
@@ -9899,6 +11001,7 @@
     function sync() {
       if (kind === 'Rule') {
         f.show('keepRunningPath', v.keepRunning);
+        syncForceControls?.();
         updateShadowWarn();
       } else if (kind === 'Limiter') f.show('reduceCoresBy', v.targetMode === 'reduce_cores');
       else {
@@ -9936,13 +11039,35 @@
         if (!sv.valid) return { error: sv.error || '匹配模式无效' };
       }
       if (patternError) return { error: patternError };
+      if (kind === 'Rule') {
+        const rawExtras = extraMatchRows.map(m => ({ matchMode: m.matchMode || 'name', pattern: String(m.pattern || '').trim() })).filter(m => Boolean(m.pattern));
+        if (rawExtras.length > MAX_EXTRA) return { error: `附加匹配条件最多 ${MAX_EXTRA} 条（总计 32 条）` };
+        const seenKeys = new Set([`${rule.matchMode}\0${rule.pattern.toLowerCase()}`]);
+        const deduped = [];
+        for (let i = 0; i < rawExtras.length; i++) {
+          const em = rawExtras[i];
+          if (em.matchMode === 'path' && !RE.isLocalExePath(em.pattern))
+            return { error: `附加匹配 ${i + 1}：请指定完整的本地 .exe 路径。` };
+          if (em.matchMode === 'dir' && !RE.isLocalDirPath?.(em.pattern))
+            return { error: `附加匹配 ${i + 1}：请指定完整的本地目录路径。` };
+          if ((em.matchMode === 'path_glob' || em.matchMode === 'regex') && OBS?.staticValidatePattern) {
+            const sv = OBS.staticValidatePattern(em.matchMode, em.pattern);
+            if (!sv.valid) return { error: `附加匹配 ${i + 1}：${sv.error || '匹配模式无效'}` };
+          }
+          const dk = `${em.matchMode}\0${em.pattern.toLowerCase()}`;
+          if (seenKeys.has(dk)) continue;
+          seenKeys.add(dk);
+          deduped.push(em);
+        }
+        rule.extraMatches = deduped;
+      }
       if (gpuCtrlEd) rule.gpuPriority = gpuCtrlEd.getValue();
       const protection = govRuleProtection(kind, rule);
       if (protection) return { error: protection };
       if (kind === 'Rule') {
         if (rule.disallowed && rule.keepRunning) return { error: '禁止运行和保活不能同时启用' };
-        if (rule.passThrough && (rule.disallowed || rule.keepRunning || Number(rule.maxInstances) > 0))
-          return { error: '不干预放行不能与禁止运行、保活或最大实例数同时启用' };
+        if (rule.forceScope && OBS?.isCatchAllRule?.(rule))
+          return { error: '全量兜底规则（如 *、*.*、**、.*）禁止开启强制启用' };
         if (rule.keepRunning && !/^[a-z]:[\\/].+\.exe$/i.test(rule.keepRunningPath)) return { error: '请填写保活程序的绝对路径' };
         if (affCtrl?.hasEdits()) {
           const aff = affCtrl.getValue({ report: reportAffinity });
@@ -9990,24 +11115,32 @@
         const res = await Bridge.invoke('governance.dryRun', req);
         if (gov.editor?.fields !== f) return;
         dryRunHasRun = true;
+        const measureDryRunH = () => dryRunPanel.hidden
+          ? 0
+          : dryRunPanel.getBoundingClientRect().height / (dryRunPanel.currentCSSZoom || 1);
         if (res?.ok && res.data) {
           lastDryRunRes = res.data;
           lastDryRunError = '';
+          const prevH = measureDryRunH();
           renderDryRunPanel(dryRunPanel, res.data, '', { onRerun: runGovDryRun, stale: false });
-          releaseDryRunFoldHeight();
+          releaseDryRunFoldHeight(prevH);
         } else {
           lastDryRunRes = null;
           lastDryRunError = res?.message || '当前连接不支持演练影响';
+          const prevH = measureDryRunH();
           renderDryRunPanel(dryRunPanel, null, lastDryRunError, { onRerun: runGovDryRun, stale: false });
-          releaseDryRunFoldHeight();
+          releaseDryRunFoldHeight(prevH);
         }
       } catch {
         if (gov.editor?.fields === f) {
           dryRunHasRun = true;
           lastDryRunRes = null;
           lastDryRunError = '演练影响请求失败';
+          const prevH = dryRunPanel.hidden
+            ? 0
+            : dryRunPanel.getBoundingClientRect().height / (dryRunPanel.currentCSSZoom || 1);
           renderDryRunPanel(dryRunPanel, null, lastDryRunError, { onRerun: runGovDryRun, stale: false });
-          releaseDryRunFoldHeight();
+          releaseDryRunFoldHeight(prevH);
         }
       }
     }
@@ -10029,6 +11162,7 @@
         else values.push(typeof control.checked === 'boolean' ? control.checked : control.value);
       }
       values.push(gpuCtrlEd?.getValue(), wdIoCtrl && watchdogPriority());
+      if (kind === 'Rule') values.push(JSON.stringify(getExtraMatchesClean()));
       return values;
     }
     const initialValues = draftValues();
@@ -10083,7 +11217,7 @@
           }
         } finally { form.inert = false; }
       };
-      if (rule.enabled && (rule.disallowed || rule.keepRunning || rule.maxInstances || ['terminate', 'restart', 'suspend'].includes(rule.action)))
+      if (rule.enabled && (rule.forceScope || rule.disallowed || rule.keepRunning || rule.maxInstances || ['terminate', 'restart', 'suspend'].includes(rule.action)))
         confirmGovAction(govEl('govSubmit'), '确认应用到 ' + rule.pattern + '？' + govRuleSummary(kind, rule), '确认保存', submit);
       else submit();
     };
@@ -10117,7 +11251,7 @@
       const staticBlockers = rule.enabled && !quarantined && RE?.findShadowingRules ? RE.findShadowingRules(allRules, rule, i) : [];
       const liveBlockers = Array.isArray(ruleObs?.liveShadowedBy) ? ruleObs.liveShadowedBy : [];
       const blockers = staticBlockers.length ? staticBlockers : liveBlockers.map(b => ({
-        index: b.rank - 1, rank: b.rank, rule: { id: b.ruleId, pattern: b.pattern }, passThrough: b.passThrough, hollow: b.hollow
+        index: b.rank - 1, rank: b.rank, rule: { id: b.ruleId, pattern: b.pattern }, hollow: b.hollow
       }));
       const fallbackInsts = ruleObs ? [] : buildFallbackInstancesForRule(rule, liveProcs, masterEnabled);
       const hitCount = ruleObs
@@ -10162,7 +11296,8 @@
       if (gov.ruleFilters.hit === 'miss' && !(r.hitCount != null && r.hitCount === 0)) return false;
       if (gov.ruleFilters.hit === 'issue' && !r.hasIssue) return false;
       if (!query) return true;
-      const ruleText = [r.pattern, r.mode, r.summary, r.note || ''].join(' ').toLowerCase();
+      const extraTexts = Array.isArray(r.extraMatches) ? r.extraMatches.map(m => m?.pattern || '') : [];
+      const ruleText = [r.pattern, ...extraTexts, r.mode, r.summary, r.note || ''].join(' ').toLowerCase();
       if (ruleText.includes(query)) return true;
       const insts = r.ruleObs ? (r.ruleObs.instances || []) : r.fallbackInsts;
       const instHit = insts.some(x => `${x.name || ''} ${x.exePath || ''} ${x.normalizedPath || ''}`.toLowerCase().includes(query));
@@ -10201,9 +11336,9 @@
           }
         };
         statusBar.append(msg, resetBtn);
-        statusBar.hidden = false;
+        setBannerHiddenAnimated(statusBar, false);
       } else {
-        statusBar.hidden = true;
+        setBannerHiddenAnimated(statusBar, true);
         statusBar.replaceChildren();
       }
     }
@@ -10226,6 +11361,13 @@
 
           const meta = document.createElement('div');
           meta.className = 'gov-summary-meta';
+          if (item.rule.forceScope) {
+            const fb = document.createElement('span');
+            fb.className = 'gov-force-badge';
+            fb.textContent = '强制启用';
+            fb.title = '已开启跨作用域强制治理（含其他用户、SYSTEM 及其他会话）';
+            meta.append(fb);
+          }
           if (item.rule.note) {
             const n = document.createElement('span');
             n.className = 'gov-note-tag';
@@ -10251,12 +11393,7 @@
             hBtn.setAttribute('aria-expanded', String(expanded));
             hBtn.textContent = cap.text + (expanded ? ' ▴' : ' ▾');
             hBtn.title = cap.title;
-            hBtn.onclick = () => {
-              const key = String(item.rule.id);
-              if (gov.expandedRuleIds.has(key)) gov.expandedRuleIds.delete(key);
-              else gov.expandedRuleIds.add(key);
-              withPreservedGovFocusAndScroll(govEl('govRulesScroll'), renderGovRules);
-            };
+            hBtn.onclick = () => toggleGovHitPanel('Rule', item.rule.id, govEl('govRulesScroll'), renderGovRules);
             meta.append(hBtn);
           } else if (item.hitCount != null && item.hitCount > 0) {
             const h = document.createElement('span');
@@ -10295,54 +11432,87 @@
             warn.className = 'gov-shadow-warn';
             const txt = document.createElement('span');
             txt.textContent = first.hollow
-              ? `被第 ${first.rank} 条「${first.rule.pattern}」空壳占位遮蔽调度（上方未设调度，建议调序）`
-              : `被第 ${first.rank} 条「${first.rule.pattern}」${first.passThrough ? '放行截断' : '遮蔽调度'}`;
+              ? `被第 ${first.rank} 条「${first.rule.pattern}」空壳占位遮蔽（上方未设动作，建议调序）`
+              : `被第 ${first.rank} 条「${first.rule.pattern}」遮蔽（命中即停）`;
             const btn = document.createElement('button');
             btn.type = 'button';
             btn.className = 'tool-btn gov-shadow-btn';
             btn.dataset.govFocusKey = `shadow-move:${item.rule.id}`;
             btn.textContent = '移至其上方';
             btn.disabled = Boolean(govReadOnlyReason());
-            btn.onclick = () => {
-              const order = governanceRules('Rule').map(r => r.id);
-              const from = order.indexOf(item.rule.id);
-              if (from > first.index && first.index >= 0) reorderGovRules(moveInOrder(order, from, first.index));
-            };
+            btn.onclick = () => confirmGovAction(
+              btn,
+              `将「${item.rule.pattern}」移至第 #${first.rank} 条「${first.rule.pattern}」上方？此操作会改变优先级并可能解除你有意设置的遮蔽。`,
+              '确认移动',
+              () => {
+                const liveList = governanceRules('Rule');
+                const order = liveList.map(r => r.id);
+                const from = order.indexOf(item.rule.id);
+                const targetIdx = order.indexOf(first.rule.id);
+                if (from > targetIdx && targetIdx >= 0) reorderGovRules(moveInOrder(order, from, targetIdx));
+                else showToast('规则顺序已变化，请重新查看遮蔽提示', 'warn');
+              }
+            );
             warn.append(txt, btn);
             wrap.append(warn);
           }
 
-          if (OBS && gov.expandedRuleIds.has(String(item.rule.id))) {
+          if (OBS && (gov.expandedRuleIds.has(String(item.rule.id)) || gov.closingInstCopies.has(`Rule:${item.rule.id}`))) {
             const instHost = document.createElement('div');
             instHost.className = 'gov-rule-instances-host';
-            OBS.renderExpandedInstances(instHost, {
-              rule: item.rule,
-              kind: 'Rule',
-              obs: item.ruleObs,
-              fallbackInstances: item.fallbackInsts,
-              live: obsSnap ? obsSnap.live : !govReplay(),
-              reason: obsSnap ? obsSnap.reason : (govReplay() ? 'REPLAY' : ''),
-              isReplay: govReplay(),
-              showAll: gov.showAllRuleIds.has(String(item.rule.id)),
-              onToggleShowAll: () => {
-                const key = String(item.rule.id);
-                if (gov.showAllRuleIds.has(key)) gov.showAllRuleIds.delete(key);
-                else gov.showAllRuleIds.add(key);
-                withPreservedGovFocusAndScroll(govEl('govRulesScroll'), renderGovRules);
-              },
-              onLocate: locateGovInstance,
-              onDerive: govReadOnlyReason() ? null : deriveGovRuleFromInstance,
-              onViewWinner: jumpToGovRule,
-              portal: Portal
-            });
+            instHost.dataset.govInstSlot = `Rule:${item.rule.id}`;
+            if (gov.expandedRuleIds.has(String(item.rule.id))) {
+              OBS.renderExpandedInstances(instHost, {
+                rule: item.rule,
+                kind: 'Rule',
+                obs: item.ruleObs,
+                fallbackInstances: item.fallbackInsts,
+                live: obsSnap ? obsSnap.live : !govReplay(),
+                reason: obsSnap ? obsSnap.reason : (govReplay() ? 'REPLAY' : ''),
+                isReplay: govReplay(),
+                showAll: gov.showAllRuleIds.has(String(item.rule.id)),
+                onToggleShowAll: () => {
+                  const key = String(item.rule.id);
+                  if (gov.showAllRuleIds.has(key)) gov.showAllRuleIds.delete(key);
+                  else gov.showAllRuleIds.add(key);
+                  withPreservedGovFocusAndScroll(govEl('govRulesScroll'), renderGovRules);
+                },
+                onLocate: locateGovInstance,
+                onDerive: govReadOnlyReason() ? null : deriveGovRuleFromInstance,
+                onForceEnable: govReadOnlyReason() ? null : promptForceEnableRuleInstance,
+                onViewWinner: jumpToGovRule,
+                portal: Portal
+              });
+            } else {
+              reattachGovClosingCopy(`Rule:${item.rule.id}`, instHost);
+            }
             wrap.append(instHost);
           }
 
           td.replaceChildren(wrap);
+        } else if (id === 'pattern') {
+          td.className = 'gov-text';
+          const extras = Array.isArray(item.rule.extraMatches) ? item.rule.extraMatches.filter(m => m?.pattern) : [];
+          if (extras.length > 0) {
+            const box = document.createElement('span');
+            box.className = 'gov-pattern-cell';
+            const mainPat = document.createElement('span');
+            mainPat.textContent = item.pattern;
+            const badge = document.createElement('span');
+            badge.className = 'gov-extra-count mono';
+            badge.textContent = `+${extras.length}`;
+            badge.title = extras.map(m => `[${GOV_MATCH[m.matchMode] || m.matchMode}] ${m.pattern}`).join('\n');
+            box.append(mainPat, badge);
+            td.replaceChildren(box);
+          } else {
+            td.textContent = item.pattern;
+          }
         } else { td.className = 'gov-text'; td.textContent = item[id]; }
       }, { emptyText: isFiltered ? '没有符合筛选条件的规则' : '尚未添加永久规则，可从进程右键菜单快速创建。',
         onRowBind: (tr, item) => {
-          tr.draggable = drag;
+          tr.draggable = false;
+          if (drag) tr.dataset.reorderable = 'true';
+          else delete tr.dataset.reorderable;
           tr.dataset.ruleId = String(item.rule.id);
         } });
     ctrl.applyColWidths();
@@ -10370,9 +11540,14 @@
     const getters = Object.fromEntries(ctrl.getVisibleColumns().map(c => [c.id, r => r[c.id]]));
     getters.timeLabel = r => r.timestampMs;
     getters.detail = formatDetail;
-    const rows = sortItems(list, ctrl.sortBy, ctrl.sortDesc, getters);
+    const sorted = sortItems(list, ctrl.sortBy, ctrl.sortDesc, getters);
+    const LOG_INITIAL_LIMIT = 100;
+    const rows = gov.logShowAll ? sorted : sorted.slice(0, LOG_INITIAL_LIMIT);
+    const visColsKey = ctrl.getVisibleColumns().map(c => c.id).join(',');
+
     patchKeyedTableBody('govLogsBody', ctrl, rows, r => r.id, () => document.createElement('td'),
-      (id, td, row) => {
+      (id, td, row, _idx, tr) => {
+        if (tr._logSkippedSig) return;
         const value = id === 'processName' && row.pid ? row.processName + ' (' + row.pid + ')'
           : id === 'detail' ? formatDetail(row) : row[id];
         td.className = 'gov-text';
@@ -10404,9 +11579,502 @@
           }
           td.replaceChildren(frag);
         } else td.textContent = value || '—';
-      }, { emptyText: '暂无符合条件的审计记录' });
-    setText('govLogCount', rows.length + ' 条记录 · 复制导出包含全部日志，不受筛选限制');
+      }, {
+        emptyText: '暂无符合条件的审计记录',
+        onRowBind: (tr, row) => {
+          tr.dataset.logId = String(row.id || '');
+          const meta = row.ruleId ? ruleMetaById.get(String(row.ruleId).toLowerCase()) : null;
+          const sig = `${visColsKey}|${row.id}|${row.timestampMs}|${row.category}|${row.processName}|${row.pid}|${row.action}|${row.outcome}|${row.detail || ''}|${row.ruleId || ''}|${meta?.pattern || ''}`;
+          if (gov.logCellSigs.get(tr) === sig) {
+            tr._logSkippedSig = true;
+          } else {
+            tr._logSkippedSig = false;
+            gov.logCellSigs.set(tr, sig);
+          }
+        }
+      });
+
+    const moreBtn = govEl('govLogMoreBtn');
+    if (moreBtn) {
+      if (sorted.length > LOG_INITIAL_LIMIT) {
+        const rem = sorted.length - LOG_INITIAL_LIMIT;
+        moreBtn.hidden = false;
+        moreBtn.textContent = gov.logShowAll ? `收起至前 ${LOG_INITIAL_LIMIT} 条` : `显示其余 ${rem} 条（展开全部 ${sorted.length} 条）`;
+      } else {
+        moreBtn.hidden = true;
+      }
+    }
+    const countSuffix = sorted.length > rows.length ? `（当前渲染前 ${rows.length} 条）` : '';
+    setText('govLogCount', sorted.length + ' 条记录' + countSuffix + ' · 复制导出包含全部日志，不受筛选限制');
     ctrl.applyColWidths();
+  }
+
+  function openGovRuleRenameDialog(rule) {
+    if (!rule || govReadOnlyReason()) return;
+    if (rule.isQuarantined) {
+      showToast('已隔离规则须先点击「编辑」修正后再修改名称', 'warn');
+      return;
+    }
+    gov.renameDialog?.close();
+    const dlg = document.createElement('dialog');
+    dlg.className = 'lx-dialog';
+    dlg.setAttribute('aria-label', '重命名规则显示名称');
+    dlg.style.maxWidth = '420px';
+    dlg.style.width = 'min(420px, calc(100vw - 32px))';
+    dlg.innerHTML = `<form class="gov-rename-form" method="dialog">
+      <div class="lx-dialog__head"><strong>重命名规则显示名称</strong></div>
+      <div class="gov-note">匹配目标：<code>${esc(rule.pattern)}</code>（仅修改显示名称/备注，不影响匹配逻辑；在进程总览「命中规则」列优先显示）</div>
+      <input type="text" class="lx-input" maxlength="80" placeholder="留空则显示默认摘要" aria-label="规则显示名称">
+      <div class="gov-buttons" style="justify-content:flex-end;">
+        <button type="button" class="tool-btn" data-rename-cancel>取消</button>
+        <button type="submit" class="tool-btn primary" data-rename-save>保存名称</button>
+      </div>
+    </form>`;
+    document.body.append(dlg);
+    const input = dlg.querySelector('input');
+    input.value = rule.note || '';
+    const cleanup = () => { dlg.remove(); if (gov.renameDialog === dlg) gov.renameDialog = null; };
+    dlg.addEventListener('close', cleanup);
+    dlg.querySelector('[data-rename-cancel]').onclick = () => dlg.close();
+    dlg.querySelector('form').onsubmit = async ev => {
+      ev.preventDefault();
+      const nextNote = input.value.trim().slice(0, 80);
+      const updated = { ...rule, note: nextNote };
+      delete updated.isQuarantined;
+      delete updated.invalidReason;
+      const saveBtn = dlg.querySelector('[data-rename-save]');
+      saveBtn.disabled = true;
+      const ok = await saveGovRule('Rule', updated, rule);
+      saveBtn.disabled = false;
+      if (ok) dlg.close();
+    };
+    gov.renameDialog = dlg;
+    dlg.showModal();
+    input.focus();
+    input.select();
+  }
+
+  function initGovRuleContextMenu() {
+    const body = govEl('govRulesBody');
+    if (!body) return;
+    body.addEventListener('contextmenu', event => {
+      const tr = event.target.closest?.('tr[data-rule-id]');
+      const rule = tr?._item?.rule;
+      if (!rule) return;
+      event.preventDefault();
+      const ro = Boolean(govReadOnlyReason());
+      const quarantined = Boolean(rule.isQuarantined || govLoadIssueMap().has(String(rule.id).toLowerCase()));
+      const dragOk = govRuleDragEnabled();
+      const order = governanceRules('Rule').map(r => r.id);
+      const at = order.indexOf(rule.id);
+      const OBS = window.CoreSpecGovObservation;
+      const catchAll = Boolean(OBS?.isCatchAllRule?.(rule));
+      const expanded = gov.expandedRuleIds.has(String(rule.id));
+
+      const items = [
+        { info: true, label: (rule.note ? `${rule.note} · ` : '') + rule.pattern },
+        {
+          label: rule.enabled ? '停用规则' : '启用规则',
+          disabled: ro || quarantined,
+          onClick: () => saveGovRule('Rule', { ...rule, enabled: !rule.enabled }, rule)
+        },
+        { label: '编辑规则…', disabled: ro, onClick: () => openGovEditor('Rule', rule) },
+        { label: '重命名（显示名称）…', disabled: ro || quarantined, onClick: () => openGovRuleRenameDialog(rule) },
+        { separator: true },
+        {
+          label: '移至最顶部（最高优先级）',
+          disabled: ro || !dragOk || at <= 0,
+          onClick: () => confirmGovAction(tr, `将「${rule.pattern}」移至列表最顶部（优先级 #1）？`, '确认置顶', () => {
+            const liveOrder = governanceRules('Rule').map(r => r.id);
+            const cur = liveOrder.indexOf(rule.id);
+            if (cur > 0) reorderGovRules(moveInOrder(liveOrder, cur, 0));
+          })
+        },
+        {
+          label: '移至最底部（最低优先级）',
+          disabled: ro || !dragOk || at < 0 || at >= order.length - 1,
+          onClick: () => confirmGovAction(tr, `将「${rule.pattern}」移至列表最底部？`, '确认置底', () => {
+            const liveOrder = governanceRules('Rule').map(r => r.id);
+            const cur = liveOrder.indexOf(rule.id);
+            if (cur >= 0 && cur < liveOrder.length - 1) reorderGovRules(moveInOrder(liveOrder, cur, liveOrder.length - 1));
+          })
+        },
+        {
+          label: rule.forceScope ? '关闭强制启用' : '开启强制启用…',
+          disabled: ro || quarantined || (!rule.forceScope && catchAll),
+          onClick: () => {
+            const apply = () => saveGovRule('Rule', { ...rule, forceScope: !rule.forceScope }, rule);
+            if (rule.forceScope) apply();
+            else confirmGovAction(tr, `对「${rule.pattern}」开启强制启用？将允许对匹配的其他用户/SYSTEM/其他会话进程执行全部永久规则动作（L3/关键进程/自身仍锁）。`, '确认强制启用', apply);
+          }
+        },
+        { separator: true },
+        {
+          label: '复制为新规则…',
+          disabled: ro,
+          onClick: () => {
+            const { id, pattern, isQuarantined, invalidReason, ...rest } = rule;
+            openGovEditor('Rule', null, null, { ...rest, pattern: '', enabled: true });
+          }
+        },
+        {
+          label: expanded ? '收起命中实例' : '展开命中实例',
+          onClick: () => toggleGovHitPanel('Rule', rule.id, govEl('govRulesScroll'), renderGovRules)
+        },
+        { label: '复制匹配表达式', onClick: () => copyTextWithToast(rule.pattern, '已复制匹配表达式') },
+        { separator: true },
+        {
+          label: '删除规则…',
+          disabled: ro,
+          onClick: () => confirmGovAction(tr, '删除 ' + rule.pattern + ' 的永久规则？', '确认删除', () => {
+            if (!sameRule('Rule', rule)) return showToast('规则已变化，请重新选择', 'warn');
+            govWrite('governance.deleteRule', { id: rule.id }, '规则已删除');
+          })
+        }
+      ];
+      Portal.openMenu({
+        anchorRect: { left: event.clientX, top: event.clientY, right: event.clientX, bottom: event.clientY, width: 0, height: 0 },
+        mode: 'cursor', offset: 4, triggerEl: tr, className: 'portal-menu gov-menu', items
+      });
+    });
+  }
+
+  function initGovLogContextMenu() {
+    const body = govEl('govLogsBody');
+    if (!body) return;
+    body.addEventListener('contextmenu', async event => {
+      const tr = event.target.closest?.('tr[data-log-id]');
+      const row = tr?._item;
+      if (!row) return;
+      event.preventDefault();
+      const x = event.clientX, y = event.clientY;
+      const ro = Boolean(govReadOnlyReason());
+      const procName = String(row.processName || '').trim();
+      const pid = Number(row.pid || 0);
+      const logTs = Number(row.timestampMs || 0);
+      const RE = window.CoreSpecRuleEditor;
+
+      let liveMatch = null;
+      let reused = false;
+      if (procName && pid > 0) {
+        try {
+          const reply = await Bridge.invoke('process.ruleTargets');
+          const list = reply?.ok && Array.isArray(reply.data) ? reply.data : [];
+          if (reply?.ok) gov.liveTargets = list;
+          const candidate = list.find(p => Number(p.pid) === pid && String(p.name || '').toLowerCase() === procName.toLowerCase());
+          if (candidate) {
+            const ctMs = filetimeToUnixMs(candidate.createTime);
+            // Mathematical PID-reuse guard: live instance must have existed at or before the log timestamp (+2s clock slack).
+            if (ctMs != null && (!logTs || ctMs <= logTs + 2000)) {
+              liveMatch = candidate;
+            } else {
+              reused = true;
+            }
+          }
+        } catch { /* fall back to name-only options */ }
+      }
+
+      const items = [];
+      if (procName) {
+        items.push({ info: true, label: pid > 0 ? `${procName} · PID ${pid}` : procName });
+        if (liveMatch) {
+          items.push({
+            label: '查看进程详情 / 调度',
+            onClick: () => {
+              if (state.activeView !== 'overview') switchView('overview');
+              openProcessByPid(Number(liveMatch.pid), String(liveMatch.createTime), liveMatch.name, null, { tab: 'affinity' });
+            }
+          });
+          items.push({
+            label: '在总览中定位进程',
+            onClick: () => {
+              if (state.activeView !== 'overview') switchView('overview');
+              openProcessByPid(Number(liveMatch.pid), String(liveMatch.createTime), liveMatch.name, null);
+            }
+          });
+        } else {
+          items.push({
+            info: true,
+            label: reused ? '原实例已退出（PID 已被同名新进程复用）' : '该实例已退出或当前未运行'
+          });
+        }
+
+        const isProt = Boolean(RE?.isProtectedName?.(procName));
+        const hasPath = Boolean(liveMatch?.exePath && window.CoreSpecGovObservation?.isLocalExePath?.(liveMatch.exePath));
+        const rulePreset = hasPath
+          ? { matchMode: 'path', pattern: liveMatch.exePath, enabled: true }
+          : { matchMode: 'name', pattern: procName, enabled: true };
+        items.push({ separator: true });
+        items.push({
+          label: hasPath ? '为此程序添加永久规则（按路径）…' : '为此程序添加永久规则（按名称）…',
+          disabled: ro || isProt,
+          onClick: () => openGovEditor('Rule', null, null, rulePreset)
+        });
+        items.push({
+          label: '为此程序添加 CPU 限流…',
+          disabled: ro || isProt,
+          onClick: () => openGovEditor('Limiter', null, null, rulePreset)
+        });
+        items.push({
+          label: '为此程序添加看门狗…',
+          disabled: ro || isProt,
+          onClick: () => openGovEditor('Watchdog', null, null, rulePreset)
+        });
+      }
+
+      if (row.ruleId) {
+        for (const k of ['Rule', 'Limiter', 'Watchdog']) {
+          const hit = governanceRules(k).find(r => String(r.id).toLowerCase() === String(row.ruleId).toLowerCase());
+          if (hit) {
+            items.push({ separator: true });
+            items.push({ label: `定位关联规则「${hit.pattern}」`, onClick: () => jumpToGovRule(hit.id, k) });
+            break;
+          }
+        }
+      }
+
+      items.push({ separator: true });
+      if (procName) items.push({ label: '复制进程名', onClick: () => copyTextWithToast(procName, '已复制进程名') });
+      items.push({ label: '复制详情', onClick: () => copyTextWithToast(`${row.timeLabel || ''} ${procName}${pid ? ` (${pid})` : ''} ${row.action || ''} ${row.outcome || ''} ${row.detail || ''}`.trim(), '已复制日志详情') });
+
+      Portal.openMenu({
+        anchorRect: { left: x, top: y, right: x, bottom: y, width: 0, height: 0 },
+        mode: 'cursor', offset: 4, triggerEl: tr, className: 'portal-menu gov-menu', items
+      });
+    });
+  }
+
+  function normPresetKey(mode, pattern) {
+    const m = String(mode || 'name').trim().toLowerCase();
+    const p = String(pattern || '').trim();
+    if (m === 'path_glob') return `${m}|${(window.CoreSpecGovObservation?.normalizePatternForPathGlob?.(p) || p.replace(/\\/g, '/').replace(/\/+/g, '/')).toLowerCase()}`;
+    if (m === 'dir') return `${m}|${p.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase() || p.toLowerCase()}`;
+    return `${m}|${p.toLowerCase()}`;
+  }
+
+  function computeRecommendedPresets() {
+    const topo = getNormalizedTopology();
+    const mapped = Boolean(window.CoreSpecCorePicker?.selectionSupport?.(state.topology, topo)?.mapped);
+    const pCores = topo.filter(c => c.cluster === 'P');
+    const eCores = topo.filter(c => c.cluster === 'E');
+    const isHybrid = mapped && pCores.length > 0 && eCores.length > 0;
+
+    function clusterAffinity(list, modeFallback) {
+      if (!isHybrid || !list.length) return { empty: true };
+      const groups = [...new Set(list.map(c => c.group))];
+      if (groups.length === 1 && list.every(c => c.logicalProcessorIndex < 64)) {
+        const mask = list.reduce((m, c) => m | (1n << BigInt(c.logicalProcessorIndex)), 0n);
+        return { cpuSetMode: 'none', cpuSetIds: [], cpuSetIndices: [], affinityMask: '0x' + mask.toString(16), affinityGroup: groups[0], label: `${modeFallback === 'p_cores' ? 'P 核' : 'E 核'}硬亲和 (0x${mask.toString(16).toUpperCase()})` };
+      }
+      return { cpuSetMode: modeFallback, cpuSetIds: [], cpuSetIndices: [], affinityMask: null, affinityGroup: null, label: `CPU Sets ${modeFallback === 'p_cores' ? '仅 P 核' : '仅 E 核'}（跨组自适应）` };
+    }
+
+    const singleECore = (() => {
+      if (!isHybrid || !eCores.length) return null;
+      const last = eCores[eCores.length - 1];
+      if (last.logicalProcessorIndex >= 64) return null;
+      const mask = 1n << BigInt(last.logicalProcessorIndex);
+      return { cpuSetMode: 'none', cpuSetIds: [], cpuSetIndices: [], affinityMask: '0x' + mask.toString(16), affinityGroup: last.group, label: `单 E 核 (L${last.logicalProcessorIndex}${last.group ? ' G' + last.group : ''} · 0x${mask.toString(16).toUpperCase()})` };
+    })();
+
+    const pAff = clusterAffinity(pCores, 'p_cores');
+    const eAff = clusterAffinity(eCores, 'e_cores');
+
+    const base = {
+      cpuPriority: null, ioPriority: null, memoryPriority: null, gpuPriority: null,
+      priorityBoostDisabled: null, ecoMode: null, affinityMask: null, affinityGroup: null,
+      cpuSetMode: 'none', cpuSetIds: [], cpuSetIndices: [], excludeFromProBalance: false,
+      performanceMode: false, disallowed: false, keepRunning: false, keepRunningPath: '',
+      maxInstances: null, instanceBalance: false, recalibrateAffinity: null,
+      forceScope: false, enabled: true, note: ''
+    };
+
+    const existingKeys = new Set(governanceRules('Rule').map(r => normPresetKey(r.matchMode, r.pattern)));
+    const defs = [
+      {
+        key: 'win-exclude', placement: 'top', title: 'Windows 系统目录排除',
+        desc: '命中 C:\\Windows 时直接放行不调整（置顶白名单，避免被底部兜底规则影响）',
+        rule: { ...base, matchMode: 'dir', pattern: 'C:\\Windows', recalibrateAffinity: false, note: '系统排除' },
+        requiresHybrid: false
+      },
+      {
+        key: 'gameinput', placement: 'normal', title: 'Microsoft GameInput 后台限效',
+        desc: eAff.empty ? '效率模式开启（非大小核 CPU，不自动绑核）' : `效率模式开启 + ${eAff.label}`,
+        rule: { ...base, matchMode: 'dir', pattern: 'C:\\Program Files\\Microsoft GameInput', ecoMode: true, ...(eAff.empty ? {} : { cpuSetMode: eAff.cpuSetMode, affinityMask: eAff.affinityMask, affinityGroup: eAff.affinityGroup }), note: 'GameInput 后台' },
+        requiresHybrid: false
+      },
+      {
+        key: 'wegame', placement: 'normal', title: 'WeGame 平台后台限效',
+        desc: eAff.empty ? '优先级低于正常 + 效率模式开启（非大小核 CPU，不自动绑核）' : `优先级低于正常 + 效率模式开启 + ${eAff.label}`,
+        rule: { ...base, matchMode: 'wildcard', pattern: 'wegame*', cpuPriority: 'below_normal', ecoMode: true, ...(eAff.empty ? {} : { cpuSetMode: eAff.cpuSetMode, affinityMask: eAff.affinityMask, affinityGroup: eAff.affinityGroup }), note: 'WeGame 后台' },
+        requiresHybrid: false
+      },
+      {
+        key: 'steam-games', placement: 'normal', title: 'Steam 通用游戏目录',
+        desc: pAff.empty ? '仅适用于大小核异构 CPU（自动绑定 P 核）' : `参照 game* 规则，匹配 /steamapps/common/ → ${pAff.label}`,
+        rule: { ...base, matchMode: 'path_glob', pattern: '/steamapps/common/', ...(pAff.empty ? {} : { cpuSetMode: pAff.cpuSetMode, affinityMask: pAff.affinityMask, affinityGroup: pAff.affinityGroup }), note: 'Steam 游戏' },
+        requiresHybrid: true
+      },
+      {
+        key: 'sguard', placement: 'normal', title: 'AntiCheatExpert SGuard 极低干扰',
+        desc: `空闲优先级 + I/O 0 + 内存 1 + GPU 0 + 禁动态提升 + 效率模式${singleECore ? ' + ' + singleECore.label : ''}（若属系统账户，添加后可按需以管理员开启强制启用）`,
+        rule: { ...base, matchMode: 'path_glob', pattern: '/AntiCheatExpert/SGuard/', cpuPriority: 'idle', ioPriority: 0, memoryPriority: 1, gpuPriority: 0, priorityBoostDisabled: true, ecoMode: true, recalibrateAffinity: false, ...(singleECore ? { affinityMask: singleECore.affinityMask, affinityGroup: singleECore.affinityGroup } : {}), note: 'sGuard禁用' },
+        requiresHybrid: false
+      },
+      {
+        key: 'catchall-e', placement: 'bottom', title: '其余后台程序默认兜底',
+        desc: eAff.empty ? '仅适用于大小核异构 CPU（默认将未匹配进程放入 E 核）' : `置于规则列表最底部，将未匹配进程默认导向 ${eAff.label}`,
+        rule: { ...base, matchMode: 'wildcard', pattern: '*', ...(eAff.empty ? {} : { cpuSetMode: eAff.cpuSetMode, affinityMask: eAff.affinityMask, affinityGroup: eAff.affinityGroup }), note: '后台兜底' },
+        requiresHybrid: true
+      }
+    ];
+
+    return defs.map(d => {
+      const exists = existingKeys.has(normPresetKey(d.rule.matchMode, d.rule.pattern));
+      const disabledReason = exists ? '已存在同目标规则' : (d.requiresHybrid && !isHybrid ? (mapped ? '仅适用于大小核异构 CPU' : 'CPU 拓扑未完整映射') : '');
+      return { ...d, exists, disabledReason };
+    });
+  }
+
+  function openGovPresetsDialog() {
+    if (govReadOnlyReason()) return showToast('当前配置处于只读保护状态，无法添加规则', 'warn');
+    gov.presetsDialog?.close();
+    const presets = computeRecommendedPresets();
+    const dlg = document.createElement('dialog');
+    dlg.className = 'lx-dialog';
+    dlg.setAttribute('aria-label', '推荐规则库');
+    dlg.style.maxWidth = '680px';
+    dlg.style.width = 'min(680px, calc(100vw - 32px))';
+
+    const head = document.createElement('div');
+    head.className = 'lx-dialog__head';
+    head.innerHTML = '<strong>推荐规则库</strong><div class="gov-note">根据当前 CPU 拓扑动态生成，不硬编码核掩码；批量加入将单次原子保存（系统排除置顶、* 兜底置底）。</div>';
+
+    const listEl = document.createElement('div');
+    listEl.className = 'gov-preset-list';
+    const checkboxes = new Map();
+    for (const p of presets) {
+      const item = document.createElement('div');
+      item.className = 'gov-preset-item';
+      item.dataset.disabled = String(Boolean(p.disabledReason));
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.disabled = Boolean(p.disabledReason);
+      cb.checked = !p.disabledReason;
+      cb.setAttribute('aria-label', `选择推荐规则 ${p.title}`);
+      checkboxes.set(p.key, cb);
+
+      const meta = document.createElement('div');
+      meta.className = 'gov-preset-meta';
+      const title = document.createElement('div');
+      title.className = 'gov-preset-title';
+      title.append(document.createTextNode(p.title));
+      const code = document.createElement('code');
+      code.textContent = p.rule.pattern;
+      title.append(code);
+      if (p.disabledReason) {
+        const tag = document.createElement('span');
+        tag.className = 'tag ' + (p.exists ? 'ok' : 'warn');
+        tag.textContent = p.disabledReason;
+        title.append(tag);
+      }
+      const desc = document.createElement('div');
+      desc.className = 'gov-preset-desc';
+      desc.textContent = p.desc;
+      meta.append(title, desc);
+
+      const acts = document.createElement('div');
+      acts.className = 'gov-preset-actions';
+      const editBtn = document.createElement('button');
+      editBtn.type = 'button';
+      editBtn.className = 'tool-btn';
+      editBtn.textContent = '编辑后加入';
+      editBtn.disabled = p.requiresHybrid && Boolean(p.disabledReason) && !p.exists;
+      editBtn.onclick = () => {
+        dlg.close();
+        openGovEditor('Rule', null, null, { ...p.rule, id: newGovRuleId() });
+      };
+      acts.append(editBtn);
+
+      item.append(cb, meta, acts);
+      listEl.append(item);
+    }
+
+    const foot = document.createElement('div');
+    foot.className = 'gov-buttons';
+    foot.style.justifyContent = 'flex-end';
+    foot.style.alignItems = 'center';
+    foot.style.marginTop = '12px';
+    const inlineStatus = document.createElement('span');
+    inlineStatus.className = 'gov-note';
+    inlineStatus.style.marginRight = 'auto';
+    inlineStatus.setAttribute('role', 'status');
+    const renderDefaultFoot = () => {
+      inlineStatus.textContent = '';
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'tool-btn';
+      cancelBtn.textContent = '关闭';
+      cancelBtn.onclick = () => dlg.close();
+      const applyBtn = document.createElement('button');
+      applyBtn.type = 'button';
+      applyBtn.className = 'tool-btn primary';
+      applyBtn.textContent = '加入所选规则';
+      applyBtn.onclick = () => {
+        const selected = presets.filter(p => checkboxes.get(p.key)?.checked && !p.disabledReason);
+        if (!selected.length) {
+          inlineStatus.textContent = '请至少勾选一条未添加的推荐规则';
+          return;
+        }
+        // In-dialog two-step confirmation so controls stay inside showModal() Top Layer (never behind ::backdrop / inert).
+        inlineStatus.textContent = `确认合并写入 ${selected.length} 条推荐规则？（仅产生 1 份快照）`;
+        const backBtn = document.createElement('button');
+        backBtn.type = 'button';
+        backBtn.className = 'tool-btn';
+        backBtn.textContent = '取消';
+        backBtn.onclick = renderDefaultFoot;
+        const confirmBtn = document.createElement('button');
+        confirmBtn.type = 'button';
+        confirmBtn.className = 'tool-btn primary';
+        confirmBtn.textContent = '确认加入';
+        confirmBtn.onclick = async () => {
+          const OBS = window.CoreSpecGovObservation;
+          const current = governanceRules('Rule').map(r => ({ ...r }));
+          const topAdds = selected.filter(p => p.placement === 'top').map(p => ({ ...p.rule, id: newGovRuleId() }));
+          const normalAdds = selected.filter(p => p.placement === 'normal').map(p => ({ ...p.rule, id: newGovRuleId() }));
+          const bottomAdds = selected.filter(p => p.placement === 'bottom').map(p => ({ ...p.rule, id: newGovRuleId() }));
+          let insertAt = current.length;
+          while (insertAt > 0 && OBS?.isCatchAllRule?.(current[insertAt - 1])) insertAt--;
+          const merged = [
+            ...topAdds,
+            ...current.slice(0, insertAt),
+            ...normalAdds,
+            ...current.slice(insertAt),
+            ...bottomAdds
+          ];
+          confirmBtn.disabled = true;
+          backBtn.disabled = true;
+          const ok = await govWrite('governance.saveConfig', { rules: merged }, `已加入 ${selected.length} 条推荐规则`);
+          if (ok) {
+            dlg.close();
+          } else {
+            confirmBtn.disabled = false;
+            backBtn.disabled = false;
+            inlineStatus.textContent = '保存失败，请查看主界面提示或重试';
+          }
+        };
+        foot.replaceChildren(inlineStatus, backBtn, confirmBtn);
+        confirmBtn.focus();
+      };
+      foot.replaceChildren(inlineStatus, cancelBtn, applyBtn);
+    };
+    renderDefaultFoot();
+
+    dlg.append(head, listEl, foot);
+    dlg.addEventListener('close', () => { dlg.remove(); if (gov.presetsDialog === dlg) gov.presetsDialog = null; });
+    document.body.append(dlg);
+    gov.presetsDialog = dlg;
+    dlg.showModal();
   }
 
   function initGovernance() {
@@ -10430,6 +12098,18 @@
     const masterTip = window.CoreSpecInfoTips?.create('gov.master');
     if (masterTip) govEl('govMaster').after(masterTip);
     window.CoreSpecInfoTips?.attach(govEl('govRecalibrateRow'), 'gov.recalibrate');
+    window.CoreSpecInfoTips?.attach(govEl('govRulePriorityTip'), 'gov.rulePriority');
+    const adminNoteEl = govEl('govAdminNote');
+    if (adminNoteEl) {
+      const toggleAdminNote = () => animateHeightFold(adminNoteEl, () => adminNoteEl.classList.toggle('is-expanded'));
+      adminNoteEl.addEventListener('click', toggleAdminNote);
+      adminNoteEl.addEventListener('keydown', e => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          toggleAdminNote();
+        }
+      });
+    }
 
     // Permanent rules multi-dimensional filters (C20 + C12)
     const hitSegEl = govEl('govRuleHitSeg');
@@ -10515,8 +12195,15 @@
       btn.onclick = () => openGovEditor(btn.dataset.newRule);
     });
     govEl('govRuleSearch').oninput = () => { gov.savedHiddenNotice = null; renderGovRules(); };
+    govEl('govPresetsBtn')?.addEventListener('click', openGovPresetsDialog);
     initGovRuleDrag();
-    govEl('govLogSearch').oninput = renderGovLogs;
+    initGovRuleContextMenu();
+    initGovLogContextMenu();
+    govEl('govLogMoreBtn')?.addEventListener('click', () => {
+      gov.logShowAll = !gov.logShowAll;
+      renderGovLogs();
+    });
+    govEl('govLogSearch').oninput = () => { gov.logShowAll = false; renderGovLogs(); };
     govEl('govRefresh').onclick = () => govRead('governance.getActionLog', { limit: 500 });
     govEl('govCopy').onclick = async () => {
       const res = await Bridge.invoke('governance.exportActionLog');
@@ -10800,9 +12487,9 @@
       btn.className = 'tag gov-rule-link ' + (isOverridden ? 'gov-rule-overridden' : 'info');
       const prefix = e.statusLabel
         ? (e.statusLabel + ' · ')
-        : (isOverridden ? '已覆盖 · ' : e.stateTag === 'active' ? '生效 · ' : e.stateTag === 'overlay' ? '叠加 · ' : '');
+        : (isOverridden ? '已遮蔽 · ' : e.stateTag === 'active' ? '生效 · ' : '');
       btn.textContent = prefix + (isOverridden ? e.pattern : e.label);
-      btn.title = (e.detail || (isOverridden ? '调度设置被更高优先级规则覆盖' : '')) + '（点击直达定位该规则）';
+      btn.title = (e.detail || (isOverridden ? '被更高优先级规则遮蔽（命中即停）' : '')) + '（点击直达定位该规则）';
       btn.onclick = () => jumpToGovRule(e.ruleId || e.id, e.kind || 'Rule');
       badgesRow.append(btn);
     }
@@ -11462,13 +13149,101 @@
     return syncHostViewState({ resetStabilizer: true });
   }
 
-  const narrowCategories = window.matchMedia('(max-width: 799px)');
+  const CATEGORY_LABELS = {
+    all: '全部', app: '应用', browser: '浏览器', gpu: '图形/AI',
+    dev: '开发', service: '服务', inversion: '高虚拟提交', suspended: '已挂起'
+  };
   const extraCategories = [
-    { id:'browser', label:'浏览器', narrow:true }, { id:'gpu', label:'图形/AI', narrow:true },
-    { id:'dev', label:'开发' }, { id:'service', label:'服务' },
-    { id:'inversion', label:'高虚拟提交' }, { id:'suspended', label:'已挂起' }
+    { id: 'browser', label: '浏览器', narrow: true }, { id: 'gpu', label: '图形/AI', narrow: true },
+    { id: 'dev', label: '开发' }, { id: 'service', label: '服务' },
+    { id: 'inversion', label: '高虚拟提交' }, { id: 'suspended', label: '已挂起' }
   ];
-  const inCategoryMenu = c => !c.narrow || narrowCategories.matches;
+  const COLLAPSIBLE_CAT_ORDER = ['suspended', 'inversion', 'service', 'dev', 'gpu', 'browser'];
+  let overflowCategories = [];
+  const inCategoryMenu = c => overflowCategories.includes(c.id);
+
+  let categoryPillWidthCache = null;
+  function measureCategoryPillWidths(pillsEl, pillBtns, moreBtn) {
+    const prevPillHidden = pillBtns.map(b => b.hidden);
+    const prevMoreHidden = moreBtn.hidden;
+    const prevMoreText = moreBtn.textContent;
+    const prevOverflow = pillsEl.style.overflow;
+    pillsEl.style.overflow = 'visible';
+    pillBtns.forEach(b => { b.hidden = false; });
+    moreBtn.hidden = false;
+    moreBtn.textContent = '更多筛选 ▾';
+    const pillWidths = new Map();
+    for (const b of pillBtns) {
+      pillWidths.set(b.dataset.cat, Math.ceil(b.getBoundingClientRect().width));
+    }
+    const baseMoreW = Math.ceil(moreBtn.getBoundingClientRect().width);
+    const labelWidths = new Map();
+    for (const c of extraCategories) {
+      moreBtn.textContent = c.label + ' ▾';
+      labelWidths.set(c.id, Math.max(baseMoreW, Math.ceil(moreBtn.getBoundingClientRect().width)));
+    }
+    moreBtn.textContent = prevMoreText;
+    moreBtn.hidden = prevMoreHidden;
+    pillBtns.forEach((b, i) => { b.hidden = prevPillHidden[i]; });
+    pillsEl.style.overflow = prevOverflow;
+    const cs = getComputedStyle(pillsEl);
+    const gap = parseFloat(cs.columnGap || cs.gap) || 4;
+    const padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+    return { pillWidths, baseMoreW, labelWidths, gap, padX, widthKey: `${getComputedStyle(document.documentElement).fontSize}|${window.innerWidth <= 960 ? 'sm' : 'lg'}` };
+  }
+
+  function layoutCategoryPills(forceRemeasure = false) {
+    const pillsEl = document.getElementById('categoryPills');
+    const toolbar = pillsEl?.closest('.deck-toolbar');
+    const moreBtn = document.getElementById('btnMoreFilters');
+    if (!pillsEl || !toolbar || !moreBtn) return;
+    const toolbarW = toolbar.clientWidth;
+    if (toolbarW <= 0) return;
+
+    const pillBtns = Array.from(pillsEl.querySelectorAll('.pill-chip[data-cat]'));
+    const curKey = `${getComputedStyle(document.documentElement).fontSize}|${window.innerWidth <= 960 ? 'sm' : 'lg'}`;
+    if (forceRemeasure || !categoryPillWidthCache || categoryPillWidthCache.widthKey !== curKey) {
+      categoryPillWidthCache = measureCategoryPillWidths(pillsEl, pillBtns, moreBtn);
+    }
+    const cache = categoryPillWidthCache;
+    const tcs = getComputedStyle(toolbar);
+    const tGap = parseFloat(tcs.columnGap || tcs.gap) || 8;
+    const tPadX = (parseFloat(tcs.paddingLeft) || 0) + (parseFloat(tcs.paddingRight) || 0);
+    let siblingsW = 0;
+    let visibleSiblings = 0;
+    for (const child of toolbar.children) {
+      if (child === pillsEl) continue;
+      const cw = child.getBoundingClientRect().width;
+      if (cw > 0) { siblingsW += cw; visibleSiblings++; }
+    }
+    const availW = Math.max(0, Math.floor(toolbarW - tPadX - siblingsW - tGap * visibleSiblings - 2));
+
+    const totalAll = pillBtns.reduce((s, b, i) => s + (cache.pillWidths.get(b.dataset.cat) || 0) + (i > 0 ? cache.gap : 0), 0);
+    const nextOverflow = [];
+    if (totalAll + cache.padX > availW) {
+      const hidden = new Set();
+      for (const catId of COLLAPSIBLE_CAT_ORDER) {
+        hidden.add(catId);
+        nextOverflow.push(catId);
+        const visPills = pillBtns.filter(b => !hidden.has(b.dataset.cat));
+        const activeInHidden = hidden.has(state.category);
+        const moreW = activeInHidden ? (cache.labelWidths.get(state.category) || cache.baseMoreW) : cache.baseMoreW;
+        let used = cache.padX + moreW;
+        for (const b of visPills) {
+          used += (cache.pillWidths.get(b.dataset.cat) || 0) + cache.gap;
+        }
+        if (used <= availW) break;
+      }
+    }
+
+    overflowCategories = nextOverflow;
+    const hiddenSet = new Set(nextOverflow);
+    for (const b of pillBtns) {
+      b.hidden = hiddenSet.has(b.dataset.cat);
+    }
+    moreBtn.hidden = nextOverflow.length === 0;
+    updateProcessCategoryButtons();
+  }
 
   function updateProcessCategoryButtons() {
     document.querySelectorAll('#categoryPills [data-cat]').forEach(b => {
@@ -11517,7 +13292,7 @@
   function setCategory(cat, opts = {}) {
     state.category = cat || 'all';
     if (!opts.preserveRestored) state.restoredFilters.proc = false;
-    updateProcessCategoryButtons();
+    layoutCategoryPills();
     updateSearchClearButtons();
     if (!opts.skipSave) saveWorkspacePatch({ processCategory: state.category });
     return requestProcessFilter();
@@ -11606,6 +13381,9 @@
             needHostSync = true;
             break;
           }
+        }
+        if (nextCols.has('ruleBadge') && !lastVisibleProcessCols.has('ruleBadge')) {
+          needHostSync = true;
         }
         const nextSpark = nextCols.has('spark');
         lastVisibleProcessCols = nextCols;
@@ -11908,7 +13686,7 @@
     });
   }
 
-  // ---------- Overview Resizer Drag ----------
+  // ---------- Overview Resizer Drag (Bidirectional compact <-> standard with hysteresis) ----------
   function initOverviewResizer() {
     const resizer = document.getElementById('overviewResizer');
     const view = document.getElementById('view-overview');
@@ -11917,36 +13695,91 @@
     resizer.addEventListener('pointerdown', (e) => {
       if (e.button !== 0 || isOverviewCollapsed()) return;
       e.preventDefault();
+      cancelOverviewHeaderMotion(false);
       const startY = e.clientY;
+      let lastY = startY;
       const wrap = document.getElementById('overviewTopWrap');
       const startH = wrap ? Math.round(wrap.getBoundingClientRect().height) : (state.settings.overviewHeaderHeightPx || 248);
+      const initialMode = getEffectiveHeaderMode();
+      const compactH = getCompactOverviewHeightPx();
+      const compactEnterH = compactH + 18;
+      const standardEnterH = compactH + 30;
+      const lastStandardH = (initialMode === 'standard' && startH >= compactEnterH)
+        ? clamp(startH, 180, 360)
+        : clamp(Number(state.settings.overviewHeaderHeightPx) || 248, 180, 360);
+      let currentDragMode = initialMode === 'compact' ? 'compact' : 'standard';
+      let dragStandardH = lastStandardH;
+      let moved = false;
+      let finished = false;
+      const pointerId = e.pointerId;
 
       resizer.classList.add('dragging');
-      try { resizer.setPointerCapture(e.pointerId); } catch (_) {}
+      view.classList.add('is-resizing-header');
+      try { resizer.setPointerCapture(pointerId); } catch (_) {}
 
       const onMove = (me) => {
-        const nextH = clamp(Math.round(startH + (me.clientY - startY)), 148, 360);
-        state.settings.overviewHeaderMode = 'standard';
-        state.settings.overviewHeaderHeightPx = nextH;
-        applyOverviewHeaderMode();
-        redrawEventDrivenCanvases();
+        if (finished || me.pointerId !== pointerId) return;
+        if (!moved && Math.abs(me.clientY - startY) < 4) return;
+        moved = true;
+        const rawH = Math.round(startH + (me.clientY - startY));
+        const stepY = me.clientY - lastY;
+        lastY = me.clientY;
+
+        if (currentDragMode === 'standard') {
+          if (rawH <= compactEnterH && (stepY < 0 || startH > compactEnterH)) {
+            currentDragMode = 'compact';
+          } else {
+            dragStandardH = clamp(rawH, compactEnterH + 1, 360);
+          }
+        } else {
+          if (rawH >= standardEnterH && stepY >= 0) {
+            currentDragMode = 'standard';
+            dragStandardH = clamp(rawH, standardEnterH, 360);
+          }
+        }
+
+        state.settings.overviewHeaderMode = currentDragMode;
+        if (currentDragMode === 'standard') {
+          state.settings.overviewHeaderHeightPx = dragStandardH;
+        }
+        applyOverviewHeaderMode({ forceMeasure: true });
       };
 
-      const finish = () => {
+      const finish = (fe) => {
+        if (finished) return;
+        if (fe?.pointerId != null && fe.pointerId !== pointerId) return;
+        finished = true;
         resizer.classList.remove('dragging');
+        view.classList.remove('is-resizing-header');
         resizer.removeEventListener('pointermove', onMove);
         resizer.removeEventListener('pointerup', finish);
         resizer.removeEventListener('pointercancel', finish);
-        applyOverviewHeaderMode({ sync: true });
-        saveSettingsPatch({
-          overviewHeaderMode: 'standard',
-          overviewHeaderHeightPx: state.settings.overviewHeaderHeightPx
-        }, { silent: true });
+        resizer.removeEventListener('lostpointercapture', finish);
+        try {
+          if (resizer.hasPointerCapture?.(pointerId)) resizer.releasePointerCapture(pointerId);
+        } catch (_) {}
+        if (!moved) return;
+
+        if (currentDragMode === 'compact') {
+          state.settings.overviewHeaderHeightPx = lastStandardH;
+          applyOverviewHeaderMode({ sync: true, forceMeasure: true });
+          saveSettingsPatch({
+            overviewHeaderMode: 'compact',
+            overviewHeaderHeightPx: lastStandardH
+          }, { silent: true });
+        } else {
+          applyOverviewHeaderMode({ sync: true, forceMeasure: true });
+          saveSettingsPatch({
+            overviewHeaderMode: 'standard',
+            overviewHeaderHeightPx: dragStandardH
+          }, { silent: true });
+        }
       };
 
       resizer.addEventListener('pointermove', onMove);
       resizer.addEventListener('pointerup', finish);
       resizer.addEventListener('pointercancel', finish);
+      resizer.addEventListener('lostpointercapture', finish);
     });
   }
 
@@ -12001,6 +13834,19 @@
         onChange: (checked) => {
           saveSettingsPatch({ hardwareGpuAccel: checked }, {
             success: checked === state.browserHardwareAccel ? '已恢复当前绘制设置。' : '关闭再打开主窗口后生效。'
+          });
+        }
+      });
+    }
+    const elEffCores = document.getElementById('btnTogglePreferEfficiencyCores');
+    if (elEffCores && SwitchCtor) {
+      switchInstances.preferEfficiencyCores = new SwitchCtor(elEffCores, {
+        checked: state.settings.preferEfficiencyCores !== false,
+        onChange: (checked) => {
+          const isHybridCpu = Boolean(state.topology?.isHeterogeneous ?? state.snapshot?.cpu?.isHeterogeneous);
+          if (!isHybridCpu) return;
+          saveSettingsPatch({ preferEfficiencyCores: checked }, {
+            success: checked ? '已将核鉴及子进程优先调度至 E 核。' : '已解除 E 核约束，允许系统调度至全部核心。'
           });
         }
       });
@@ -12066,6 +13912,7 @@
           height: 0
         }, { mode: 'cursor', offset: 10, pad: 10 });
       },
+      onModeChange: () => syncReset3DButton(),
       onSelect: (coreIdx) => selectSingleCoreFilter(coreIdx)
     });
     refreshCoreCursor = window.CoreSpecCorePicker.bindCoreCursor(core3D.canvas, () => state.snapshot?.cpu?.cores,
@@ -12225,7 +14072,7 @@
     document.querySelectorAll('button[data-header-mode]').forEach(btn => {
       btn.addEventListener('click', () => {
         const mode = btn.dataset.headerMode;
-        if (mode !== state.settings.overviewHeaderMode) saveSettingsPatch({ overviewHeaderMode: mode });
+        if (mode !== state.settings.overviewHeaderMode) saveSettingsPatch({ overviewHeaderMode: mode }, { animate: true });
       });
     });
 
@@ -12245,7 +14092,7 @@
         procCtrl.sortByColumn(colId, btn, true);
       });
       btn.addEventListener('dblclick', () => {
-        saveSettingsPatch({ overviewHeaderMode: 'standard' });
+        saveSettingsPatch({ overviewHeaderMode: 'standard' }, { animate: true });
       });
     });
 
@@ -12326,8 +14173,24 @@
     });
 
     document.getElementById('btnMoreFilters')?.addEventListener('click', (e) => openMoreFiltersMenu(e.currentTarget));
-    narrowCategories.addEventListener('change', updateProcessCategoryButtons);
+    document.getElementById('btnKeepCoreOnly')?.addEventListener('click', () => {
+      state.search = '';
+      state.category = 'all';
+      state.restoredFilters.proc = false;
+      const searchEl = document.getElementById('procSearch');
+      if (searchEl) searchEl.value = '';
+      layoutCategoryPills();
+      updateSearchClearButtons();
+      saveWorkspacePatch({ processSearch: '', processCategory: 'all' }, { immediate: true });
+      requestProcessFilter();
+    });
     document.getElementById('btnClearProcFilters')?.addEventListener('click', clearAllProcessFilters);
+    const deckToolbarEl = document.querySelector('.deck-toolbar');
+    if (deckToolbarEl && typeof ResizeObserver === 'function') {
+      new ResizeObserver(() => layoutCategoryPills()).observe(deckToolbarEl);
+    }
+    layoutCategoryPills(true);
+    document.fonts?.ready?.then(() => layoutCategoryPills(true));
     document.getElementById('btnOrderLockChip')?.addEventListener('click', () => unlockOrderLock(true));
     document.getElementById('btnUnlockNetSpeed')?.addEventListener('click', () => triggerElevatedRelaunch({
       desiredSortBy: 'netTotal',
@@ -12336,6 +14199,17 @@
     }));
 
     document.getElementById('btnHwThermalHelp')?.addEventListener('click', (e) => openHwThermalHelpPopover(e.currentTarget));
+    const diskModeSegEl = document.getElementById('hwDiskViewModeSeg');
+    if (diskModeSegEl && window.LixingComponents?.Segments) {
+      diskViewModeCtrl = new window.LixingComponents.Segments(diskModeSegEl, {
+        label: '磁盘显示模式', value: state.diskViewMode, activation: 'manual',
+        onChange: value => setDiskViewMode(value || 'physical')
+      });
+    } else if (diskModeSegEl) {
+      diskModeSegEl.querySelectorAll('[data-disk-mode]').forEach(btn => {
+        btn.addEventListener('click', () => setDiskViewMode(btn.dataset.diskMode));
+      });
+    }
     const hwTabEl = document.getElementById('hwSubTabSeg');
     if (hwTabEl && window.LixingComponents?.Tabs) {
       tabCtrls.hw = new window.LixingComponents.Tabs(hwTabEl, {
@@ -12970,13 +14844,15 @@
       // A resize already reflected in this tick's measurements can dispatch
       // just before the first animation frame. Only stop a fold in flight.
       if (adapterFold?.currentTime > 0) adapterFold.cancel();
+      cancelOverviewHeaderMotion(false);
       updateRailLayout();
-      applyOverviewHeaderMode();
+      applyOverviewHeaderMode({ forceMeasure: true });
+      layoutCategoryPills();
       clearTimeout(resizeTimer);
       resizeTimer = setTimeout(() => {
         markAllCanvasesDirty();
-        redrawEventDrivenCanvases();
-        wake3D();
+        layoutCategoryPills();
+        wake3D({ forceMeasure: true, forceText: true });
         Object.values(tables).forEach(ctrl => ctrl?.applyColWidths?.());
       }, 80);
     });
@@ -13277,8 +15153,26 @@
     updateStreamBadge();
     updatePrivilegePill();
 
+    let bootFinished = false;
+    function finishBootLoading() {
+      if (bootFinished) return;
+      bootFinished = true;
+      const shell = document.getElementById('appShell');
+      if (shell) shell.setAttribute('data-boot-state', 'ready');
+      const procOverlay = document.getElementById('procLoadingOverlay');
+      if (procOverlay) procOverlay.hidden = true;
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          Bridge.invoke('ui.firstPaint');
+        });
+      });
+    }
+
     Bridge.invoke('ui.ready').then(res => {
-      if (!res.ok || !res.data) return;
+      if (!res.ok || !res.data) {
+        finishBootLoading();
+        return;
+      }
       const data = res.data;
 
       if (data.settings) {
@@ -13430,6 +15324,9 @@
       }
       const rawHwSubTab = (hc ? hc.hardwareSubTab : ws?.hardwareSubTab) || 'all';
       setHardwareSubTab(rawHwSubTab, { skipSave: true });
+      if (ws?.diskViewMode === 'logical' || ws?.diskViewMode === 'physical') {
+        setDiskViewMode(ws.diskViewMode, { skipSave: true });
+      }
       setGovSubTab(hc?.governanceSubTab ?? ws?.governanceSubTab, { skipSave: true });
 
       // Handle initial view & sort restoration
@@ -13481,6 +15378,7 @@
         onTelemetrySnapshot(data.snapshot, true, { forceTextUpdate: true });
       }
       wake3D({ sync: true, forceText: true });
+      finishBootLoading();
 
       if (data.autoElevateDeclined === true) {
         showToast('已取消系统权限确认，本次以标准权限打开', 'warn');
@@ -13510,6 +15408,8 @@
       } else if (data.sessionRestore && data.sessionRestore.selectedPid > 0) {
         restoreProcess(data.sessionRestore.selectedPid, data.sessionRestore.selectedCreateTime);
       }
+    }).catch(() => {
+      finishBootLoading();
     });
   }
 

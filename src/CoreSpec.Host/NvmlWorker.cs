@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using CoreSpec.Native;
 using Microsoft.Win32.SafeHandles;
@@ -9,7 +10,8 @@ namespace CoreSpec.Host;
 
 /// <summary>
 /// Some NVML versions leave a large driver mapping after shutdown. Load it
-/// only in a disposable copy of this single file when running unelevated.
+/// only in a disposable copy of this single file (standard process directly, or
+/// a restricted Medium-IL de-elevated child when running elevated).
 /// No command line paths, system-wide endpoint or cross-token activation.
 /// </summary>
 internal sealed class NvmlSession
@@ -18,6 +20,7 @@ internal sealed class NvmlSession
     private readonly string? _image;
     private readonly byte[]? _initialHash;
     private readonly bool _measure;
+    private Func<uint[]?>? _childCpuSetsProvider;
     internal string Mode { get; private set; } = "unused";
     internal bool Exited { get; private set; } = true;
     internal int Replies { get; private set; }
@@ -30,10 +33,12 @@ internal sealed class NvmlSession
         (_image, _initialHash) = CaptureWorkerIdentity();
     }
 
+    internal void SetPreferredCpuSetIdsProvider(Func<uint[]?>? provider) =>
+        Volatile.Write(ref _childCpuSetsProvider, provider);
+
     private static (string?, byte[]?) CaptureWorkerIdentity()
     {
 #if CORESPEC_SINGLE_FILE
-        if (!IsStandardProcess()) return (null, null);
         try
         {
             var image = Environment.ProcessPath;
@@ -50,7 +55,7 @@ internal sealed class NvmlSession
     {
         if (cancellation.IsCancellationRequested) return null;
         Mode = "in-process";
-        if (_image != null && _initialHash != null && IsStandardProcess())
+        if (_image != null && _initialHash != null)
         {
             Worker? child = null;
             try
@@ -60,9 +65,19 @@ internal sealed class NvmlSession
                 using var file = File.OpenRead(_image);
                 if (CryptographicOperations.FixedTimeEquals(_initialHash, Fingerprint(file)))
                 {
+                    uint[]? cpuSets = Volatile.Read(ref _childCpuSetsProvider)?.Invoke();
+                    bool standard = IsStandardProcess();
                     child = new Worker(this, cancellation);
-                    child.Start(_image);
-                    Mode = "worker";
+                    if (standard)
+                    {
+                        child.StartStandard(_image, cpuSets);
+                        Mode = "worker";
+                    }
+                    else
+                    {
+                        child.StartRestrictedDeElevated(_image, cpuSets);
+                        Mode = "worker-restricted";
+                    }
                     return child;
                 }
                 Mode = "image-changed";
@@ -98,9 +113,97 @@ internal sealed class NvmlSession
         finally { Kernel32Api.CloseHandle(token); }
     }
 
+    internal static bool IsUnprivilegedWorkerProcess()
+    {
+        if (IsStandardProcess()) return true;
+        if (!Advapi32Api.OpenProcessToken(
+                Kernel32Api.GetCurrentProcess(),
+                NativeConstants.TOKEN_QUERY | NativeConstants.TOKEN_DUPLICATE,
+                out var token))
+            return false;
+        try
+        {
+            return IsRestrictedMediumToken(token);
+        }
+        finally { Kernel32Api.CloseHandle(token); }
+    }
+
+    internal static unsafe bool IsRestrictedMediumToken(IntPtr token)
+    {
+        if (token == IntPtr.Zero) return false;
+
+        // 1. Must carry restrictions (DISABLE_MAX_PRIVILEGE / disabled SIDs).
+        // Never use IsTokenRestricted(), which returns FALSE when RestrictedSidCount == 0.
+        uint hasRestrictions = 0;
+        if (!Advapi32Api.GetTokenInformation(token, NativeConstants.TokenHasRestrictions,
+                (IntPtr)(&hasRestrictions), sizeof(uint), out uint resSize) ||
+            (resSize != 1 && resSize != sizeof(uint)) || hasRestrictions == 0)
+            return false;
+
+        // 2. Integrity level must be <= Medium (0x2000).
+        byte* ilBuf = stackalloc byte[128];
+        if (!Advapi32Api.GetTokenInformation(token, NativeConstants.TokenIntegrityLevel, (IntPtr)ilBuf, 128, out _))
+            return false;
+        IntPtr labelSid = ((TOKEN_MANDATORY_LABEL*)ilBuf)->Label.Sid;
+        if (labelSid == IntPtr.Zero) return false;
+        IntPtr subCountPtr = Advapi32Api.GetSidSubAuthorityCount(labelSid);
+        if (subCountPtr == IntPtr.Zero || Marshal.ReadByte(subCountPtr) == 0) return false;
+        IntPtr ridPtr = Advapi32Api.GetSidSubAuthority(labelSid, (uint)Marshal.ReadByte(subCountPtr) - 1);
+        if (ridPtr == IntPtr.Zero) return false;
+        uint rid = unchecked((uint)Marshal.ReadInt32(ridPtr));
+        if (rid > NativeConstants.SECURITY_MANDATORY_MEDIUM_RID) return false;
+
+        // 3. Must NOT be an enabled member of BUILTIN\Administrators.
+        // CheckTokenMembership requires an impersonation token when explicitly supplied.
+        byte* adminSid = stackalloc byte[68];
+        uint adminSidSize = 68;
+        if (!Advapi32Api.CreateWellKnownSid(NativeConstants.WinBuiltinAdministratorsSid, IntPtr.Zero, (IntPtr)adminSid, ref adminSidSize))
+            return false;
+        if (!Advapi32Api.DuplicateTokenEx(token, NativeConstants.TOKEN_QUERY, IntPtr.Zero,
+                NativeConstants.SecurityIdentification, NativeConstants.TokenImpersonation, out IntPtr hImp))
+            return false;
+        try
+        {
+            if (!Advapi32Api.CheckTokenMembership(hImp, (IntPtr)adminSid, out bool isAdmin) || isAdmin)
+                return false;
+        }
+        finally { Kernel32Api.CloseHandle(hImp); }
+
+        // 4. TokenPrivileges must contain zero privileges other than SeChangeNotifyPrivilege.
+        if (!Advapi32Api.LookupPrivilegeValueW(null, "SeChangeNotifyPrivilege", out LUID changeNotifyLuid))
+            return false;
+
+        uint privSize = 0;
+        bool privOk = Advapi32Api.GetTokenInformation(token, NativeConstants.TokenPrivileges, IntPtr.Zero, 0, out privSize);
+        if (!privOk && Marshal.GetLastWin32Error() != NativeConstants.ERROR_INSUFFICIENT_BUFFER)
+            return false;
+        if (privSize == 0) return privOk;
+        if (privSize < sizeof(uint) || privSize > 64 * 1024) return false;
+
+        IntPtr privBuf = Marshal.AllocHGlobal((int)privSize);
+        try
+        {
+            if (!Advapi32Api.GetTokenInformation(token, NativeConstants.TokenPrivileges, privBuf, privSize, out _))
+                return false;
+            uint count = *(uint*)privBuf;
+            long needed = 4L + count * 12L;
+            if (needed > privSize) return false;
+            byte* entries = (byte*)privBuf + 4;
+            for (uint i = 0; i < count; i++)
+            {
+                var luid = *(LUID*)(entries + i * 12);
+                if (luid.LowPart != changeNotifyLuid.LowPart || luid.HighPart != changeNotifyLuid.HighPart)
+                    return false;
+            }
+        }
+        finally { Marshal.FreeHGlobal(privBuf); }
+
+        return true;
+    }
+
     internal static int Run()
     {
-        if (!IsStandardProcess() || !Console.IsInputRedirected || !Console.IsOutputRedirected) return 2;
+        if (!IsUnprivilegedWorkerProcess() || !Console.IsInputRedirected || !Console.IsOutputRedirected) return 2;
         using var input = Console.OpenStandardInput();
         using var output = Console.OpenStandardOutput();
         return Serve(input, output, NvmlReader.Open);
@@ -122,7 +225,7 @@ internal sealed class NvmlSession
             output.Flush();
             if (input.ReadByte() != Read) return 0;
             using var reader = open();
-            using var writer = new BinaryWriter(output, System.Text.Encoding.UTF8, leaveOpen: true);
+            using var writer = new BinaryWriter(output, Encoding.UTF8, leaveOpen: true);
             if (reader == null) { writer.Write(0); return 0; }
             do
             {
@@ -156,6 +259,7 @@ internal sealed class NvmlSession
         private readonly CancellationToken _cancellation;
         private readonly SafeFileHandle _job = new(Kernel32Api.CreateJobObjectW(IntPtr.Zero, null), true);
         private Process? _process;
+        private SafeProcessHandle? _processHandle;
         private Stream? _requests;
         private BinaryReader? _replies;
         private bool _closed;
@@ -169,13 +273,21 @@ internal sealed class NvmlSession
             _cancellation = cancellation;
         }
 
-        internal void Start(string image)
+        private void InitKillJob()
         {
             var limits = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
-            limits.BasicLimitInformation.LimitFlags = 0x2000; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-            if (_job.IsInvalid || !Kernel32Api.SetInformationJobObject(_job.DangerousGetHandle(), 9, ref limits,
+            limits.BasicLimitInformation.LimitFlags = NativeConstants.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            if (_job.IsInvalid || !Kernel32Api.SetInformationJobObject(
+                    _job.DangerousGetHandle(),
+                    NativeConstants.JobObjectExtendedLimitInformation,
+                    ref limits,
                     (uint)Marshal.SizeOf<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>()))
                 throw new InvalidOperationException();
+        }
+
+        internal void StartStandard(string image, uint[]? preferredCpuSets)
+        {
+            InitKillJob();
             _cancellation.ThrowIfCancellationRequested();
             _process = Process.Start(new ProcessStartInfo(image, Argument)
             {
@@ -191,8 +303,177 @@ internal sealed class NvmlSession
             if (!Kernel32Api.AssignProcessToJobObject(_job.DangerousGetHandle(), _process.Handle) ||
                 !Kernel32Api.GetProcessTimes(_process.Handle, out var creation, out _, out _, out _) || creation.ToInt64() <= 0)
                 throw new InvalidOperationException();
+            if (preferredCpuSets is { Length: > 0 })
+                SelfSchedulerPolicy.ApplyCpuSetsToHandle(_process.Handle, preferredCpuSets);
             _identity = new((uint)_process.Id, creation.ToInt64());
             if (Request(Hello, _replies.ReadByte) != Hello) throw new InvalidDataException();
+        }
+
+        internal unsafe void StartRestrictedDeElevated(string image, uint[]? preferredCpuSets)
+        {
+            InitKillJob();
+            _cancellation.ThrowIfCancellationRequested();
+
+            IntPtr childStdinRead = IntPtr.Zero, parentStdinWrite = IntPtr.Zero;
+            IntPtr parentStdoutRead = IntPtr.Zero, childStdoutWrite = IntPtr.Zero;
+            IntPtr hSelf = IntPtr.Zero, hRestricted = IntPtr.Zero;
+            IntPtr attrList = IntPtr.Zero;
+            bool attrListInitialized = false;
+            IntPtr hThread = IntPtr.Zero;
+            bool childAssignedAndVerified = false;
+
+            try
+            {
+                if (!Kernel32Api.CreatePipe(out childStdinRead, out parentStdinWrite, IntPtr.Zero, 0) ||
+                    !Kernel32Api.CreatePipe(out parentStdoutRead, out childStdoutWrite, IntPtr.Zero, 0))
+                    throw new InvalidOperationException("CreatePipe failed.");
+
+                if (!Kernel32Api.SetHandleInformation(childStdinRead, NativeConstants.HANDLE_FLAG_INHERIT, NativeConstants.HANDLE_FLAG_INHERIT) ||
+                    !Kernel32Api.SetHandleInformation(childStdoutWrite, NativeConstants.HANDLE_FLAG_INHERIT, NativeConstants.HANDLE_FLAG_INHERIT))
+                    throw new InvalidOperationException("SetHandleInformation failed.");
+
+                uint selfAccess = NativeConstants.TOKEN_DUPLICATE | NativeConstants.TOKEN_ASSIGN_PRIMARY |
+                                  NativeConstants.TOKEN_QUERY | NativeConstants.TOKEN_ADJUST_DEFAULT |
+                                  NativeConstants.TOKEN_ADJUST_SESSIONID;
+                if (!Advapi32Api.OpenProcessToken(Kernel32Api.GetCurrentProcess(), selfAccess, out hSelf))
+                    throw new InvalidOperationException("OpenProcessToken failed.");
+
+                // Best-effort SeIncreaseQuotaPrivilege for CreateProcessAsUserW.
+                if (Advapi32Api.LookupPrivilegeValueW(null, "SeIncreaseQuotaPrivilege", out var quotaLuid))
+                {
+                    var tp = new TOKEN_PRIVILEGES
+                    {
+                        PrivilegeCount = 1,
+                        Privileges = new LUID_AND_ATTRIBUTES { Luid = quotaLuid, Attributes = NativeConstants.SE_PRIVILEGE_ENABLED }
+                    };
+                    Advapi32Api.AdjustTokenPrivileges(hSelf, false, ref tp, 0, IntPtr.Zero, IntPtr.Zero);
+                }
+
+                byte* adminSid = stackalloc byte[68];
+                uint adminSidSize = 68;
+                if (!Advapi32Api.CreateWellKnownSid(NativeConstants.WinBuiltinAdministratorsSid, IntPtr.Zero, (IntPtr)adminSid, ref adminSidSize))
+                    throw new InvalidOperationException("CreateWellKnownSid(Admin) failed.");
+
+                var disableAdmin = new SID_AND_ATTRIBUTES { Sid = (IntPtr)adminSid, Attributes = 0 };
+                if (!Advapi32Api.CreateRestrictedToken(
+                        hSelf, NativeConstants.DISABLE_MAX_PRIVILEGE,
+                        1, ref disableAdmin, 0, IntPtr.Zero, 0, IntPtr.Zero, out hRestricted))
+                    throw new InvalidOperationException("CreateRestrictedToken failed.");
+
+                byte* mediumSid = stackalloc byte[68];
+                uint mediumSidSize = 68;
+                if (!Advapi32Api.CreateWellKnownSid(NativeConstants.WinMediumLabelSid, IntPtr.Zero, (IntPtr)mediumSid, ref mediumSidSize))
+                    throw new InvalidOperationException("CreateWellKnownSid(Medium) failed.");
+
+                uint sidLen = Advapi32Api.GetLengthSid((IntPtr)mediumSid);
+                uint tmlLen = (uint)Marshal.SizeOf<TOKEN_MANDATORY_LABEL>() + sidLen;
+                byte* tmlBuf = stackalloc byte[(int)tmlLen];
+                var tml = (TOKEN_MANDATORY_LABEL*)tmlBuf;
+                tml->Label.Sid = (IntPtr)mediumSid;
+                tml->Label.Attributes = NativeConstants.SE_GROUP_INTEGRITY;
+                if (!Advapi32Api.SetTokenInformation(hRestricted, NativeConstants.TokenIntegrityLevel, (IntPtr)tmlBuf, tmlLen))
+                    throw new InvalidOperationException("SetTokenInformation(Medium) failed.");
+
+                // Fail-closed pre-launch token verification.
+                if (!IsRestrictedMediumToken(hRestricted))
+                    throw new InvalidOperationException("Restricted token verification failed.");
+
+                // Pin the inherited handle list on stack across CreateProcessAsUserW (Win32 stores pointer, not copy).
+                IntPtr* handleList = stackalloc IntPtr[2];
+                handleList[0] = childStdinRead;
+                handleList[1] = childStdoutWrite;
+
+                nuint attrSize = 0;
+                Kernel32Api.InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref attrSize);
+                if (attrSize == 0)
+                    throw new InvalidOperationException("InitializeProcThreadAttributeList size query failed.");
+                attrList = Marshal.AllocHGlobal((int)attrSize);
+                if (!Kernel32Api.InitializeProcThreadAttributeList(attrList, 1, 0, ref attrSize))
+                    throw new InvalidOperationException("InitializeProcThreadAttributeList failed.");
+                attrListInitialized = true;
+
+                if (!Kernel32Api.UpdateProcThreadAttribute(
+                        attrList, 0, NativeConstants.PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                        (IntPtr)handleList, (nuint)(2 * sizeof(IntPtr)), IntPtr.Zero, IntPtr.Zero))
+                    throw new InvalidOperationException("UpdateProcThreadAttribute failed.");
+
+                var siEx = new STARTUPINFOEXW
+                {
+                    StartupInfo = new STARTUPINFOW
+                    {
+                        cb = (uint)Marshal.SizeOf<STARTUPINFOEXW>(),
+                        dwFlags = NativeConstants.STARTF_USESTDHANDLES,
+                        hStdInput = childStdinRead,
+                        hStdOutput = childStdoutWrite,
+                        hStdError = IntPtr.Zero
+                    },
+                    lpAttributeList = attrList
+                };
+
+                var cmdLine = new StringBuilder($"\"{image}\" {Argument}");
+                uint flags = NativeConstants.CREATE_NO_WINDOW | NativeConstants.CREATE_SUSPENDED | NativeConstants.EXTENDED_STARTUPINFO_PRESENT;
+                if (!Advapi32Api.CreateProcessAsUserW(
+                        hRestricted, image, cmdLine,
+                        IntPtr.Zero, IntPtr.Zero,
+                        bInheritHandles: true,
+                        flags,
+                        IntPtr.Zero,
+                        Path.GetDirectoryName(image)!,
+                        ref siEx,
+                        out var pi))
+                    throw new InvalidOperationException($"CreateProcessAsUserW failed (win32={Marshal.GetLastWin32Error()}).");
+
+                hThread = pi.hThread;
+                _processHandle = new SafeProcessHandle(pi.hProcess, ownsHandle: true);
+                _session.Exited = false;
+
+                // Close child pipe ends in parent immediately so pipe EOF behaves cleanly.
+                Kernel32Api.CloseHandle(childStdinRead); childStdinRead = IntPtr.Zero;
+                Kernel32Api.CloseHandle(childStdoutWrite); childStdoutWrite = IntPtr.Zero;
+
+                if (!Kernel32Api.AssignProcessToJobObject(_job.DangerousGetHandle(), _processHandle.DangerousGetHandle()) ||
+                    !Kernel32Api.GetProcessTimes(_processHandle.DangerousGetHandle(), out var creation, out _, out _, out _) ||
+                    creation.ToInt64() <= 0)
+                    throw new InvalidOperationException("Failed to attach job or read creation time for restricted worker.");
+
+                if (preferredCpuSets is { Length: > 0 })
+                    SelfSchedulerPolicy.ApplyCpuSetsToHandle(_processHandle.DangerousGetHandle(), preferredCpuSets);
+
+                _identity = new(pi.dwProcessId, creation.ToInt64());
+                childAssignedAndVerified = true;
+
+                // Transfer ownership of parent pipe ends to managed streams.
+                var reqHandle = new SafeFileHandle(parentStdinWrite, ownsHandle: true);
+                parentStdinWrite = IntPtr.Zero;
+                var repHandle = new SafeFileHandle(parentStdoutRead, ownsHandle: true);
+                parentStdoutRead = IntPtr.Zero;
+                _requests = new FileStream(reqHandle, FileAccess.Write, bufferSize: 256);
+                _replies = new BinaryReader(new FileStream(repHandle, FileAccess.Read, bufferSize: 4096));
+
+                if (Kernel32Api.ResumeThread(hThread) == uint.MaxValue)
+                    throw new InvalidOperationException("ResumeThread failed.");
+
+                if (Request(Hello, _replies.ReadByte) != Hello)
+                    throw new InvalidDataException("Restricted worker handshake failed.");
+            }
+            finally
+            {
+                if (!childAssignedAndVerified && _processHandle is { IsInvalid: false, IsClosed: false })
+                {
+                    Kernel32Api.TerminateProcess(_processHandle.DangerousGetHandle(), 1);
+                    uint wait = Kernel32Api.WaitForSingleObject(_processHandle.DangerousGetHandle(), 1000);
+                    _session.Exited = _exited = wait == NativeConstants.WAIT_OBJECT_0;
+                }
+                if (hThread != IntPtr.Zero) Kernel32Api.CloseHandle(hThread);
+                if (attrListInitialized) Kernel32Api.DeleteProcThreadAttributeList(attrList);
+                if (attrList != IntPtr.Zero) Marshal.FreeHGlobal(attrList);
+                if (hRestricted != IntPtr.Zero) Kernel32Api.CloseHandle(hRestricted);
+                if (hSelf != IntPtr.Zero) Kernel32Api.CloseHandle(hSelf);
+                if (childStdinRead != IntPtr.Zero) Kernel32Api.CloseHandle(childStdinRead);
+                if (childStdoutWrite != IntPtr.Zero) Kernel32Api.CloseHandle(childStdoutWrite);
+                if (parentStdinWrite != IntPtr.Zero) Kernel32Api.CloseHandle(parentStdinWrite);
+                if (parentStdoutRead != IntPtr.Zero) Kernel32Api.CloseHandle(parentStdoutRead);
+            }
         }
 
         // Exactly one outstanding read. On timeout or cancellation the owning
@@ -217,9 +498,15 @@ internal sealed class NvmlSession
                     _session.SensorCount = rows.Length;
                     if (_session._measure)
                     {
-                        var m = new PROCESS_MEMORY_COUNTERS_EX2 { cb = (uint)Marshal.SizeOf<PROCESS_MEMORY_COUNTERS_EX2>() };
-                        if (Kernel32Api.K32GetProcessMemoryInfo(_process!.Handle, ref m, m.cb))
-                            _session.PeakWorkerPrivateWsMb = Math.Max(_session.PeakWorkerPrivateWsMb, Math.Round(m.PrivateWorkingSetSize / 1048576d, 2));
+                        IntPtr handle = _process?.Handle ?? (_processHandle is { IsInvalid: false, IsClosed: false }
+                            ? _processHandle.DangerousGetHandle()
+                            : IntPtr.Zero);
+                        if (handle != IntPtr.Zero)
+                        {
+                            var m = new PROCESS_MEMORY_COUNTERS_EX2 { cb = (uint)Marshal.SizeOf<PROCESS_MEMORY_COUNTERS_EX2>() };
+                            if (Kernel32Api.K32GetProcessMemoryInfo(handle, ref m, m.cb))
+                                _session.PeakWorkerPrivateWsMb = Math.Max(_session.PeakWorkerPrivateWsMb, Math.Round(m.PrivateWorkingSetSize / 1048576d, 2));
+                        }
                     }
                     return rows;
                 }
@@ -238,7 +525,12 @@ internal sealed class NvmlSession
             if (_closed) return;
             _closed = true;
             try { _requests?.Dispose(); } catch (IOException) { }
-            try { _process?.WaitForExit(350); }
+            try
+            {
+                if (_process != null) _process.WaitForExit(350);
+                else if (_processHandle is { IsInvalid: false, IsClosed: false })
+                    Kernel32Api.WaitForSingleObject(_processHandle.DangerousGetHandle(), 350);
+            }
             finally
             {
                 _job.Dispose();
@@ -246,6 +538,14 @@ internal sealed class NvmlSession
                 {
                     _session.Exited = _exited = _process.WaitForExit(1000);
                     _process.Dispose();
+                }
+                else if (_processHandle != null)
+                {
+                    uint wait = _processHandle.IsInvalid || _processHandle.IsClosed
+                        ? NativeConstants.WAIT_OBJECT_0
+                        : Kernel32Api.WaitForSingleObject(_processHandle.DangerousGetHandle(), 1000);
+                    _session.Exited = _exited = wait == NativeConstants.WAIT_OBJECT_0;
+                    _processHandle.Dispose();
                 }
                 _replies?.Dispose();
             }

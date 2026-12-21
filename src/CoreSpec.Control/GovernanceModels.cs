@@ -80,18 +80,32 @@ public sealed record PerformanceModeConfig
     public Dictionary<string, JsonElement>? ExtensionData { get; set; }
 }
 
+public sealed record RuleMatchCondition(string MatchMode = "name", string Pattern = "");
+
 public abstract record GovernanceRule
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public bool Enabled { get; set; } = true;
     public string Pattern { get; set; } = "";
     public string MatchMode { get; set; } = "name";
+    public List<RuleMatchCondition> ExtraMatches { get; set; } = new();
     [JsonIgnore]
     public bool IsQuarantined { get; set; }
     [JsonIgnore]
     public string? InvalidReason { get; set; }
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? ExtensionData { get; set; }
+
+    public IEnumerable<(string MatchMode, string Pattern)> GetAllMatches()
+    {
+        yield return (MatchMode ?? "name", Pattern ?? "");
+        if (ExtraMatches == null) yield break;
+        foreach (var extra in ExtraMatches)
+        {
+            if (extra == null || string.IsNullOrWhiteSpace(extra.Pattern)) continue;
+            yield return (extra.MatchMode ?? "name", extra.Pattern);
+        }
+    }
 }
 
 public sealed record ProcessRule : GovernanceRule
@@ -117,8 +131,11 @@ public sealed record ProcessRule : GovernanceRule
     public bool InstanceBalance { get; set; }
     /// <summary>Per-rule override for runtime affinity recalibration: null = follow global setting.</summary>
     public bool? RecalibrateAffinity { get; set; }
-    /// <summary>When true, stops matching lower-priority permanent rules after this rule matches.</summary>
-    public bool PassThrough { get; set; }
+    /// <summary>
+    /// Opt-in cross-scope governance for this permanent rule only (other users, other sessions, SYSTEM+).
+    /// Forbidden on catch-all rules; hard L3/critical/self protections remain permanently locked.
+    /// </summary>
+    public bool ForceScope { get; set; }
     public string Note { get; set; } = "";
 }
 
@@ -263,7 +280,8 @@ public sealed record GovernanceObservationSnapshot(
     GovernanceSummaryCounts SummaryCounts,
     PerformanceTriggerItem[] PerformanceTriggers,
     Dictionary<string, RuleObservation> ByRule,
-    Dictionary<string, ProcessObservation> ByProcess);
+    Dictionary<string, ProcessObservation> ByProcess,
+    bool ByProcessComplete = true);
 
 public sealed record TestPatternLiveMatch(
     string Name,

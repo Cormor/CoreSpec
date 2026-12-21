@@ -20,6 +20,23 @@
   });
 
   const BROAD_RULE_MODES = new Set(['dir', 'path_glob', 'regex', 'wildcard', 'name']);
+  const MAX_EXTRA_MATCHES = 31;
+  const FORCEABLE_SCOPES = new Set(['SCOPE_OTHER_USER', 'SCOPE_OTHER_SESSION', 'SCOPE_ELEVATED', 'SCOPE_DENIED']);
+
+  function getAllRuleMatches(rule) {
+    if (!rule) return [];
+    const out = [];
+    const pPat = String(rule.pattern || '').trim();
+    if (pPat) out.push({ matchMode: rule.matchMode || 'name', pattern: pPat });
+    if (Array.isArray(rule.extraMatches)) {
+      for (const m of rule.extraMatches) {
+        if (!m) continue;
+        const pat = String(m.pattern || '').trim();
+        if (pat) out.push({ matchMode: m.matchMode || 'name', pattern: pat });
+      }
+    }
+    return out;
+  }
 
   function el(tag, cls, text, ...children) {
     const n = document.createElement(tag);
@@ -151,13 +168,18 @@
     };
   }
 
-  function isCatchAllRule(rule) {
-    if (!rule) return false;
-    const mode = rule.matchMode || 'name';
-    const pat = String(rule.pattern || '').trim();
+  function isCatchAllCondition(mode, rawPat) {
+    const pat = String(rawPat || '').trim();
     if (!pat) return false;
     if (mode === 'wildcard') return /^[*]+(?:\.[*]+)?$/.test(pat);
-    if (mode === 'path_glob') return /^[*]+$/.test(normalizePatternForPathGlob(pat));
+    if (mode === 'path_glob') {
+      const norm = normalizePatternForPathGlob(pat);
+      if (!norm) return false;
+      if (/^[*]+$/.test(norm)) return true;
+      if (norm === '*.*' || norm === '*/*' || norm === '**/*') return true;
+      const segs = norm.split('/').filter(Boolean);
+      return segs.length > 0 && segs.every(seg => seg === '*' || seg === '**' || seg === '*.*' || /^[*]+$/.test(seg));
+    }
     if (mode === 'regex') {
       let core = pat;
       while (/^\(\?[imnsx-]+\)/.test(core)) {
@@ -166,6 +188,12 @@
       return /^(?:\^)?\.(?:\*|\+)(?:\$)?$/.test(core);
     }
     return false;
+  }
+
+  function isCatchAllRule(rule) {
+    if (!rule) return false;
+    const all = getAllRuleMatches(rule);
+    return all.some(m => isCatchAllCondition(m.matchMode, m.pattern));
   }
 
   // Client-side preflight validation (mirrors backend L1 checks; backend remains authoritative for regex).
@@ -370,7 +398,7 @@
       if (shad > 0) {
         const firstRank = obs.liveShadowedBy?.[0]?.rank;
         const suffix = firstRank ? `被 #${firstRank} 遮蔽` : `遮蔽 ${shad}`;
-        return { text: `命中 ${total} · ${suffix}`, tone: 'shadowed', count: total, unavailable: false, title: `命中 ${total} 个实例，调度被上方规则遮蔽或放行截断` };
+        return { text: `命中 ${total} · ${suffix}`, tone: 'shadowed', count: total, unavailable: false, title: `命中 ${total} 个实例，被上方规则遮蔽（命中即停）` };
       }
       if (skip > 0) {
         return { text: `命中 ${total} · 跳过 ${skip}`, tone: 'warning', count: total, unavailable: false, title: `命中 ${total} 个实例，但均受保护或超出权限范围` };
@@ -396,7 +424,7 @@
   function renderExpandedInstances(host, opts) {
     const {
       rule, kind = 'Rule', obs, fallbackInstances = [], live = true, reason = '',
-      isReplay = false, showAll = false, onToggleShowAll, onLocate, onDerive, onViewWinner, portal
+      isReplay = false, showAll = false, onToggleShowAll, onLocate, onDerive, onViewWinner, onForceEnable, portal
     } = opts || {};
 
     host.replaceChildren();
@@ -421,7 +449,7 @@
     }
     if (obs?.liveShadowedBy?.length) {
       const summary = obs.liveShadowedBy.map(s =>
-        `#${s.rank}「${s.pattern}」${s.passThrough ? '放行截断' : s.hollow ? '空壳占位' : '遮蔽调度'} (${s.count})`
+        `#${s.rank}「${s.pattern}」${s.hollow ? '空壳占位' : '遮蔽'} (${s.count})`
       ).join('、');
       const b = el('div', 'gov-inst-banner', `实时交集裁决：受上方 ${summary} 影响`);
       b.dataset.tone = 'warning';
@@ -448,7 +476,7 @@
     const visible = showAll ? instances : instances.slice(0, INITIAL_LIMIT);
     const list = el('div', 'gov-inst-list');
 
-    const canDeriveForRule = kind === 'Rule' && !isReplay && BROAD_RULE_MODES.has(rule?.matchMode || 'name');
+    const canDeriveForRule = kind === 'Rule' && !isReplay && (BROAD_RULE_MODES.has(rule?.matchMode || 'name') || (Array.isArray(rule?.extraMatches) && rule.extraMatches.length > 0));
 
     for (const inst of visible) {
       const item = el('div', 'gov-inst-item');
@@ -485,6 +513,24 @@
       locateBtn.onclick = () => onLocate?.(inst, locateBtn);
       actions.append(locateBtn);
 
+      const canForceInstance = kind === 'Rule' && !isReplay &&
+        inst.status === 'skipped_scope' && !inst.isProtected &&
+        FORCEABLE_SCOPES.has(inst.scopeCode) && typeof onForceEnable === 'function';
+      if (canForceInstance) {
+        if (rule?.forceScope) {
+          const forcedBtn = el('button', 'tool-btn gov-inst-btn gov-inst-force', '已强制启用');
+          forcedBtn.disabled = true;
+          forcedBtn.title = '此规则已开启强制启用；若仍跳过，请确认核鉴已提权或目标是否受内核保护';
+          actions.append(forcedBtn);
+        } else {
+          const forceBtn = el('button', 'tool-btn gov-inst-btn gov-inst-force', '强制启用');
+          forceBtn.dataset.govFocusKey = `inst-force:${kind}:${ruleIdKey}:${instKey}`;
+          forceBtn.setAttribute('aria-label', `强制启用 ${inst.name || ''} PID ${inst.pid}`);
+          forceBtn.onclick = () => onForceEnable(rule, inst, forceBtn);
+          actions.append(forceBtn);
+        }
+      }
+
       const exePath = inst.exePath || '';
       const normPath = inst.normalizedPath || normalizePathForMatch(exePath);
       const allowDerive = canDeriveForRule && !inst.isProtected && isLocalExePath(exePath) && typeof onDerive === 'function';
@@ -509,9 +555,9 @@
               })
             },
             {
-              label: '为此路径不干预放行',
+              label: '为此路径置顶白名单',
               onClick: () => onDerive({
-                mode: 'path', pattern: exePath, passThrough: true,
+                mode: 'path', pattern: exePath,
                 note: `放行：${inst.name || ''}`.slice(0, 80),
                 insertBeforeRuleId: rule.id, sourceInstance: inst
               })
@@ -550,9 +596,10 @@
       if (inst.detail) details.push(inst.detail);
       if (inst.deniedActions?.length) details.push('受拒项：' + inst.deniedActions.join(', '));
       if (inst.status === 'shadowed' && inst.winnerRank != null) {
-        details.push(inst.passThroughCut
-          ? `由第 ${inst.winnerRank} 条「${inst.winnerPattern || ''}」放行截断`
-          : `由第 ${inst.winnerRank} 条「${inst.winnerPattern || ''}」接管调度`);
+        const winnerHint = `已被 #${inst.winnerRank}（${inst.winnerPattern || ''}）优先接管`;
+        if (!inst.detail || !inst.detail.includes(`#${inst.winnerRank}`)) {
+          details.push(winnerHint);
+        }
       }
       if (inst.conflictRank != null) {
         details.push(`受第 ${inst.conflictRank} 条终止类规则压制`);
@@ -585,6 +632,9 @@
   root.CoreSpecGovObservation = Object.freeze({
     STATUS_META,
     UNAVAILABLE_LABELS,
+    FORCEABLE_SCOPES,
+    MAX_EXTRA_MATCHES,
+    getAllRuleMatches,
     normalizePathForMatch,
     normalizePatternForPathGlob,
     parentDirFromPath,

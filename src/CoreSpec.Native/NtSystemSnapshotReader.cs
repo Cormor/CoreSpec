@@ -42,6 +42,8 @@ public sealed unsafe class NtSystemSnapshotReader : IDisposable
     private readonly object _procBufLock = new();
     private IntPtr _procBuf;
     private uint _procBufSize;
+    private int _lowWaterReads;
+    private const int ShrinkAfterLowWaterReads = 10;
     private readonly Dictionary<(uint Pid, long CreateTime), string> _nameCache = new();
     private readonly HashSet<(uint Pid, long CreateTime)> _aliveNameKeysScratch = new();
     private readonly List<(uint Pid, long CreateTime)> _pruneNameKeysScratch = new();
@@ -71,6 +73,7 @@ public sealed unsafe class NtSystemSnapshotReader : IDisposable
                 _procBuf = IntPtr.Zero;
             }
             _procBufSize = 0;
+            _lowWaterReads = 0;
             _nameCache.Clear();
             _nameCache.TrimExcess();
             _aliveNameKeysScratch.Clear();
@@ -329,6 +332,24 @@ public sealed unsafe class NtSystemSnapshotReader : IDisposable
                 PruneNameCacheLocked(output);
             }
 
+            if (terminalEntry && _procBufSize > InitialProcBufSize * 2 && returnedLength < InitialProcBufSize)
+            {
+                if (++_lowWaterReads >= ShrinkAfterLowWaterReads)
+                {
+                    Marshal.FreeHGlobal(_procBuf);
+                    _procBuf = IntPtr.Zero;
+                    _procBufSize = 0;
+                    _lowWaterReads = 0;
+                    IntPtr shrunk = Marshal.AllocHGlobal((int)InitialProcBufSize);
+                    _procBuf = shrunk;
+                    _procBufSize = InitialProcBufSize;
+                }
+            }
+            else
+            {
+                _lowWaterReads = 0;
+            }
+
             isComplete = terminalEntry;
             return output.Count;
         }
@@ -556,6 +577,7 @@ public sealed unsafe class NtSystemSnapshotReader : IDisposable
                 _procBuf = IntPtr.Zero;
             }
             _procBufSize = 0;
+            _lowWaterReads = 0;
             _nameCache.Clear();
             _nameCache.TrimExcess();
             _aliveNameKeysScratch.Clear();

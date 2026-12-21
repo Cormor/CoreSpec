@@ -433,7 +433,7 @@ public sealed unsafe class EtwNetworkTraceCollector : IDisposable
                 continue;
             }
             Interlocked.Exchange(ref acc.IdleHarvests, 0);
-            tcpMap[kv.Key] = (Math.Round(d / safeDt, 1), Math.Round(u / safeDt, 1));
+            tcpMap[kv.Key] = (Math.Round(d / safeDt, 1, MidpointRounding.AwayFromZero), Math.Round(u / safeDt, 1, MidpointRounding.AwayFromZero));
         }
 
         var udpMap = new Dictionary<UdpConnRateKey, (double, double)>(_udpConnAccum.Count);
@@ -449,7 +449,7 @@ public sealed unsafe class EtwNetworkTraceCollector : IDisposable
                 continue;
             }
             Interlocked.Exchange(ref acc.IdleHarvests, 0);
-            udpMap[kv.Key] = (Math.Round(d / safeDt, 1), Math.Round(u / safeDt, 1));
+            udpMap[kv.Key] = (Math.Round(d / safeDt, 1, MidpointRounding.AwayFromZero), Math.Round(u / safeDt, 1, MidpointRounding.AwayFromZero));
         }
 
         return new EtwConnRatesResult(tcpMap, udpMap);
@@ -462,16 +462,16 @@ public sealed unsafe class EtwNetworkTraceCollector : IDisposable
     {
         double safeDt = Math.Max(0.1, dtSec);
         var pidBatch = HarvestPidDeltaBytes();
-        double evPerSec = Math.Round(pidBatch.EventCountWindow / safeDt, 1);
+        double evPerSec = Math.Round(pidBatch.EventCountWindow / safeDt, 1, MidpointRounding.AwayFromZero);
         Volatile.Write(ref _eventsPerSec, evPerSec);
 
         var pidRates = new Dictionary<uint, PidNetRate>(pidBatch.PidDeltas.Count);
         foreach (var kv in pidBatch.PidDeltas)
         {
             pidRates[kv.Key] = new PidNetRate(
-                PhysDownBytesSec: Math.Round(kv.Value.PhysDownBytes / safeDt, 1),
-                PhysUpBytesSec: Math.Round(kv.Value.PhysUpBytes / safeDt, 1),
-                LoopbackBytesSec: Math.Round(kv.Value.LoopbackBytes / safeDt, 1));
+                PhysDownBytesSec: Math.Round(kv.Value.PhysDownBytes / safeDt, 1, MidpointRounding.AwayFromZero),
+                PhysUpBytesSec: Math.Round(kv.Value.PhysUpBytes / safeDt, 1, MidpointRounding.AwayFromZero),
+                LoopbackBytesSec: Math.Round(kv.Value.LoopbackBytes / safeDt, 1, MidpointRounding.AwayFromZero));
         }
 
         var connRates = HarvestConnRates(safeDt);

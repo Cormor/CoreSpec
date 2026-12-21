@@ -144,6 +144,27 @@ public sealed record DiskDriveTelemetry(
     double? TempC,
     string TempStatus = "unsupported",
     double? TempWarningC = null,
+    double? TempCriticalC = null,
+    int? PhysicalDiskIndex = null,
+    string PhysicalDiskName = "");
+
+public sealed record PhysicalDiskTelemetry(
+    int DiskIndex,
+    string InstanceName,
+    string Model,
+    IReadOnlyList<string> DriveLetters,
+    double? ReadMbSec,
+    double? WriteMbSec,
+    double? ReadIops,
+    double? WriteIops,
+    double? AvgLatencyMs,
+    double? QueueDepth,
+    double? ActivePct,
+    double TotalGb,
+    double FreeGb,
+    double? TempC,
+    string TempStatus = "unsupported",
+    double? TempWarningC = null,
     double? TempCriticalC = null);
 
 public sealed record DiskTelemetry(
@@ -154,6 +175,7 @@ public sealed record DiskTelemetry(
     double? TotalQueueDepth,
     IReadOnlyList<DiskDriveTelemetry> Drives)
 {
+    public IReadOnlyList<PhysicalDiskTelemetry>? PhysicalDisks { get; init; }
     public long? RateTimestampMs { get; init; }
 
     // Only the hardware projection may substitute the independent volume

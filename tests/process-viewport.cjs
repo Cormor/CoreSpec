@@ -119,6 +119,10 @@ async function drawerNotices(page) {
   assert.deepEqual(hits,Array.from({length:3},()=>[true,true]));
   await page.setViewportSize({width:page.viewportSize().width + 1,height:510});
   await settle(page);
+  // Draggable popover survives resize and keeps toast lane reserved until dismissed.
+  assert.ok(await page.getAttribute('#toastStack','data-lane'));
+  await page.keyboard.press('Escape');
+  await settle(page);
   assert.equal(await page.getAttribute('#toastStack','data-lane'),null);
   console.log('All three dismiss targets reachable beside inspector and refresh menu', page.viewportSize());
 }

@@ -46,7 +46,7 @@ internal sealed class CpuTimeSampler
     internal CpuTelemetry Measure(int readCount, PdhSampleResult pdh, bool smooth, long ticks)
     {
         double? utility = pdh.CpuUtilityPct is double u && double.IsFinite(u) && u >= 0
-            ? Math.Round(u, 1) : null;
+            ? Round1(u) : null;
         if (!Complete(readCount))
         {
             // A failed later group may have left a valid-looking prefix. Neither
@@ -109,7 +109,7 @@ internal sealed class CpuTimeSampler
 
             double? frequency = info.NominalMaxMhz > 0 &&
                 performance.TryGetValue(info.LogicalIndex, out double pct) && double.IsFinite(pct) && pct > 0
-                ? Math.Round(info.NominalMaxMhz / 1000.0 * (pct / 100.0), 2) : null;
+                ? Math.Round(info.NominalMaxMhz / 1000.0 * (pct / 100.0), 2, MidpointRounding.AwayFromZero) : null;
             frequencySum += frequency;
             string cluster = info.Cluster switch
             {
@@ -117,21 +117,90 @@ internal sealed class CpuTimeSampler
                 CoreClusterType.Efficiency => "E",
                 _ => "U"
             };
-            cores[slot] = new CoreSample(info.LogicalIndex, info.Label, cluster, Math.Round(busyPct, 1),
-                Math.Round(userPct, 1), Math.Round(kernelPct, 1), Math.Round(dpcPct, 1), Math.Round(isrPct, 1),
+            var (cTot, cUsr, cKrn, cDpc, cIsr) = ReconcileTenths(busyPct, userPct, kernelPct, dpcPct, isrPct);
+            cores[slot] = new CoreSample(info.LogicalIndex, info.Label, cluster, cTot,
+                cUsr, cKrn, cDpc, cIsr,
                 frequency, null);
         }
         if (!progressed) return Missing(utility);
 
         double Percentage(double part) => Math.Clamp(part * 100.0 / total, 0, 100);
         double time = Percentage(active);
+        var (tTot, tUsr, tKrn, tDpc, tIsr) = ReconcileTenths(
+            time, Percentage(user), Percentage(kernel), Percentage(dpc), Percentage(isr));
         return new CpuTelemetry(_topology.CpuBrand, _topology.LogicalCoreCount, _topology.PhysicalCoreCount,
             _topology.IsHeterogeneous, _topology.PCoreCount, _topology.ECoreCount, _topology.BaseClockGhz,
-            CurrentFreqGhz: frequencySum is double sum ? Math.Round(sum / cores.Length, 2) : null,
-            TimePct: Math.Round(time, 1), UtilityPct: utility,
-            EquivCores: Math.Round(time / 100.0 * cores.Length, 2),
-            UserPct: Math.Round(Percentage(user), 1), KernelPurePct: Math.Round(Percentage(kernel), 1),
-            DpcPct: Math.Round(Percentage(dpc), 1), IsrPct: Math.Round(Percentage(isr), 1),
+            CurrentFreqGhz: frequencySum is double sum ? Math.Round(sum / cores.Length, 2, MidpointRounding.AwayFromZero) : null,
+            TimePct: tTot, UtilityPct: utility,
+            EquivCores: Math.Round(time / 100.0 * cores.Length, 2, MidpointRounding.AwayFromZero),
+            UserPct: tUsr, KernelPurePct: tKrn,
+            DpcPct: tDpc, IsrPct: tIsr,
             PackageTempC: null, Cores: cores);
+    }
+
+    private static double Round1(double value) => Math.Round(value, 1, MidpointRounding.AwayFromZero);
+
+    // Largest-remainder (Hamilton) reconciliation in integer tenths so displayed
+    // breakdown parts always sum exactly to the displayed total (0.1% precision).
+    internal static (double Total, double User, double Kernel, double Dpc, double Isr) ReconcileTenths(
+        double totalPct, double userPct, double kernelPct, double dpcPct, double isrPct)
+    {
+        int totalTenths = (int)Math.Clamp(Math.Round(totalPct * 10.0, MidpointRounding.AwayFromZero), 0, 1000);
+        Span<double> raw = stackalloc double[4]
+        {
+            Math.Clamp(userPct, 0, 100) * 10.0,
+            Math.Clamp(kernelPct, 0, 100) * 10.0,
+            Math.Clamp(dpcPct, 0, 100) * 10.0,
+            Math.Clamp(isrPct, 0, 100) * 10.0
+        };
+        Span<int> floors = stackalloc int[4];
+        Span<double> remainders = stackalloc double[4];
+        int floorSum = 0;
+        for (int i = 0; i < 4; i++)
+        {
+            floors[i] = (int)Math.Floor(raw[i]);
+            remainders[i] = raw[i] - floors[i];
+            floorSum += floors[i];
+        }
+
+        int diff = totalTenths - floorSum;
+        while (diff > 0)
+        {
+            int best = -1;
+            double bestRem = -1;
+            for (int i = 0; i < 4; i++)
+            {
+                if (raw[i] <= 0 && floors[i] == 0) continue;
+                if (remainders[i] > bestRem)
+                {
+                    bestRem = remainders[i];
+                    best = i;
+                }
+            }
+            if (best < 0) best = 0;
+            floors[best]++;
+            remainders[best] = -1;
+            diff--;
+        }
+        while (diff < 0)
+        {
+            int best = -1;
+            double smallestRem = double.MaxValue;
+            for (int i = 0; i < 4; i++)
+            {
+                if (floors[i] <= 0) continue;
+                if (remainders[i] < smallestRem)
+                {
+                    smallestRem = remainders[i];
+                    best = i;
+                }
+            }
+            if (best < 0) break;
+            floors[best]--;
+            remainders[best] = double.MaxValue;
+            diff++;
+        }
+
+        return (totalTenths / 10.0, floors[0] / 10.0, floors[1] / 10.0, floors[2] / 10.0, floors[3] / 10.0);
     }
 }

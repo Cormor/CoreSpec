@@ -310,7 +310,8 @@ internal static partial class Program
             engine, processCtrl, startupMgr, serviceMgr, autoStart,
             settingsStore, assets, logger, primaryGuard, effectiveStartMinimized,
             initialView, initialSortBy, initialSortDesc,
-            handoffSnapshot, takeoverSnapshot, autoElevateDeclined);
+            handoffSnapshot, takeoverSnapshot, autoElevateDeclined,
+            registerChildCpuSetsProvider: _nvml.SetPreferredCpuSetIdsProvider);
 
         Application.Run(ctx);
         return 0;

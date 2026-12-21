@@ -104,8 +104,26 @@ public sealed unsafe class NetworkTelemetryCollector : IDisposable
 
     private readonly AdapterCounters _adapterCounters = new();
     private readonly Dictionary<ulong, AdapterStaticMeta> _adapterMetaCache = new();
+    private readonly record struct FastAdapterRow(
+        ulong Luid, uint Type, uint OperStatus, ulong InOctets, ulong OutOctets, ulong ReceiveLinkSpeed, AdapterStaticMeta Meta);
+    private readonly List<ulong> _trackedAdapterLuids = new();
+    private readonly List<FastAdapterRow> _fastRowScratch = new();
+    private long _nextFullAdapterTableTickMs;
+    private const long FullAdapterTableRefreshMs = 15_000;
     private readonly object _adapterLock = new();
     private readonly object _connBufLock = new();
+
+    internal void InvalidateAdapterTopology()
+    {
+        lock (_adapterLock) _nextFullAdapterTableTickMs = 0;
+    }
+
+    internal int TrackedAdapterCountForTest
+    {
+        get { lock (_adapterLock) return _trackedAdapterLuids.Count; }
+    }
+
+    internal bool UsedFastAdapterPathForTest { get; private set; }
 
     private static readonly string[] VirtualAdapterMarkers =
     {
@@ -198,26 +216,95 @@ public sealed unsafe class NetworkTelemetryCollector : IDisposable
 
     public NetworkTelemetry CollectAdapters(double elapsedSec) => CollectAdapters(elapsedSec, true, false, out _);
 
+    private NetworkTelemetry CollectAdaptersLocked(double elapsedSec, bool includeConnections, out bool hasPhysicalRate) =>
+        CollectAdaptersLocked(elapsedSec, includeConnections, resetRates: false, out hasPhysicalRate);
+
     internal NetworkTelemetry CollectAdapters(double elapsedSec, bool includeConnections, bool resetRates, out bool hasPhysicalRate)
     {
         lock (_adapterLock)
         {
             _adapterCounters.BeginScan(resetRates);
-            return CollectAdaptersLocked(elapsedSec, includeConnections, out hasPhysicalRate);
+            return CollectAdaptersLocked(elapsedSec, includeConnections, resetRates, out hasPhysicalRate);
         }
     }
 
-    private NetworkTelemetry CollectAdaptersLocked(double elapsedSec, bool includeConnections, out bool hasPhysicalRate)
+    private NetworkTelemetry CollectAdaptersLocked(double elapsedSec, bool includeConnections, bool resetRates, out bool hasPhysicalRate)
     {
         var adapters = new List<NetworkAdapterTelemetry>();
         var physical = new RateSum();
         var loopback = new RateSum();
         bool adjacent = false;
+        long nowTick = Environment.TickCount64;
+        UsedFastAdapterPathForTest = false;
 
-        if (IpHelperApi.GetIfTable2(out IntPtr tablePtr) == 0 && tablePtr != IntPtr.Zero)
+        bool fastOk = false;
+        if (!resetRates && _trackedAdapterLuids.Count > 0 && nowTick < _nextFullAdapterTableTickMs)
+        {
+            _fastRowScratch.Clear();
+            fastOk = true;
+            for (int i = 0; i < _trackedAdapterLuids.Count; i++)
+            {
+                ulong luid = _trackedAdapterLuids[i];
+                if (!_adapterMetaCache.TryGetValue(luid, out var cachedMeta))
+                {
+                    fastOk = false;
+                    break;
+                }
+                MIB_IF_ROW2 row = default;
+                row.InterfaceLuid = luid;
+                if (IpHelperApi.GetIfEntry2(ref row) != 0)
+                {
+                    fastOk = false;
+                    break;
+                }
+                _fastRowScratch.Add(new FastAdapterRow(
+                    luid, row.Type, row.OperStatus, row.InOctets, row.OutOctets, row.ReceiveLinkSpeed, cachedMeta));
+            }
+        }
+
+        if (fastOk)
+        {
+            UsedFastAdapterPathForTest = true;
+            for (int i = 0; i < _fastRowScratch.Count; i++)
+            {
+                var r = _fastRowScratch[i];
+                bool isLoopback = r.Type == NativeConstants.IF_TYPE_SOFTWARE_LOOPBACK;
+                bool isUp = r.OperStatus == NativeConstants.IF_OPER_STATUS_UP;
+
+                var (hasPrevious, downMbps, upMbps, totalDownMb, totalUpMb) =
+                    _adapterCounters.Read(r.Luid, r.InOctets, r.OutOctets, elapsedSec);
+
+                if (!isUp && downMbps < 0.001 && upMbps < 0.001 && !isLoopback)
+                    continue;
+
+                if (isLoopback)
+                    loopback.Add(hasPrevious, downMbps, upMbps);
+                else if (ShouldCountAsPhysicalAdapter(isLoopback, isUp, r.Meta.IsVirtual, r.Meta.IsIgnoredFilter))
+                    physical.Add(hasPrevious, downMbps, upMbps);
+
+                double linkMbps = r.ReceiveLinkSpeed > 0 && r.ReceiveLinkSpeed < ulong.MaxValue / 2
+                    ? Math.Round(r.ReceiveLinkSpeed / 1_000_000.0, 0)
+                    : 0;
+
+                adapters.Add(new NetworkAdapterTelemetry(
+                    Name: r.Meta.Name,
+                    Description: r.Meta.Description,
+                    IsLoopback: isLoopback,
+                    IsUp: isUp,
+                    LinkSpeedMbps: linkMbps,
+                    DownMbps: hasPrevious ? downMbps : null,
+                    UpMbps: hasPrevious ? upMbps : null,
+                    TotalDownMb: Math.Round(totalDownMb, 2),
+                    TotalUpMb: Math.Round(totalUpMb, 2),
+                    IsVirtual: r.Meta.IsVirtual));
+            }
+            adjacent = _adapterCounters.CompleteTable();
+        }
+        else if (IpHelperApi.GetIfTable2(out IntPtr tablePtr) == 0 && tablePtr != IntPtr.Zero)
         {
             try
             {
+                _trackedAdapterLuids.Clear();
                 uint count = *(uint*)tablePtr;
                 // MIB_IF_TABLE2: NumEntries (4 bytes) + 4 bytes alignment padding before MIB_IF_ROW2[0] (starts with ulong InterfaceLuid)
                 byte* rowBase = (byte*)tablePtr + 8;
@@ -255,6 +342,11 @@ public sealed unsafe class NetworkTelemetryCollector : IDisposable
                     var (hasPrevious, downMbps, upMbps, totalDownMb, totalUpMb) =
                         _adapterCounters.Read(luid, row->InOctets, row->OutOctets, elapsedSec);
 
+                    if (isLoopback || isUp || !meta.IsVirtual || downMbps >= 0.001 || upMbps >= 0.001)
+                    {
+                        _trackedAdapterLuids.Add(luid);
+                    }
+
                     if (!isUp && downMbps < 0.001 && upMbps < 0.001 && !isLoopback)
                         continue;
 
@@ -280,6 +372,7 @@ public sealed unsafe class NetworkTelemetryCollector : IDisposable
                         IsVirtual: meta.IsVirtual));
                 }
                 adjacent = _adapterCounters.CompleteTable();
+                _nextFullAdapterTableTickMs = nowTick + FullAdapterTableRefreshMs;
             }
             finally
             {

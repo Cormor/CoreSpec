@@ -40,7 +40,21 @@ internal sealed class CpuThermalMap
 
     internal double? Lookup(int slot, CoreSample sample, CpuThermalSnapshot temperatures)
     {
-        if ((uint)slot >= _bySlot.Length || sample.Index != slot || temperatures.TempSource != "hwinfo")
+        if ((uint)slot >= _bySlot.Length || sample.Index != slot)
+            return null;
+        if (temperatures.TempSource == "afterburner")
+        {
+            // Afterburner exports 1-based CPU1..CPUN (mapped to 0-based keys) without SMT topology metadata.
+            // Only populate per-core readings when entries cover every logical slot (single-group, non-HT);
+            // otherwise keep PackageTempC only to avoid mis-mapping sibling threads.
+            if (temperatures.CoreTempsC.Count >= _bySlot.Length &&
+                temperatures.CoreTempsC.TryGetValue(sample.Index, out double abValue))
+            {
+                return abValue;
+            }
+            return null;
+        }
+        if (temperatures.TempSource != "hwinfo")
             return null;
         var address = _bySlot[slot];
         if (temperatures.ClusterCoreTempsC is { } clusters && address.LocalKey != null)

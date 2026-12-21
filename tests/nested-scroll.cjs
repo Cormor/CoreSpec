@@ -610,6 +610,10 @@ async function runDpiMatrixCheck(browser, scale, viewport) {
     await page.waitForSelector('#govRulesBody tr');
     await page.locator('#govRulesBody tr').first().locator('.gov-hit-toggle').click();
     await page.waitForSelector('#govRulesScroll .gov-inst-panel');
+    await page.waitForFunction(() => {
+      const p = document.querySelector('#govRulesScroll .gov-inst-panel');
+      return p && getComputedStyle(p).overflowY === 'auto';
+    }, null, { timeout: 2000 });
     await assertNoClippedHiddenAncestors(page, '#view-governance', `DPI ${scale}x gov-rules`);
 
     // Inner panel -> middle table -> outer #mainArea (both multi-step & hardcore single-wheel split under this DPI!)
@@ -618,6 +622,11 @@ async function runDpiMatrixCheck(browser, scale, viewport) {
       inner: '#govRulesScroll .gov-inst-panel',
       outer: '#govRulesScroll'
     });
+    const mainOverflow = await page.evaluate(() => mainArea.scrollHeight - mainArea.clientHeight);
+    if (mainOverflow < 80) {
+      await page.setViewportSize({ width: viewport.width, height: 520 });
+      await page.waitForTimeout(40);
+    }
     await assertSingleWheelSeamlessRelay(page, {
       label: `DPI ${scale}x ${viewport.width}x${viewport.height} #govRulesScroll -> #mainArea`,
       inner: '#govRulesScroll',
@@ -633,6 +642,10 @@ async function runDpiMatrixCheck(browser, scale, viewport) {
       inner: '#govRulesScroll',
       outer: '#mainArea'
     });
+    if (mainOverflow < 80) {
+      await page.setViewportSize(viewport);
+      await page.waitForTimeout(40);
+    }
 
     // Hardware all (2x2 overview) under this DPI + viewport: zero clipping & chaining when overflowing
     await page.click('button[data-view="hardware"]');
@@ -715,7 +728,7 @@ async function runDpiMatrixCheck(browser, scale, viewport) {
     }));
     assert.equal(l1Owner.privateRemoved, true, 'Private window.CoreSpecNestedScroll must be removed');
     assert.equal(l1Owner.l1Mounted, true, 'L1 LixingComponents.NestedScroll must be mounted');
-    assert.equal(l1Owner.version, '0.3.4', 'CoreSpec must load LixingComponents 0.3.4');
+    assert.equal(l1Owner.version, '0.3.8', 'CoreSpec must load LixingComponents 0.3.8');
 
     const obAudit = await page.evaluate(() => {
       const get = sel => [...document.querySelectorAll(sel)].map(el => {
@@ -739,11 +752,17 @@ async function runDpiMatrixCheck(browser, scale, viewport) {
     await seedRichWorkspace(page);
 
     // 2. Governance Rules 3-level nested scroll chain (.gov-inst-panel -> #govRulesScroll -> #mainArea)
+    // Compact governance header fits cleanly at 720px; test 3-level cascade at 520px where mainArea has >=60px headroom.
+    await page.setViewportSize({ width: 1280, height: 520 });
     await page.click('button[data-view="governance"]');
     await page.click('button[data-gov-tab="rules"]');
     await page.waitForSelector('#govRulesBody tr');
     await page.locator('#govRulesBody tr').first().locator('.gov-hit-toggle').click();
     await page.waitForSelector('#govRulesScroll .gov-inst-panel');
+    await page.waitForFunction(() => {
+      const p = document.querySelector('#govRulesScroll .gov-inst-panel');
+      return p && getComputedStyle(p).overflowY === 'auto';
+    }, null, { timeout: 2000 });
 
     const threeLevel = await page.evaluate(() => ({
       panel: { h: document.querySelector('#govRulesScroll .gov-inst-panel').clientHeight, sh: document.querySelector('#govRulesScroll .gov-inst-panel').scrollHeight },
@@ -957,7 +976,7 @@ async function runDpiMatrixCheck(browser, scale, viewport) {
       const panel = document.querySelector('#govRulesScroll .gov-inst-panel');
       if (panel) panel.scrollTop = panel.scrollHeight;
       govRulesScroll.scrollTop = govRulesScroll.scrollHeight;
-      mainArea.scrollTop = 220;
+      mainArea.scrollTop = Math.max(0, Math.min(40, mainArea.scrollHeight - mainArea.clientHeight - 240));
     });
     await page.waitForTimeout(20);
     // Pick a point inside #govRulesScroll strictly below any sticky bar so chainLength >= 2
@@ -1049,6 +1068,7 @@ async function runDpiMatrixCheck(browser, scale, viewport) {
     });
 
     // 2H. Full 3-level journey from 0 -> all 3 bottoms -> realtime observation push -> back to 0
+    await page.setViewportSize({ width: 1280, height: 520 });
     await page.evaluate(() => {
       window.LixingComponents?.NestedScroll?.cancel();
       mainArea.scrollTop = 0;
@@ -1183,6 +1203,8 @@ async function runDpiMatrixCheck(browser, scale, viewport) {
     });
 
     // 6. Governance Action Logs (#govLogsScroll -> #mainArea)
+    // Compact governance header fits cleanly at 720px; test chaining at 520px where mainArea overflows.
+    await page.setViewportSize({ width: 1280, height: 520 });
     await page.click('button[data-gov-tab="logs"]');
     await page.waitForSelector('#govLogsBody tr');
     await assertNestedChain(page, {
@@ -1190,6 +1212,7 @@ async function runDpiMatrixCheck(browser, scale, viewport) {
       inner: '#govLogsScroll',
       outer: '#mainArea'
     });
+    await page.setViewportSize({ width: 1280, height: 720 });
 
     // 7. Rule Editor (.re-matches-panel & .re-sandbox-input -> #mainArea)
     await page.click('button[data-gov-tab="rules"]');
@@ -1478,7 +1501,8 @@ async function runDpiMatrixCheck(browser, scale, viewport) {
     await page.waitForTimeout(160);
 
     // 13. Middle-click nested autoscroll in real CoreSpec governance rules table -> #mainArea
-    await page.setViewportSize({ width: 1280, height: 720 });
+    // Compact governance header fits cleanly at 720px; use 520px so mainArea has >60px overflow headroom.
+    await page.setViewportSize({ width: 1280, height: 520 });
     await page.waitForTimeout(60);
     await page.click('button[data-view="governance"]');
     await page.click('button[data-gov-tab="rules"]');
@@ -1487,7 +1511,7 @@ async function runDpiMatrixCheck(browser, scale, viewport) {
       window.LixingComponents?.NestedScroll?.cancel();
       const tbl = document.getElementById('govRulesScroll');
       const main = document.getElementById('mainArea');
-      main.scrollTo({ top: 120, behavior: 'instant' });
+      main.scrollTo({ top: 0, behavior: 'instant' });
       tbl.scrollTo({ top: Math.max(0, tbl.scrollHeight - tbl.clientHeight - 30), behavior: 'instant' });
       const box = tbl.getBoundingClientRect();
       // Pick a non-interactive text cell inside the visible area of #govRulesScroll

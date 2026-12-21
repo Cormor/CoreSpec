@@ -215,7 +215,7 @@ public sealed partial class ReleaseUpdateService
         if (!Sha256HexRegex.IsMatch(targetHash))
             throw new InvalidDataException("证书指纹格式无效");
 
-        X509Certificate2 cert = new(certBytes);
+        X509Certificate2 cert = X509CertificateLoader.LoadCertificate(certBytes);
         try
         {
             if (!string.Equals(Sha256Hex(cert.RawData), targetHash, StringComparison.Ordinal))

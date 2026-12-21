@@ -178,7 +178,7 @@
       const loop = live ? focus?.loopbackBytesSec : proc.netLoopbackBytesSec;
       const fmt = v => available ? format(v, unit) : '—';
       const box = document.getElementById('dNetChartBox');
-      const mask = Number(down != null) | (Number(up != null) << 1) | (Number(loop != null) << 2);
+      const mask = Number(down != null) | (Number(up != null) << 1) | (Number(loop != null) << 2) | (Number(total != null) << 3);
       const paintText = allowText || box._mask !== mask || box._unit !== unit || available !== prior?.ready;
       if (paintText) {
         box._mask = mask;

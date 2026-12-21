@@ -51,11 +51,12 @@ const loadUI = require('./ui-fixture.cjs');
           draw({});
           const rails=canvas.dataset.layout==='rails';
           const kernel=label=>h<117||labels.some(t=>t.includes('内核 '+label));
-          check(kernel('0.0G'),'true kernel zero hidden');
+          const zeroUnit = rails ? '0.0G' : '0.0 GiB';
+          check(kernel(zeroUnit),'true kernel zero hidden');
           draw({kernelPagedGb:null},{updateText:false});
           check(kernel('—'),'partial kernel misreported');
           draw({},{updateText:false});
-          check(kernel('0.0G'),'kernel did not recover');
+          check(kernel(zeroUnit),'kernel did not recover');
           draw({kernelPagedGb:null,kernelNonPagedGb:null,modifiedGb:null,compressedGb:null,
             hasDetailedStandbySplit:false,standbyGb:null,freeGb:0,physicalAvailableGb:9.6},{updateText:false});
           check(kernel('—')&&!labels.some(t=>t.includes('空闲')),'unknown pool or free shown as zero');

@@ -295,6 +295,46 @@ public static class Kernel32Api
         IntPtr lpAddress,
         out MEMORY_BASIC_INFORMATION lpBuffer,
         nuint dwLength);
+
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool CreatePipe(
+        out IntPtr hReadPipe,
+        out IntPtr hWritePipe,
+        IntPtr lpPipeAttributes,
+        uint nSize);
+
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool SetHandleInformation(
+        IntPtr hObject,
+        uint dwMask,
+        uint dwFlags);
+
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool InitializeProcThreadAttributeList(
+        IntPtr lpAttributeList,
+        uint dwAttributeCount,
+        uint dwFlags,
+        ref nuint lpSize);
+
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool UpdateProcThreadAttribute(
+        IntPtr lpAttributeList,
+        uint dwFlags,
+        IntPtr attribute,
+        IntPtr lpValue,
+        nuint cbSize,
+        IntPtr lpPreviousValue,
+        IntPtr lpReturnSize);
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    public static extern void DeleteProcThreadAttributeList(IntPtr lpAttributeList);
+
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    public static extern uint ResumeThread(IntPtr hThread);
 }
 
 public static class PdhApi
@@ -331,6 +371,9 @@ public static class IpHelperApi
 {
     [DllImport("iphlpapi.dll", ExactSpelling = true)]
     public static extern uint GetIfTable2(out IntPtr table);
+
+    [DllImport("iphlpapi.dll", ExactSpelling = true)]
+    public static extern uint GetIfEntry2(ref MIB_IF_ROW2 row);
 
     [DllImport("iphlpapi.dll", ExactSpelling = true)]
     public static extern void FreeMibTable(IntPtr memory);
@@ -511,6 +554,64 @@ public static class Advapi32Api
         string? lpCurrentDirectory,
         ref STARTUPINFOW lpStartupInfo,
         out PROCESS_INFORMATION lpProcessInformation);
+
+    [DllImport("advapi32.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool CreateRestrictedToken(
+        IntPtr existingTokenHandle,
+        uint flags,
+        uint disableSidCount,
+        ref SID_AND_ATTRIBUTES sidsToDisable,
+        uint deletePrivilegeCount,
+        IntPtr privilegesToDelete,
+        uint restrictedSidCount,
+        IntPtr sidsToRestrict,
+        out IntPtr newTokenHandle);
+
+    [DllImport("advapi32.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool SetTokenInformation(
+        IntPtr tokenHandle,
+        int tokenInformationClass,
+        IntPtr tokenInformation,
+        uint tokenInformationLength);
+
+    [DllImport("advapi32.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool CheckTokenMembership(
+        IntPtr tokenHandle,
+        IntPtr sidToCheck,
+        [MarshalAs(UnmanagedType.Bool)] out bool isMember);
+
+    [DllImport("advapi32.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool CreateWellKnownSid(
+        int wellKnownSidType,
+        IntPtr domainSid,
+        IntPtr pSid,
+        ref uint cbSid);
+
+    [DllImport("advapi32.dll", ExactSpelling = true)]
+    public static extern uint GetLengthSid(IntPtr pSid);
+
+    [DllImport("advapi32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool EqualSid(IntPtr pSid1, IntPtr pSid2);
+
+    [DllImport("advapi32.dll", ExactSpelling = true, SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool CreateProcessAsUserW(
+        IntPtr hToken,
+        string? lpApplicationName,
+        [MarshalAs(UnmanagedType.LPWStr)] StringBuilder? lpCommandLine,
+        IntPtr lpProcessAttributes,
+        IntPtr lpThreadAttributes,
+        [MarshalAs(UnmanagedType.Bool)] bool bInheritHandles,
+        uint dwCreationFlags,
+        IntPtr lpEnvironment,
+        string? lpCurrentDirectory,
+        ref STARTUPINFOEXW lpStartupInfo,
+        out PROCESS_INFORMATION lpProcessInformation);
 }
 
 public static class User32Api
@@ -559,6 +660,13 @@ public static class User32Api
 
     [DllImport("user32.dll", ExactSpelling = true)]
     public static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll", ExactSpelling = true, SetLastError = true, CharSet = CharSet.Unicode)]
+    public static extern IntPtr FindWindowW(string? lpClassName, string? lpWindowName);
 
     [DllImport("user32.dll", ExactSpelling = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

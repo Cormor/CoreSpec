@@ -179,7 +179,7 @@ internal sealed class EtwRollingByteWindow
             }
         }
 
-        eventsPerSec = Math.Round(totalEvents / spanSec, 1);
+        eventsPerSec = Math.Round(totalEvents / spanSec, 1, MidpointRounding.AwayFromZero);
         CurrentEventsPerSec = eventsPerSec;
 
         IReadOnlyDictionary<uint, PidNetRate> rates;

@@ -1525,6 +1525,85 @@ span.lx-window-button { cursor: default; }
 .lx-switch[aria-checked="true"] .lx-switch__track { --lx-pair-progress: 1; }
 .lx-switch .lx-switch__track:has(.lx-switch__knob) { --lx-pair-progress: var(--lx-switch-progress,0); }
 
+/* ---------- Theme-Aware Vector SVG Cursors (leaves default OS pointer untouched) ---------- */
+@media not (forced-colors: active) {
+  :root[data-lx-custom-cursors="on"] :where(
+    button:not(:disabled):not([aria-disabled="true"]),
+    [role="button"]:not([aria-disabled="true"]),
+    a[href],
+    summary,
+    select:not(:disabled),
+    [role="tab"],
+    [role="switch"]:not(:disabled):not([aria-disabled="true"]),
+    [role="menuitem"]:not(:disabled):not([aria-disabled="true"]),
+    [role="menuitemradio"]:not(:disabled):not([aria-disabled="true"]),
+    [role="menuitemcheckbox"]:not(:disabled):not([aria-disabled="true"]),
+    [role="option"]:not([aria-disabled="true"]),
+    input:is([type="checkbox"],[type="radio"],[type="range"],[type="color"],[type="file"]):not(:disabled),
+    [data-lx-select-label],
+    .lx-button:not(:disabled):not([aria-disabled="true"]),
+    .lx-disclosure:not(:disabled),
+    .lx-collapse-rail:not(:disabled),
+    .lx-window-button:not(span),
+    .lx-range:not(:disabled):not([aria-disabled="true"]),
+    .lx-combobox,
+    .lx-option:not([aria-disabled="true"]),
+    .lx-choice,
+    .lx-tab,
+    .lx-tree-item,
+    .lx-accordion > summary
+  ) {
+    cursor: var(--lx-cursor-pointer, pointer);
+  }
+
+  :root[data-lx-custom-cursors="on"] :where(
+    input:is([type="text"],[type="search"],[type="number"],[type="email"],[type="password"],[type="url"],:not([type])):not(:disabled),
+    textarea:not(:disabled),
+    [contenteditable="true"]
+  ) {
+    cursor: var(--lx-cursor-text, text);
+  }
+
+  :root[data-lx-custom-cursors="on"] :where(
+    button:disabled,
+    button[aria-disabled="true"],
+    [role="button"][aria-disabled="true"],
+    select:disabled,
+    input:disabled,
+    textarea:disabled,
+    .lx-choice:has(input:is(:disabled,[aria-disabled="true"])),
+    .lx-range:is(:disabled,[aria-disabled="true"]),
+    .lx-file:is(:disabled,[aria-disabled="true"])::file-selector-button,
+    [aria-disabled="true"]
+  ) {
+    cursor: var(--lx-cursor-not-allowed, not-allowed);
+  }
+
+  :root[data-lx-custom-cursors="on"] :where([draggable="true"], .lx-reorder [data-reorder-handle]) {
+    cursor: var(--lx-cursor-grab, grab);
+  }
+  :root[data-lx-custom-cursors="on"] :where(.lx-reorder [data-dragging] [data-reorder-handle]) {
+    cursor: var(--lx-cursor-grabbing, grabbing);
+  }
+
+  :root[data-lx-custom-cursors="on"] :where(.lx-col-resizer, .lx-splitter-handle) {
+    cursor: var(--lx-cursor-col-resize, col-resize);
+  }
+  :root[data-lx-custom-cursors="on"] :where(.lx-splitter-handle[aria-orientation="horizontal"]) {
+    cursor: var(--lx-cursor-row-resize, row-resize);
+  }
+
+  :root[data-lx-autoscroll="idle"], :root[data-lx-autoscroll="idle"] * {
+    cursor: var(--lx-cursor-ns-resize, ns-resize) !important;
+  }
+  :root[data-lx-autoscroll="up"], :root[data-lx-autoscroll="up"] * {
+    cursor: var(--lx-cursor-n-resize, n-resize) !important;
+  }
+  :root[data-lx-autoscroll="down"], :root[data-lx-autoscroll="down"] * {
+    cursor: var(--lx-cursor-s-resize, s-resize) !important;
+  }
+}
+
 .lx-button:where(:not(.lx-button--primary,.lx-button--quiet,.lx-button--danger,.lx-button--selected,[aria-pressed="true"])) { --lx-pointer-hover: var(--lx-c02-states-default-hover); }
 .lx-button--primary { --lx-pointer-hover: var(--lx-c02-variants-primary-hover); }
 .lx-button--quiet { --lx-pointer-hover: var(--lx-c02-variants-quiet-hover); }

@@ -296,14 +296,14 @@ public sealed class GovernanceMatchingAndArbiterTests : IDisposable
             {
                 // Rank 1: disabled (occupies slot 1!)
                 new ProcessRule { Id = "r1-disabled", Enabled = false, MatchMode = "name", Pattern = "disabled.exe" },
-                // Rank 2: PassThrough for specific path -> must cut Rank 3 (Disallowed) and Rank 4 (KeepRunning)
-                new ProcessRule { Id = "r2-pass", Enabled = true, MatchMode = "path", Pattern = TargetExe, PassThrough = true },
+                // Rank 2: Empty whitelist for specific path -> stops Rank 3 (Disallowed) and Rank 4 (KeepRunning)
+                new ProcessRule { Id = "r2-pass", Enabled = true, MatchMode = "path", Pattern = TargetExe },
                 // Rank 3: Disallowed catch-all
                 new ProcessRule { Id = "r3-ban", Enabled = true, MatchMode = "wildcard", Pattern = "*", Disallowed = true },
                 // Rank 4: KeepRunning (cut by r2-pass for TargetExe!)
                 new ProcessRule { Id = "r4-keep", Enabled = true, MatchMode = "name", Pattern = TargetName, KeepRunning = true, KeepRunningPath = TargetExe },
                 // Rank 5: Hollow rule (only ExcludeFromProBalance, no scheduling) ahead of Rank 6 (scheduling)
-                new ProcessRule { Id = "r5-hollow", Enabled = true, MatchMode = "path_glob", Pattern = "Games/*", ExcludeFromProBalance = true },
+                new ProcessRule { Id = "r5-hollow", Enabled = true, MatchMode = "path_glob", Pattern = "Games/*" },
                 // Rank 6: Scheduling rule under Games dir -> shadowed by r5-hollow (HOLLOW_SHADOW!)
                 new ProcessRule { Id = "r6-sched", Enabled = true, MatchMode = "regex", Pattern = @"/games/v1/game\.exe$", CpuPriority = "high" }
             }
@@ -320,8 +320,8 @@ public sealed class GovernanceMatchingAndArbiterTests : IDisposable
         Assert.Equal("r2-pass", arbTarget.PrimaryWinner!.Compiled.Rule.Id);
         Assert.Equal(2, arbTarget.PrimaryWinner.Compiled.Rank);
         Assert.False(arbTarget.HasConflict);
-        Assert.Contains(arbTarget.ShadowedPermanentHits, s => s.Compiled.Rule.Id == "r3-ban" && s.PassThroughCut);
-        Assert.Contains(arbTarget.ShadowedPermanentHits, s => s.Compiled.Rule.Id == "r4-keep" && s.PassThroughCut);
+        Assert.Contains(arbTarget.ShadowedPermanentHits, s => s.Compiled.Rule.Id == "r3-ban");
+        Assert.Contains(arbTarget.ShadowedPermanentHits, s => s.Compiled.Rule.Id == "r4-keep");
 
         // Verify engine KeepRunning respects PassThrough cut (does not launch TargetExe when r4-keep is cut by r2-pass)
         var os = new FakeControl();
@@ -341,7 +341,7 @@ public sealed class GovernanceMatchingAndArbiterTests : IDisposable
             Rules =
             {
                 new ProcessRule { Id = "keep-top", Enabled = true, MatchMode = "path", Pattern = TargetExe, KeepRunning = true, KeepRunningPath = TargetExe },
-                new ProcessRule { Id = "pass-mid", Enabled = true, MatchMode = "path", Pattern = TargetExe, PassThrough = true },
+                new ProcessRule { Id = "pass-mid", Enabled = true, MatchMode = "path", Pattern = TargetExe },
                 new ProcessRule { Id = "ban-bottom", Enabled = true, MatchMode = "wildcard", Pattern = "*", Disallowed = true }
             }
         };
@@ -355,13 +355,13 @@ public sealed class GovernanceMatchingAndArbiterTests : IDisposable
             Assert.Empty(log2.Query("Conflict"));
         }
 
-        // HOLLOW_SHADOW & cross-mode live shadow (path_glob vs regex)
+        // Under First-Match Wins + retired PassThrough, an empty rule is a legitimate whitelist (no false hollow warning).
         var hollowCfg = new GovernanceConfig
         {
             MasterEnabled = true,
             Rules =
             {
-                new ProcessRule { Id = "r5-hollow", Enabled = true, MatchMode = "path_glob", Pattern = "Games/*", ExcludeFromProBalance = true },
+                new ProcessRule { Id = "r5-whitelist", Enabled = true, MatchMode = "path_glob", Pattern = "Games/*" },
                 new ProcessRule { Id = "r6-sched", Enabled = true, MatchMode = "regex", Pattern = @"/games/v1/game\.exe$", CpuPriority = "high" }
             }
         };
@@ -371,12 +371,12 @@ public sealed class GovernanceMatchingAndArbiterTests : IDisposable
         var obs = eng3.BuildObservationSnapshot(
             new[] { Proc(501, 133456789012345679L, "game.exe", @"D:\Games\V1\game.exe") },
             sampleSeq: 1, timestampMs: now, live: true, reason: "");
-        Assert.NotNull(obs.ByRule["r5-hollow"].HollowShadowWarning);
+        Assert.Null(obs.ByRule["r5-whitelist"].HollowShadowWarning);
         var r6Obs = obs.ByRule["r6-sched"];
         Assert.Equal(1, r6Obs.ShadowedCount);
         var shSrc = Assert.Single(r6Obs.LiveShadowedBy);
-        Assert.Equal("r5-hollow", shSrc.RuleId);
-        Assert.True(shSrc.Hollow);
+        Assert.Equal("r5-whitelist", shSrc.RuleId);
+        Assert.False(shSrc.Hollow);
         // Verify 64-bit createTime serialized as exact decimal string
         Assert.Equal("133456789012345679", Assert.Single(r6Obs.Instances).CreateTime);
     }
@@ -1027,16 +1027,13 @@ public sealed class GovernanceMatchingAndArbiterTests : IDisposable
         using var eng = new ProcessGovernanceEngine(os, SingleGroupTopology, cfg,
             new GovernanceRecoveryLedger(Path.Combine(_dir, "r05a.json")), new GovernanceActionLog(persist: false), os, os, () => now);
 
+        // Pure First-Match Wins: non-primary rule #2's PerformanceMode does NOT leak through or emit PerformanceTriggers
         var obs = eng.BuildObservationSnapshot(
             new[] { Proc(601, 99999999999999L, "game.exe", @"D:\Games\game.exe") },
             1, now, true, "");
 
-        var trigger = Assert.Single(obs.PerformanceTriggers);
-        Assert.Equal("r2-sched-perf", trigger.RuleId);
-        Assert.Equal(2, trigger.RuleRank);
-        Assert.Equal(601u, trigger.Pid);
-        Assert.Equal("99999999999999", trigger.CreateTime);
-        // Rule 2 is still shadowed for scheduling
+        Assert.Empty(obs.PerformanceTriggers);
+        Assert.Equal(1, obs.ByRule["r1-sched"].EffectiveCount);
         Assert.Equal(1, obs.ByRule["r2-sched-perf"].ShadowedCount);
     }
 
@@ -1428,38 +1425,68 @@ public sealed class GovernanceMatchingAndArbiterTests : IDisposable
             new GovernanceRecoveryLedger(Path.Combine(_dir, "r18b.json")), log, os, os, () => now);
 
         var proc = Proc(901, 777777L, "blocked.exe", @"D:\Apps\blocked.exe");
-        // Run a frame so state.Retry is populated by Disallowed terminate attempt
+        // Pure First-Match Wins: #1 scheduling rule wins and stops matching; #2 Disallowed never executes or suppresses #1!
         eng.ProcessSnapshotForTest(new GovernanceInputSnapshot(1, now, 10, 20, true, new[] { proc }));
-        Assert.Contains(os.Calls, c => c.Pid == 901 && c.Cmd.Action == "terminate");
+        Assert.Contains(os.Calls, c => c.Pid == 901 && c.Cmd.Action == "priority" && c.Cmd.Priority == "high");
+        Assert.DoesNotContain(os.Calls, c => c.Pid == 901 && c.Cmd.Action == "terminate");
 
         var obs = eng.BuildObservationSnapshot(new[] { proc }, 1, now + 500, true, "");
-        // #2 Disallowed rule MUST be effective ("applied" / "禁止运行"), NOT hidden as shadowed!
-        var r2Obs = obs.ByRule["r2-ban-with-sched"];
-        Assert.Equal(1, r2Obs.EffectiveCount);
-        Assert.Equal(0, r2Obs.ShadowedCount);
-        var r2Inst = Assert.Single(r2Obs.Instances);
-        Assert.Equal("applied", r2Inst.Status);
-        Assert.Equal("禁止运行", r2Inst.StatusLabel);
-
-        // #1 scheduling rule MUST show suppressed by #2 Disallowed (NOT "applied" or "temp_or_retry")
+        // #1 scheduling rule wins and keeps its PerformanceMode trigger
         var r1Obs = obs.ByRule["r1-sched"];
-        Assert.Equal(0, r1Obs.EffectiveCount);
-        Assert.Equal(1, r1Obs.ShadowedCount);
-        var r1Inst = Assert.Single(r1Obs.Instances);
-        Assert.Equal("shadowed", r1Inst.Status);
-        Assert.Equal("被 #2 禁止压制", r1Inst.StatusLabel);
-        Assert.Equal("r2-ban-with-sched", r1Inst.ConflictRuleId);
-        Assert.Equal(2, r1Inst.ConflictRank);
-        // Performance trigger is also suppressed because ProcessFrame terminated and skipped #1
-        Assert.Empty(obs.PerformanceTriggers);
+        Assert.Equal(1, r1Obs.EffectiveCount);
+        Assert.Equal(0, r1Obs.ShadowedCount);
+        Assert.Single(obs.PerformanceTriggers);
 
-        // When target has SCOPE_ELEVATED, both rules report skipped_scope
-        os.Codes[902] = "SCOPE_ELEVATED";
-        var elevProc = Proc(902, 888888L, "blocked.exe", @"D:\Apps\blocked.exe");
-        now += 1000;
-        eng.ProcessSnapshotForTest(new GovernanceInputSnapshot(2, now, 10, 20, true, new[] { elevProc }));
-        var obsElev = eng.BuildObservationSnapshot(new[] { elevProc }, 2, now + 500, true, "");
-        Assert.Equal("skipped_scope", Assert.Single(obsElev.ByRule["r2-ban-with-sched"].Instances).Status);
-        Assert.Equal("skipped_scope", Assert.Single(obsElev.ByRule["r1-sched"].Instances).Status);
+        // #2 Disallowed rule is cleanly shadowed by #1
+        var r2Obs = obs.ByRule["r2-ban-with-sched"];
+        Assert.Equal(0, r2Obs.EffectiveCount);
+        Assert.Equal(1, r2Obs.ShadowedCount);
+        var r2Inst = Assert.Single(r2Obs.Instances);
+        Assert.Equal("shadowed", r2Inst.Status);
+        Assert.Equal("被 #1 遮蔽", r2Inst.StatusLabel);
+    }
+
+    [Fact]
+    public void FirstMatchWins_HigherRuleBlocksAllFiveLowerPolicies_WhileAutomationRemainsIndependent()
+    {
+        var os = new FakeControl();
+        var log = new GovernanceActionLog(persist: false);
+        long now = 100_000;
+        var cfg = new GovernanceConfig
+        {
+            MasterEnabled = true,
+            PerformanceMode = new() { Enabled = true },
+            Rules =
+            {
+                new ProcessRule { Id = "r1-winner", Enabled = true, MatchMode = "name", Pattern = TargetName, CpuPriority = "above_normal" },
+                new ProcessRule { Id = "r2-ban", Enabled = true, MatchMode = "wildcard", Pattern = "*", Disallowed = true },
+                new ProcessRule { Id = "r3-max", Enabled = true, MatchMode = "wildcard", Pattern = "*", MaxInstances = 1 },
+                new ProcessRule { Id = "r4-perf", Enabled = true, MatchMode = "wildcard", Pattern = "*", PerformanceMode = true },
+                new ProcessRule { Id = "r5-exempt", Enabled = true, MatchMode = "wildcard", Pattern = "*", ExcludeFromProBalance = true },
+                new ProcessRule { Id = "r6-keep", Enabled = true, MatchMode = "name", Pattern = TargetName, KeepRunning = true, KeepRunningPath = TargetExe }
+            },
+            CpuLimiterRules = { new CpuLimiterRule { Id = "lim1", Enabled = true, MatchMode = "name", Pattern = TargetName, CpuThresholdPct = 50, TriggerSeconds = 5 } },
+            WatchdogRules = { new WatchdogRule { Id = "wd1", Enabled = true, MatchMode = "name", Pattern = TargetName, Metric = "cpu_pct", Threshold = 80, Action = "log" } }
+        };
+        var compiled = GovernanceRuleMatcher.Compile(cfg);
+        var arb = GovernanceRuleArbiter.Evaluate(compiled, TargetName, TargetExe);
+
+        // Only r1-winner is effective; all 5 lower permanent policies are shadowed
+        Assert.Single(arb.EffectivePermanentHits);
+        Assert.Equal("r1-winner", arb.PrimaryWinner!.Compiled.Rule.Id);
+        Assert.Null(arb.DisallowedRule);
+        Assert.False(arb.HasPerformanceMode);
+        Assert.False(arb.ExcludeFromProBalance);
+        Assert.False(arb.HasConflict);
+        Assert.Equal(5, arb.ShadowedPermanentHits.Count);
+        // Independent automation lists remain unaffected by permanent rule first-match stop
+        Assert.Single(arb.MatchedLimiters);
+        Assert.Single(arb.MatchedWatchdogs);
+
+        // Verify offline KeepRunning launch path also respects First-Match Wins (blocked by r1-winner)
+        using var eng = new ProcessGovernanceEngine(os, SingleGroupTopology, cfg,
+            new GovernanceRecoveryLedger(Path.Combine(_dir, "fmw-keep.json")), log, os, os, () => now);
+        eng.ProcessSnapshotForTest(new GovernanceInputSnapshot(1, now, 10, 20, true, Array.Empty<ProcessEntry>()));
+        Assert.Empty(os.Launches);
     }
 }

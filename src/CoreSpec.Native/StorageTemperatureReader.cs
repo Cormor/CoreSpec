@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace CoreSpec.Native;
 
@@ -8,7 +9,9 @@ public sealed record StorageDriveTempReading(
     double? TempC,
     string TempStatus, // "ok" | "elevation_required" | "unsupported"
     double? WarningTempC = null,
-    double? CriticalTempC = null);
+    double? CriticalTempC = null,
+    uint? PhysicalDiskIndex = null,
+    string PhysicalModel = "");
 
 /// <summary>
 /// Zero-driver Windows native storage temperature reader.
@@ -21,6 +24,7 @@ public sealed unsafe class StorageTemperatureReader
 {
     public const uint IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS = NativeConstants.IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS;
     public const uint IOCTL_STORAGE_QUERY_PROPERTY = NativeConstants.IOCTL_STORAGE_QUERY_PROPERTY;
+    public const uint StorageDeviceProperty = 0u;
     public const uint StorageAdapterTemperatureProperty = NativeConstants.StorageAdapterTemperatureProperty;
     public const uint StorageDeviceTemperatureProperty = NativeConstants.StorageDeviceTemperatureProperty;
     public const long DefaultThrottleMs = 5000;
@@ -29,6 +33,7 @@ public sealed unsafe class StorageTemperatureReader
 
     private readonly object _lock = new();
     private readonly HashSet<uint> _unsupportedDiskNumbers = new();
+    private readonly Dictionary<uint, string> _diskModels = new();
     private readonly Dictionary<string, StorageDriveTempReading> _cachedByDrive = new(StringComparer.OrdinalIgnoreCase);
     private long _lastSampleTickMs;
 
@@ -75,6 +80,7 @@ public sealed unsafe class StorageTemperatureReader
         {
             _cachedByDrive.Clear();
             _unsupportedDiskNumbers.Clear();
+            _diskModels.Clear();
             _lastSampleTickMs = 0;
         }
     }
@@ -111,15 +117,21 @@ public sealed unsafe class StorageTemperatureReader
                 accessDenied ? "elevation_required" : "unsupported");
         }
 
+        string model = GetOrQueryPhysicalDiskModelLocked(diskNumber);
+
         if (diskCache.TryGetValue(diskNumber, out var cachedDisk))
         {
-            return new StorageDriveTempReading(drive, cachedDisk.TempC, cachedDisk.Status, cachedDisk.WarnC, cachedDisk.CritC);
+            return new StorageDriveTempReading(
+                drive, cachedDisk.TempC, cachedDisk.Status, cachedDisk.WarnC, cachedDisk.CritC,
+                PhysicalDiskIndex: diskNumber, PhysicalModel: model);
         }
 
         if (_unsupportedDiskNumbers.Contains(diskNumber))
         {
             diskCache[diskNumber] = (null, "unsupported", null, null);
-            return new StorageDriveTempReading(drive, null, "unsupported");
+            return new StorageDriveTempReading(
+                drive, null, "unsupported",
+                PhysicalDiskIndex: diskNumber, PhysicalModel: model);
         }
 
         var queried = QueryPhysicalDriveTemperature(diskNumber);
@@ -129,7 +141,132 @@ public sealed unsafe class StorageTemperatureReader
         }
 
         diskCache[diskNumber] = queried;
-        return new StorageDriveTempReading(drive, queried.TempC, queried.Status, queried.WarnC, queried.CritC);
+        return new StorageDriveTempReading(
+            drive, queried.TempC, queried.Status, queried.WarnC, queried.CritC,
+            PhysicalDiskIndex: diskNumber, PhysicalModel: model);
+    }
+
+    private string GetOrQueryPhysicalDiskModelLocked(uint diskNumber)
+    {
+        if (_diskModels.TryGetValue(diskNumber, out var cached))
+            return cached;
+
+        string model = QueryPhysicalDriveModel(diskNumber);
+        _diskModels[diskNumber] = model;
+        return model;
+    }
+
+    private static string QueryPhysicalDriveModel(uint diskNumber)
+    {
+        string physPath = $@"\\.\PhysicalDrive{diskNumber}";
+        IntPtr hDisk = Kernel32Api.CreateFileW(
+            physPath,
+            0, // desiredAccess = 0 works without elevation for StorageDeviceProperty
+            NativeConstants.FILE_SHARE_READ | NativeConstants.FILE_SHARE_WRITE,
+            IntPtr.Zero,
+            NativeConstants.OPEN_EXISTING,
+            NativeConstants.FILE_ATTRIBUTE_NORMAL,
+            IntPtr.Zero);
+
+        if (!IsValidHandle(hDisk))
+            return "";
+
+        try
+        {
+            var query = new STORAGE_PROPERTY_QUERY
+            {
+                PropertyId = StorageDeviceProperty,
+                QueryType = NativeConstants.PropertyStandardQuery,
+                AdditionalParameters = 0
+            };
+
+            byte[] outBuf = new byte[1024];
+            fixed (byte* pOut = outBuf)
+            {
+                bool ok = Kernel32Api.DeviceIoControl(
+                    hDisk,
+                    IOCTL_STORAGE_QUERY_PROPERTY,
+                    (IntPtr)(&query),
+                    (uint)sizeof(STORAGE_PROPERTY_QUERY),
+                    (IntPtr)pOut,
+                    (uint)outBuf.Length,
+                    out uint bytesReturned,
+                    IntPtr.Zero);
+
+                if (!ok)
+                    return "";
+
+                return TryParseDeviceDescriptorModel(outBuf, bytesReturned);
+            }
+        }
+        finally
+        {
+            Kernel32Api.CloseHandle(hDisk);
+        }
+    }
+
+    /// <summary>
+    /// Pure managed parser for STORAGE_DEVICE_DESCRIPTOR (VendorIdOffset @ 12, ProductIdOffset @ 16).
+    /// Strictly bounds-checks offsets and collapses whitespace.
+    /// </summary>
+    public static string TryParseDeviceDescriptorModel(ReadOnlySpan<byte> buffer, uint bytesReturned)
+    {
+        if (bytesReturned < 36 || bytesReturned > (uint)buffer.Length)
+            return "";
+
+        uint declaredSize = BinaryPrimitives.ReadUInt32LittleEndian(buffer.Slice(4, 4));
+        int usableLen = (int)Math.Min(bytesReturned, declaredSize >= 36 ? declaredSize : bytesReturned);
+        if (usableLen < 36)
+            return "";
+
+        uint vendorOffset = BinaryPrimitives.ReadUInt32LittleEndian(buffer.Slice(12, 4));
+        uint productOffset = BinaryPrimitives.ReadUInt32LittleEndian(buffer.Slice(16, 4));
+
+        string vendor = ReadAsciiCStringAt(buffer, usableLen, vendorOffset);
+        string product = ReadAsciiCStringAt(buffer, usableLen, productOffset);
+
+        string combined = string.IsNullOrEmpty(vendor)
+            ? product
+            : (string.IsNullOrEmpty(product) ? vendor : $"{vendor} {product}");
+        return CollapseSpaces(combined);
+    }
+
+    private static string ReadAsciiCStringAt(ReadOnlySpan<byte> buffer, int usableLen, uint offset)
+    {
+        if (offset == 0 || offset >= (uint)usableLen)
+            return "";
+        int start = (int)offset;
+        int end = start;
+        while (end < usableLen && buffer[end] != 0)
+            end++;
+        if (end <= start)
+            return "";
+        return Encoding.ASCII.GetString(buffer.Slice(start, end - start)).Trim();
+    }
+
+    private static string CollapseSpaces(string value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return "";
+        var sb = new StringBuilder(value.Length);
+        bool prevSpace = false;
+        foreach (char ch in value.Trim())
+        {
+            if (char.IsWhiteSpace(ch))
+            {
+                if (!prevSpace)
+                {
+                    sb.Append(' ');
+                    prevSpace = true;
+                }
+            }
+            else
+            {
+                sb.Append(ch);
+                prevSpace = false;
+            }
+        }
+        return sb.ToString();
     }
 
     private static bool TryGetPhysicalDiskNumber(string drive, out uint diskNumber, out bool accessDenied)
@@ -193,7 +330,7 @@ public sealed unsafe class StorageTemperatureReader
 
                     if (ok)
                     {
-                        return TryParseVolumeDiskExtents(managedBuf, bytesReturned, out diskNumber, out _);
+                        return TryParseSingleDiskExtent(managedBuf, bytesReturned, out diskNumber, out _);
                     }
 
                     int err = Marshal.GetLastWin32Error();
@@ -365,6 +502,33 @@ public sealed unsafe class StorageTemperatureReader
             return false;
 
         firstDiskNumber = BinaryPrimitives.ReadUInt32LittleEndian(buffer.Slice(8, 4));
+        return true;
+    }
+
+    /// <summary>
+    /// Resolves a single physical disk index only when the volume has exactly one extent.
+    /// Spanned/striped multi-disk volumes return false with isMultiExtent = true so they
+    /// are never falsely bound to a single physical disk.
+    /// </summary>
+    public static bool TryParseSingleDiskExtent(
+        ReadOnlySpan<byte> buffer,
+        uint bytesReturned,
+        out uint diskNumber,
+        out bool isMultiExtent)
+    {
+        diskNumber = 0;
+        isMultiExtent = false;
+
+        if (!TryParseVolumeDiskExtents(buffer, bytesReturned, out uint firstDisk, out uint extentCount))
+            return false;
+
+        if (extentCount > 1)
+        {
+            isMultiExtent = true;
+            return false;
+        }
+
+        diskNumber = firstDisk;
         return true;
     }
 

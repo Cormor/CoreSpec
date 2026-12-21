@@ -193,7 +193,7 @@ const loadUI = require('./ui-fixture.cjs');
               {
                 pid: 200, createTime: ctLive, name: 'AppGame.exe',
                 exePath: 'D:\\Steam\\Games\\V1\\AppGame.exe', normalizedPath: 'D:/Steam/Games/V1/AppGame.exe',
-                matchSpan: [2, 27], status: 'shadowed', statusLabel: '被 #1 遮蔽', detail: '仅叠加策略',
+                matchSpan: [2, 27], status: 'shadowed', statusLabel: '被 #1 遮蔽', detail: '已被 #1 优先接管',
                 isProtected: false, scopeCode: null, deniedActions: [], winnerRuleId: 'r-glob', winnerRank: 1, winnerPattern: 'Games/*/AppGame.exe',
                 passThroughCut: false, conflictRuleId: null, conflictRank: null, metricText: null, activeProgressBucket: null
               }
@@ -307,7 +307,7 @@ const loadUI = require('./ui-fixture.cjs');
       pushFrame(next, 'governance.observationChanged');
     });
     const regexRow = page.locator('#govRulesBody tr[data-rule-id="r-regex"]');
-    assert.match(await regexRow.textContent(), /空壳占位遮蔽调度/, 'R05-B: hollow shadow victim wording');
+    assert.match(await regexRow.textContent(), /空壳占位遮蔽/, 'R05-B: hollow shadow victim wording');
     await regexRow.locator('.gov-hit-toggle').click();
     const viewWinBtn = regexRow.locator('.gov-inst-winner', { hasText: '查看 #1' });
     await viewWinBtn.waitFor();
@@ -329,7 +329,7 @@ const loadUI = require('./ui-fixture.cjs');
     await liveItem.locator('.gov-inst-more').click();
     const deriveMenuText = await page.locator('.portal-menu').textContent();
     assert.match(deriveMenuText, /为此路径新建置顶规则/);
-    assert.match(deriveMenuText, /为此路径不干预放行/);
+    assert.match(deriveMenuText, /为此路径置顶白名单/);
     assert.match(deriveMenuText, /为此父目录新建规则/);
     await page.locator('.portal-menu button', { hasText: '为此路径新建置顶规则…' }).click();
     await page.waitForSelector('#govInsertBeforeNote:not([hidden])');
@@ -343,11 +343,11 @@ const loadUI = require('./ui-fixture.cjs');
     // 5. Multi-dimensional filter + instance path reverse-search + filter sort lock (drag + ↑/↓ locked)
     await page.fill('#govRuleSearch', 'V1/AppGame.exe');
     await page.waitForSelector('#govRuleFilterStatus:not([hidden])');
-    assert.equal(await page.locator('#govRulesBody tr[draggable=true]').count(), 0);
+    assert.equal(await page.locator('#govRulesBody tr[data-reorderable=true]').count(), 0);
     assert.ok(await page.locator('#govRulesBody tr[data-rule-id="r-glob"] [data-move="1"]').isDisabled(), 'move buttons locked during filter');
     assert.match(await page.locator('#govRulesBody tr[data-rule-id="r-glob"]').textContent(), /经命中实例匹配/);
     await page.locator('#govRuleFilterStatus button', { hasText: '重置筛选与排序' }).click();
-    assert.equal(await page.locator('#govRulesBody tr[draggable=true]').count(), 3, 'drag unlocked after reset');
+    assert.equal(await page.locator('#govRulesBody tr[data-reorderable=true]').count(), 3, 'drag unlocked after reset');
 
     // 6. 6-mode editor: no wildcard hijack in path_glob/regex, backslash helper, offline sandbox & dryRun do not pollute hasEdits
     await page.click('[data-new-rule=Rule]');
@@ -401,7 +401,11 @@ const loadUI = require('./ui-fixture.cjs');
     // and sandbox toggle stays compact (not stretched full-width)
     await page.click('#govDryRunBtn');
     await page.waitForSelector('#govDryRunPanel:not([hidden])');
-    await page.waitForFunction(() => document.getElementById('govDryRunPanel').textContent.includes('新增命中 1'));
+    await page.waitForFunction(() => {
+      const panel = document.getElementById('govDryRunPanel');
+      if (!panel || !panel.textContent.includes('新增命中 1')) return false;
+      return !panel.style.blockSize && panel.getBoundingClientRect().height >= panel.scrollHeight - 2;
+    });
     assert.match(await page.locator('#govDryRunPanel').textContent(), /胜出切换 1/);
     const editorFlexCheck = await page.evaluate(() => {
       const panel = document.getElementById('govDryRunPanel');

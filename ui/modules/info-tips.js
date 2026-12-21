@@ -13,6 +13,9 @@
     'gov.recalibrate': ['运行中校准亲和性',
       '防止游戏或软件在运行途中把你设好的绑核改回默认。',
       '有些游戏或软件启动后会自己重置核心分配，让绑核失效。打开后，核鉴会在运行期间每分钟复查一次，发现被改回就重新扳回你设好的核心；若程序本身锁定权限无法重设会自动停手。如果你的程序从不乱改核心，关着即可——默认只在启动和修改规则时设置一次。'],
+    'gov.rulePriority': ['规则匹配优先级',
+      '命中即停：列表越靠前（序号越小）越先生效，命中第 1 条后停止继续匹配。',
+      '同一进程按列表顺序从上到下匹配，命中第 1 条已启用规则后整条生效并立即停止，排在后面的永久规则不再匹配（含调度设置与禁止运行、保活、实例上限、性能模式、ProBalance 豁免）。动态限流与看门狗在独立页签中各自评估，不受此列表截断。在无筛选且按「优先级」升序时，可拖动行或点击 ↑ ↓ 调整顺序；新建非全量兜底规则会自动插入在底部 * 兜底规则之前。'],
 
     'pb.enabled': ['启用 ProBalance',
       '电脑很忙时自动压住抢 CPU 的后台程序，保住当前窗口流畅。',
@@ -113,9 +116,9 @@
     'rule.recalibrateAffinity': ['运行中校准',
       '覆盖全局设置，单独决定这条规则是否每分钟防改回。',
       '选「跟随全局」时按永久规则页顶部的总开关决定。如果你只想盯住某几款会重置绑核的游戏、不想扫其他日常软件，可以把全局开关保持关闭，只在这里对游戏规则选「开启」；反之也可以在全局开启时对个别规则选「关闭」。'],
-    'rule.passThrough': ['不干预放行',
-      '命中后直接放行，不再匹配排在后面的其他永久规则。',
-      '适合配合列表底部的「*」全局兜底规则做精准白名单：把不想被兜底规则挪到能效核的程序排在前面并打开此项，就会跳过后续全部低优先级规则。不能与禁止运行、崩溃保活或最大实例数同时开启。'],
+    'rule.forceScope': ['强制启用',
+      '仅对本规则放开跨用户、SYSTEM 及其他会话进程的自动治理范围。',
+      '开启后将对匹配的目标执行本规则的全部动作（含终止、挂起、禁止运行与调度设置）。全量兜底规则（如 *、*.*、**、.*）禁止开启；关键进程、静态 L3、核鉴自身及受保护音频 GPU 优先级仍永久锁定。若核鉴未以管理员身份运行，系统仍会拒绝跨权写入。'],
     'rule.note': ['规则备注',
       '给自己看的简短标签，方便在规则表里一眼认出用途。',
       '例如写上「主力游戏」「后台兜底」或「录屏白名单」，最多 80 字。备注只用于展示和搜索，不会影响规则匹配或系统调度。'],
@@ -240,6 +243,36 @@
       panel.append(title, body);
       doc.body.append(tooltip, panel);
       const tooltipCtrl = new L.Tooltip(button, tooltip);
+      // Position info-tip tooltips vertically clearing the Windows arrow cursor body
+      // (strict vertical stacking preserves L.Tooltip.inGap() hoverability and theme scoping).
+      tooltipCtrl.position = function positionInfoTip() {
+        const view = tooltip.ownerDocument.defaultView;
+        const margin = 12;
+        const scope = button.closest('[data-theme],[data-palette],[data-a11y],[data-density]');
+        for (const attr of ['data-theme', 'data-palette', 'data-a11y', 'data-density']) {
+          const val = scope?.getAttribute(attr);
+          if (val != null) tooltip.setAttribute(attr, val);
+          else tooltip.removeAttribute(attr);
+        }
+        const vw = view.document.documentElement.clientWidth || view.innerWidth;
+        const vh = view.document.documentElement.clientHeight || view.innerHeight;
+        const availW = Math.max(1, vw - 2 * margin);
+        const availH = Math.max(1, vh - 2 * margin);
+        tooltip.style.setProperty('--lx-floating-width', `${availW}px`);
+        tooltip.style.setProperty('--lx-floating-space', `${availH}px`);
+        const rect = button.getBoundingClientRect();
+        const tw = tooltip.offsetWidth || 0;
+        const th = tooltip.offsetHeight || 0;
+        const aboveGap = 10;
+        const belowGap = 26;
+        const fitsAbove = rect.top - th - aboveGap >= margin;
+        const upward = fitsAbove || (rect.top > vh - rect.bottom && rect.top >= margin + th);
+        const top = upward ? rect.top - aboveGap - th : rect.bottom + belowGap;
+        const left = rect.left;
+        tooltip.dataset.lxPlacement = upward ? 'above' : 'below';
+        tooltip.style.left = `${Math.max(margin, Math.min(left, Math.max(margin, vw - tw - margin)))}px`;
+        tooltip.style.top = `${Math.max(margin, Math.min(top, Math.max(margin, vh - th - margin)))}px`;
+      };
       const popover = new L.Popover(button, panel, { label: name + '说明' });
       entry = {
         button, popover,

@@ -8,11 +8,22 @@ public static class NativeConstants
     public const uint PROCESS_SET_LIMITED_INFORMATION = 0x2000u;
     public const uint ACCESS_SCHEME = 16u;
     public const int TokenUser = 1;
+    public const int TokenPrivileges = 3;
     public const int TokenType = 8;
     public const int TokenSessionId = 12;
+    public const int TokenHasRestrictions = 21;
     public const int TokenIntegrityLevel = 25;
     public const uint SECURITY_MANDATORY_MEDIUM_RID = 0x2000u;
     public const uint SECURITY_MANDATORY_HIGH_RID = 0x3000u;
+    public const uint DISABLE_MAX_PRIVILEGE = 0x1u;
+    public const uint SE_GROUP_INTEGRITY = 0x00000020u;
+    public const int WinBuiltinAdministratorsSid = 26;
+    public const int WinMediumLabelSid = 67;
+    public const uint HANDLE_FLAG_INHERIT = 0x00000001u;
+    public const uint CREATE_SUSPENDED = 0x00000004u;
+    public const uint EXTENDED_STARTUPINFO_PRESENT = 0x00080000u;
+    public const uint STARTF_USESTDHANDLES = 0x00000100u;
+    public static readonly IntPtr PROC_THREAD_ATTRIBUTE_HANDLE_LIST = new(0x00020002);
     public const uint WM_QUIT = 0x0012u;
     public const uint PM_NOREMOVE = 0;
     public const uint CREATE_NO_WINDOW = 0x08000000;
@@ -173,6 +184,8 @@ public static class NativeConstants
     public const uint TOKEN_IMPERSONATE = 0x0004u;
     public const uint TOKEN_QUERY = 0x0008u;
     public const uint TOKEN_ADJUST_PRIVILEGES = 0x0020u;
+    public const uint TOKEN_ADJUST_DEFAULT = 0x0080u;
+    public const uint TOKEN_ADJUST_SESSIONID = 0x0100u;
     public const uint MAXIMUM_ALLOWED = 0x02000000u;
 
     public const int TokenElevationType = 18;
@@ -182,8 +195,10 @@ public static class NativeConstants
 
     public const uint SE_PRIVILEGE_ENABLED = 0x00000002u;
     public const int ERROR_NOT_ALL_ASSIGNED = 1300;
+    public const int SecurityIdentification = 1;
     public const int SecurityImpersonation = 2;
     public const int TokenPrimary = 1;
+    public const int TokenImpersonation = 2;
 
     public const uint LOGON_WITH_PROFILE = 0x00000001u;
     public const uint STARTF_USESHOWWINDOW = 0x00000001u;

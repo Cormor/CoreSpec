@@ -48,12 +48,13 @@ public sealed partial class GovernanceEngineTests
         Assert.Contains("不再重试", skip.Detail);
         Assert.DoesNotContain(logs, e => e.Outcome == "FAILED");
 
-        // A new instance is probed on its own; a config reload re-probes the old one.
+        // A new instance is probed on its own; a non-force config reload preserves fixed-scope skips
+        // so unrelated rule edits do not re-log hundreds of skipped system processes.
         Frame(1000, rows: new[] { Row(), Row(102, 7) });
         Assert.Equal(2, _os.Calls.Count);
         Engine.ReloadConfig(_config);
         Frame(1000, rows: new[] { Row(), Row(102, 7) });
-        Assert.Equal(4, _os.Calls.Count);
+        Assert.Equal(2, _os.Calls.Count);
     }
 
     [Fact]

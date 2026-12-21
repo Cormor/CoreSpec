@@ -1,4 +1,6 @@
+using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 using CoreSpec.Native;
 
 namespace CoreSpec.Telemetry;
@@ -20,6 +22,27 @@ public sealed record PdhLogicalDiskSample(
     double? AvgSecPerTransfer,
     double? QueueLength,
     double? DiskTimePct);
+
+public sealed record PdhPhysicalDiskSample(
+    int DiskIndex,
+    string InstanceName,
+    IReadOnlyList<string> DriveLetters,
+    double? ReadBytesSec,
+    double? WriteBytesSec,
+    double? ReadIops,
+    double? WriteIops,
+    double? AvgSecPerTransfer,
+    double? QueueLength,
+    double? DiskTimePct);
+
+public sealed record PdhDiskBatch(
+    IReadOnlyList<PdhLogicalDiskSample> Logical,
+    IReadOnlyList<PdhPhysicalDiskSample> Physical)
+{
+    public static readonly PdhDiskBatch Empty = new(
+        Array.Empty<PdhLogicalDiskSample>(),
+        Array.Empty<PdhPhysicalDiskSample>());
+}
 
 /// <summary>
 /// English-invariant PDH collector (PdhAddEnglishCounterW) with reused unmanaged array buffers.
@@ -43,18 +66,39 @@ public sealed unsafe class PdhTelemetryCollector : IDisposable
     private IntPtr _hDiskLatency;
     private IntPtr _hDiskQueue;
     private IntPtr _hDiskTime;
+    private IntPtr _hPhysDiskReadBytes;
+    private IntPtr _hPhysDiskWriteBytes;
+    private IntPtr _hPhysDiskReads;
+    private IntPtr _hPhysDiskWrites;
+    private IntPtr _hPhysDiskLatency;
+    private IntPtr _hPhysDiskQueue;
+    private IntPtr _hPhysDiskTime;
+
+    private static readonly Regex PhysicalDiskInstanceRegex = new(
+        @"^(\d+)\s+([A-Za-z]:(?:\s+[A-Za-z]:)*)$",
+        RegexOptions.Compiled);
+
+    private readonly record struct ParsedPhysicalDiskInstance(bool Valid, int DiskIndex, string InstanceName, IReadOnlyList<string> DriveLetters);
+    private const int MaxPhysicalDiskParseCacheEntries = 64;
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, ParsedPhysicalDiskInstance> PhysicalDiskParseCache = new(StringComparer.Ordinal);
 
     private IntPtr _arrayBuf;
     private uint _arrayBufSize;
+    private int _lastCorePerfCount;
 
-    // Decoupled LogicalDisk PDH query (Windows Perfdisk.dll rescans geometry ~every 6s taking ~45ms;
+    // Decoupled LogicalDisk + PhysicalDisk PDH query (Windows Perfdisk.dll rescans geometry ~every 6s taking ~45ms;
     // running it asynchronously prevents 42ms P95 latency spikes on the main sample loop)
     private readonly object _diskLock = new();
+    private readonly Dictionary<string, MutableDisk> _diskScratchMap = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<int, MutablePhysicalDisk> _physDiskScratchMap = new();
+    private readonly List<MutableDisk> _diskSortScratch = new();
+    private readonly List<MutablePhysicalDisk> _physDiskSortScratch = new();
     private IntPtr _diskQuery;
     private IntPtr _diskArrayBuf;
     private uint _diskArrayBufSize;
-    private volatile IReadOnlyList<PdhLogicalDiskSample> _cachedDisks = Array.Empty<PdhLogicalDiskSample>();
-    internal IReadOnlyList<PdhLogicalDiskSample> CachedDisks => _cachedDisks;
+    private volatile PdhDiskBatch _cachedDiskBatch = PdhDiskBatch.Empty;
+    internal IReadOnlyList<PdhLogicalDiskSample> CachedDisks => _cachedDiskBatch.Logical;
+    internal PdhDiskBatch CachedDiskBatch => _cachedDiskBatch;
 
     private RateBaseline _fastBaseline;
     private RateBaseline _diskBaseline;
@@ -95,6 +139,13 @@ public sealed unsafe class PdhTelemetryCollector : IDisposable
             TryAddCounter(_diskQuery, @"\LogicalDisk(*)\Avg. Disk sec/Transfer", out _hDiskLatency);
             TryAddCounter(_diskQuery, @"\LogicalDisk(*)\Avg. Disk Queue Length", out _hDiskQueue);
             TryAddCounter(_diskQuery, @"\LogicalDisk(*)\% Disk Time", out _hDiskTime);
+            TryAddCounter(_diskQuery, @"\PhysicalDisk(*)\Disk Read Bytes/sec", out _hPhysDiskReadBytes);
+            TryAddCounter(_diskQuery, @"\PhysicalDisk(*)\Disk Write Bytes/sec", out _hPhysDiskWriteBytes);
+            TryAddCounter(_diskQuery, @"\PhysicalDisk(*)\Disk Reads/sec", out _hPhysDiskReads);
+            TryAddCounter(_diskQuery, @"\PhysicalDisk(*)\Disk Writes/sec", out _hPhysDiskWrites);
+            TryAddCounter(_diskQuery, @"\PhysicalDisk(*)\Avg. Disk sec/Transfer", out _hPhysDiskLatency);
+            TryAddCounter(_diskQuery, @"\PhysicalDisk(*)\Avg. Disk Queue Length", out _hPhysDiskQueue);
+            TryAddCounter(_diskQuery, @"\PhysicalDisk(*)\% Disk Time", out _hPhysDiskTime);
         }
         else
         {
@@ -137,7 +188,7 @@ public sealed unsafe class PdhTelemetryCollector : IDisposable
     {
         lock (_diskLock)
         {
-            _cachedDisks = Array.Empty<PdhLogicalDiskSample>();
+            _cachedDiskBatch = PdhDiskBatch.Empty;
             _diskBaseline = default;
             if (!_disposed && _diskQuery != IntPtr.Zero)
                 _diskBaseline.Accept(PdhApi.PdhCollectQueryData(_diskQuery) == 0);
@@ -146,24 +197,24 @@ public sealed unsafe class PdhTelemetryCollector : IDisposable
 
     public PdhSampleResult Collect()
     {
-        RefreshDiskSamples();
+        RefreshDiskBatch();
         return CollectFast();
     }
 
     public PdhSampleResult CollectFast()
     {
-        var corePerf = new Dictionary<int, double>();
+        var corePerf = new Dictionary<int, double>(Volatile.Read(ref _lastCorePerfCount));
 
         lock (_fastLock)
         {
             if (_disposed || _query == IntPtr.Zero || _arrayBuf == IntPtr.Zero)
             {
-                return new PdhSampleResult(null, corePerf, null, null, null, _cachedDisks);
+                return new PdhSampleResult(null, corePerf, null, null, null, _cachedDiskBatch.Logical);
             }
 
             if (!_fastBaseline.Accept(PdhApi.PdhCollectQueryData(_query) == 0))
             {
-                return new PdhSampleResult(null, corePerf, null, null, null, _cachedDisks);
+                return new PdhSampleResult(null, corePerf, null, null, null, _cachedDiskBatch.Logical);
             }
 
             double? cpuUtil = ReadScalar(_hCpuUtility, NativeConstants.PDH_FMT_DOUBLE | NativeConstants.PDH_FMT_NOCAP100);
@@ -176,6 +227,7 @@ public sealed unsafe class PdhTelemetryCollector : IDisposable
                     if (unambiguous) unambiguous = AddCorePerformance(corePerf, name, val);
                 });
             if (!unambiguous) corePerf.Clear();
+            else if (corePerf.Count > 0) Volatile.Write(ref _lastCorePerfCount, corePerf.Count);
 
             double? sCore = ReadScalar(_hStandbyCore, NativeConstants.PDH_FMT_DOUBLE);
             double? sNorm = ReadScalar(_hStandbyNormal, NativeConstants.PDH_FMT_DOUBLE);
@@ -186,21 +238,24 @@ public sealed unsafe class PdhTelemetryCollector : IDisposable
             double? freeBytes = ReadScalar(_hFreeZero, NativeConstants.PDH_FMT_DOUBLE);
             double? modBytes = ReadScalar(_hModified, NativeConstants.PDH_FMT_DOUBLE);
 
-            return new PdhSampleResult(cpuUtil, corePerf, standby, freeBytes, modBytes, _cachedDisks);
+            return new PdhSampleResult(cpuUtil, corePerf, standby, freeBytes, modBytes, _cachedDiskBatch.Logical);
         }
     }
 
-    public IReadOnlyList<PdhLogicalDiskSample> RefreshDiskSamples()
+    public IReadOnlyList<PdhLogicalDiskSample> RefreshDiskSamples() => RefreshDiskBatch().Logical;
+
+    public PdhDiskBatch RefreshDiskBatch()
     {
         lock (_diskLock)
         {
             if (_disposed || _diskQuery == IntPtr.Zero || _diskArrayBuf == IntPtr.Zero)
-                return _cachedDisks = Array.Empty<PdhLogicalDiskSample>();
+                return _cachedDiskBatch = PdhDiskBatch.Empty;
 
             if (!_diskBaseline.Accept(PdhApi.PdhCollectQueryData(_diskQuery) == 0))
-                return _cachedDisks = Array.Empty<PdhLogicalDiskSample>();
+                return _cachedDiskBatch = PdhDiskBatch.Empty;
 
-            var diskMap = new Dictionary<string, MutableDisk>(StringComparer.OrdinalIgnoreCase);
+            var diskMap = _diskScratchMap;
+            diskMap.Clear();
             ReadDiskArray(_hDiskReadBytes, diskMap, (d, v) => d.ReadBytesSec = Math.Max(0, v));
             ReadDiskArray(_hDiskWriteBytes, diskMap, (d, v) => d.WriteBytesSec = Math.Max(0, v));
             ReadDiskArray(_hDiskReads, diskMap, (d, v) => d.ReadIops = Math.Max(0, v));
@@ -209,16 +264,125 @@ public sealed unsafe class PdhTelemetryCollector : IDisposable
             ReadDiskArray(_hDiskQueue, diskMap, (d, v) => d.QueueLength = Math.Max(0, v));
             ReadDiskArray(_hDiskTime, diskMap, (d, v) => d.DiskTimePct = Math.Clamp(v, 0, 100));
 
-            var disks = diskMap.Values
-                .OrderBy(d => d.Name, StringComparer.OrdinalIgnoreCase)
-                .Select(d => new PdhLogicalDiskSample(
+            _diskSortScratch.Clear();
+            foreach (var d in diskMap.Values) _diskSortScratch.Add(d);
+            _diskSortScratch.Sort(static (a, b) => StringComparer.OrdinalIgnoreCase.Compare(a.Name, b.Name));
+            var disks = _diskSortScratch.Count == 0
+                ? (IReadOnlyList<PdhLogicalDiskSample>)Array.Empty<PdhLogicalDiskSample>()
+                : new PdhLogicalDiskSample[_diskSortScratch.Count];
+            for (int i = 0; i < _diskSortScratch.Count; i++)
+            {
+                var d = _diskSortScratch[i];
+                ((PdhLogicalDiskSample[])disks)[i] = new PdhLogicalDiskSample(
                     d.Name, d.ReadBytesSec, d.WriteBytesSec, d.ReadIops, d.WriteIops,
-                    d.AvgSecPerTransfer, d.QueueLength, d.DiskTimePct))
-                .ToList();
+                    d.AvgSecPerTransfer, d.QueueLength, d.DiskTimePct);
+            }
 
-            _cachedDisks = disks;
-            return disks;
+            var physMap = _physDiskScratchMap;
+            physMap.Clear();
+            ReadPhysicalDiskArray(_hPhysDiskReadBytes, physMap, (d, v) => d.ReadBytesSec = Math.Max(0, v));
+            ReadPhysicalDiskArray(_hPhysDiskWriteBytes, physMap, (d, v) => d.WriteBytesSec = Math.Max(0, v));
+            ReadPhysicalDiskArray(_hPhysDiskReads, physMap, (d, v) => d.ReadIops = Math.Max(0, v));
+            ReadPhysicalDiskArray(_hPhysDiskWrites, physMap, (d, v) => d.WriteIops = Math.Max(0, v));
+            ReadPhysicalDiskArray(_hPhysDiskLatency, physMap, (d, v) => d.AvgSecPerTransfer = Math.Max(0, v));
+            ReadPhysicalDiskArray(_hPhysDiskQueue, physMap, (d, v) => d.QueueLength = Math.Max(0, v));
+            ReadPhysicalDiskArray(_hPhysDiskTime, physMap, (d, v) => d.DiskTimePct = Math.Clamp(v, 0, 100));
+
+            _physDiskSortScratch.Clear();
+            foreach (var d in physMap.Values) _physDiskSortScratch.Add(d);
+            _physDiskSortScratch.Sort(static (a, b) => a.DiskIndex.CompareTo(b.DiskIndex));
+            var physDisks = _physDiskSortScratch.Count == 0
+                ? (IReadOnlyList<PdhPhysicalDiskSample>)Array.Empty<PdhPhysicalDiskSample>()
+                : new PdhPhysicalDiskSample[_physDiskSortScratch.Count];
+            for (int i = 0; i < _physDiskSortScratch.Count; i++)
+            {
+                var d = _physDiskSortScratch[i];
+                ((PdhPhysicalDiskSample[])physDisks)[i] = new PdhPhysicalDiskSample(
+                    d.DiskIndex, d.InstanceName, d.DriveLetters,
+                    d.ReadBytesSec, d.WriteBytesSec, d.ReadIops, d.WriteIops,
+                    d.AvgSecPerTransfer, d.QueueLength, d.DiskTimePct);
+            }
+
+            var batch = new PdhDiskBatch(disks, physDisks);
+            _cachedDiskBatch = batch;
+            return batch;
         }
+    }
+
+    internal static bool TryParsePhysicalDiskInstance(string? rawName, out int diskIndex, out IReadOnlyList<string> driveLetters)
+    {
+        if (rawName != null && PhysicalDiskParseCache.TryGetValue(rawName, out var cached))
+        {
+            diskIndex = cached.DiskIndex;
+            driveLetters = cached.DriveLetters;
+            return cached.Valid;
+        }
+        var parsed = ParsePhysicalDiskInstanceCore(rawName);
+        if (rawName != null)
+        {
+            if (PhysicalDiskParseCache.Count >= MaxPhysicalDiskParseCacheEntries)
+                PhysicalDiskParseCache.Clear();
+            PhysicalDiskParseCache[rawName] = parsed;
+        }
+        diskIndex = parsed.DiskIndex;
+        driveLetters = parsed.DriveLetters;
+        return parsed.Valid;
+    }
+
+    internal static int PhysicalDiskParseCacheCountForTest => PhysicalDiskParseCache.Count;
+
+    private static ParsedPhysicalDiskInstance ParsePhysicalDiskInstanceCore(string? rawName)
+    {
+        if (string.IsNullOrWhiteSpace(rawName))
+            return new(false, -1, "", Array.Empty<string>());
+
+        string trimmed = rawName.Trim();
+        var match = PhysicalDiskInstanceRegex.Match(trimmed);
+        if (!match.Success)
+            return new(false, -1, "", Array.Empty<string>());
+        if (!int.TryParse(match.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int diskIndex) || diskIndex < 0)
+            return new(false, -1, "", Array.Empty<string>());
+
+        var parts = match.Groups[2].Value.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (parts.Length == 0)
+            return new(false, -1, "", Array.Empty<string>());
+
+        var letters = new string[parts.Length];
+        for (int i = 0; i < parts.Length; i++)
+            letters[i] = parts[i].ToUpperInvariant();
+        return new(true, diskIndex, $"{diskIndex} {string.Join(" ", letters)}", letters);
+    }
+
+    private void ReadPhysicalDiskArray(IntPtr hCounter, Dictionary<int, MutablePhysicalDisk> map, Action<MutablePhysicalDisk, double> assign)
+    {
+        ReadArray(hCounter, NativeConstants.PDH_FMT_DOUBLE, ref _diskArrayBuf, ref _diskArrayBufSize, (name, val) =>
+        {
+            if (FindPhysicalDisk(name, map) is { } disk) assign(disk, val);
+        }, name => FindPhysicalDisk(name, map));
+    }
+
+    private static MutablePhysicalDisk? FindPhysicalDisk(string name, Dictionary<int, MutablePhysicalDisk> map)
+    {
+        if (!PhysicalDiskParseCache.TryGetValue(name, out var parsed))
+        {
+            parsed = ParsePhysicalDiskInstanceCore(name);
+            if (PhysicalDiskParseCache.Count >= MaxPhysicalDiskParseCacheEntries)
+                PhysicalDiskParseCache.Clear();
+            PhysicalDiskParseCache[name] = parsed;
+        }
+        if (!parsed.Valid)
+            return null;
+        if (!map.TryGetValue(parsed.DiskIndex, out var disk))
+        {
+            disk = new MutablePhysicalDisk
+            {
+                DiskIndex = parsed.DiskIndex,
+                InstanceName = parsed.InstanceName,
+                DriveLetters = parsed.DriveLetters
+            };
+            map[parsed.DiskIndex] = disk;
+        }
+        return disk;
     }
 
     internal static void TryAddCounter(IntPtr query, string path, out IntPtr counter)
@@ -363,6 +527,13 @@ public sealed unsafe class PdhTelemetryCollector : IDisposable
                     _hDiskLatency = IntPtr.Zero;
                     _hDiskQueue = IntPtr.Zero;
                     _hDiskTime = IntPtr.Zero;
+                    _hPhysDiskReadBytes = IntPtr.Zero;
+                    _hPhysDiskWriteBytes = IntPtr.Zero;
+                    _hPhysDiskReads = IntPtr.Zero;
+                    _hPhysDiskWrites = IntPtr.Zero;
+                    _hPhysDiskLatency = IntPtr.Zero;
+                    _hPhysDiskQueue = IntPtr.Zero;
+                    _hPhysDiskTime = IntPtr.Zero;
                 }
                 if (_diskArrayBuf != IntPtr.Zero)
                 {
@@ -377,6 +548,20 @@ public sealed unsafe class PdhTelemetryCollector : IDisposable
     private sealed class MutableDisk
     {
         public string Name = "";
+        public double? ReadBytesSec;
+        public double? WriteBytesSec;
+        public double? ReadIops;
+        public double? WriteIops;
+        public double? AvgSecPerTransfer;
+        public double? QueueLength;
+        public double? DiskTimePct;
+    }
+
+    private sealed class MutablePhysicalDisk
+    {
+        public int DiskIndex;
+        public string InstanceName = "";
+        public IReadOnlyList<string> DriveLetters = Array.Empty<string>();
         public double? ReadBytesSec;
         public double? WriteBytesSec;
         public double? ReadIops;

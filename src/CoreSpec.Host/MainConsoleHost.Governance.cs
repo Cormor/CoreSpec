@@ -16,6 +16,8 @@ public sealed partial class MainConsoleHost
     private long _lastPushedObsSeq;
     private int _obsThrottleScheduled;
     private long _lastObsPushTickMs;
+    private long _lastObsBuildTickMs;
+    private const int ObsThrottleMs = 1000;
 
     private object GovernanceState(GovernanceSession g)
     {
@@ -27,7 +29,7 @@ public sealed partial class MainConsoleHost
             plans = Array.Empty<PowerPlanInfo>();
         }
         int backupCount;
-        try { backupCount = g.ListBackups().Count; }
+        try { backupCount = g.GetBackupCount(); }
         catch { backupCount = 0; }
         return new
         {
@@ -62,14 +64,14 @@ public sealed partial class MainConsoleHost
     {
         if (!IsGovernanceObservationActive || Governance == null) return;
         long now = Environment.TickCount64;
-        long elapsed = now - Volatile.Read(ref _lastObsPushTickMs);
-        if (elapsed >= 250)
+        long elapsed = now - Volatile.Read(ref _lastObsBuildTickMs);
+        if (elapsed >= ObsThrottleMs)
         {
             _ = Task.Run(() => PushGovernanceObservationFromFrame(null, force: false));
             return;
         }
         if (Interlocked.CompareExchange(ref _obsThrottleScheduled, 1, 0) != 0) return;
-        int delay = (int)Math.Clamp(250 - elapsed, 25, 250);
+        int delay = (int)Math.Clamp(ObsThrottleMs - elapsed, 50, ObsThrottleMs);
         _ = Task.Delay(delay).ContinueWith(_ =>
         {
             Interlocked.Exchange(ref _obsThrottleScheduled, 0);
@@ -95,6 +97,13 @@ public sealed partial class MainConsoleHost
         if (Governance is not { } g) return;
         try
         {
+            if (!force)
+            {
+                long tick = Environment.TickCount64;
+                if (tick - Volatile.Read(ref _lastObsBuildTickMs) < ObsThrottleMs)
+                    return;
+            }
+            Volatile.Write(ref _lastObsBuildTickMs, Environment.TickCount64);
             var obs = BuildCurrentObservation(g, explicitFrame);
             ulong digest = ProcessGovernanceEngine.ComputeObservationDigest(obs);
             lock (_obsLock)
@@ -116,13 +125,46 @@ public sealed partial class MainConsoleHost
                 _lastPushedObsSeq = obs.SampleSeq;
                 _lastObservationDigest = digest;
                 Volatile.Write(ref _lastObsPushTickMs, Environment.TickCount64);
-                PostJsonToUi(new { type = "governance.observationChanged", data = obs });
+                string activeViewSnap;
+                lock (_filterLock) activeViewSnap = _activeView;
+                var payloadObs = SlimObservationForView(obs, activeViewSnap);
+                PostJsonToUi(new { type = "governance.observationChanged", data = payloadObs });
             }
         }
         catch (Exception ex)
         {
             _logger.Warn("Governance", $"Observation push failed: {ex.Message}");
         }
+    }
+
+    /// <summary>
+    /// Strips per-rule matched instance lists outside the governance view so Overview does not
+    /// serialize/parse hundreds of duplicate rule entries on the .NET LOH and V8 heap every second.
+    /// Counts, statuses, warnings, shadow sources, summary counts, and ByProcess remain intact.
+    /// </summary>
+    internal static GovernanceObservationSnapshot SlimObservationForView(
+        GovernanceObservationSnapshot obs,
+        string activeView)
+    {
+        if (string.Equals(activeView, "governance", StringComparison.OrdinalIgnoreCase) ||
+            obs.ByRule.Count == 0)
+        {
+            return obs;
+        }
+
+        Dictionary<string, RuleObservation>? slimRules = null;
+        foreach (var kv in obs.ByRule)
+        {
+            var r = kv.Value;
+            if (r.Instances.Length == 0) continue;
+            slimRules ??= new Dictionary<string, RuleObservation>(obs.ByRule, StringComparer.OrdinalIgnoreCase);
+            slimRules[kv.Key] = r with
+            {
+                Instances = Array.Empty<MatchedInstanceItem>(),
+                TruncatedCount = r.TotalMatchedCount
+            };
+        }
+        return slimRules == null ? obs : obs with { ByRule = slimRules };
     }
 
     internal void TryPublishObservationForTest(GovernanceObservationSnapshot obs, bool force = false)
@@ -159,7 +201,15 @@ public sealed partial class MainConsoleHost
         if (frame == null || frame.AllProcesses.Count == 0)
             return g.Engine.BuildObservationSnapshot(null, seq, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), false, "NO_SAMPLE");
 
-        return g.Engine.BuildObservationSnapshot(frame.AllProcesses, seq, frame.TimestampMs, true, "");
+        bool includeAll;
+        string? onlyKey;
+        lock (_filterLock)
+        {
+            includeAll = string.Equals(_activeView, "overview", StringComparison.OrdinalIgnoreCase) &&
+                _visibleProcessCols.Contains("ruleBadge");
+            onlyKey = _viewFilter.SelectedKey;
+        }
+        return g.Engine.BuildObservationSnapshot(frame.AllProcesses, seq, frame.TimestampMs, true, "", includeAll, onlyKey);
     }
 
     /// <summary>按前端给出的完整 id 序列重排规则；必须与当前规则集合恰好一致，否则视为规则已变化。</summary>
@@ -346,6 +396,79 @@ public sealed partial class MainConsoleHost
                 SampleResults: Array.Empty<TestPatternSampleResult>());
         }
 
+        var conditions = new List<(string Mode, string Pattern, System.Text.RegularExpressions.Regex? Regex)>
+        {
+            (normMode, normPat, compiledRegex)
+        };
+        var allWarnings = new List<string>(warnings);
+
+        if (payload.ValueKind == JsonValueKind.Object &&
+            payload.TryGetProperty("extraMatches", out var emEl) &&
+            emEl.ValueKind == JsonValueKind.Array)
+        {
+            int emCount = 0;
+            foreach (var item in emEl.EnumerateArray())
+            {
+                if (++emCount > GovernanceRuleMatcher.MaxExtraMatches)
+                {
+                    return new TestPatternResponse(
+                        Valid: false,
+                        Error: $"单条规则最多支持 {GovernanceRuleMatcher.MaxExtraMatches} 个附加匹配条件（合计 {GovernanceRuleMatcher.MaxExtraMatches + 1} 条）。",
+                        Warnings: allWarnings.ToArray(),
+                        NormalizedPatternHint: normHint, ElapsedMs: Math.Round(sw.Elapsed.TotalMilliseconds, 2),
+                        TimedOut: false, LiveUnavailableReason: "", LiveTotalMatched: 0,
+                        LiveMatches: Array.Empty<TestPatternLiveMatch>(),
+                        SampleResults: Array.Empty<TestPatternSampleResult>());
+                }
+                if (item.ValueKind != JsonValueKind.Object)
+                {
+                    return new TestPatternResponse(
+                        Valid: false, Error: "附加匹配条件必须是对象。",
+                        Warnings: allWarnings.ToArray(),
+                        NormalizedPatternHint: normHint, ElapsedMs: Math.Round(sw.Elapsed.TotalMilliseconds, 2),
+                        TimedOut: false, LiveUnavailableReason: "", LiveTotalMatched: 0,
+                        LiveMatches: Array.Empty<TestPatternLiveMatch>(),
+                        SampleResults: Array.Empty<TestPatternSampleResult>());
+                }
+                string exMode = GetOptionalString(item, "matchMode") ?? "name";
+                string exPattern = GetOptionalString(item, "pattern") ?? "";
+                if (!GovernanceRuleMatcher.ValidatePattern(
+                    exMode, exPattern,
+                    out string exNormMode, out string exNormPat,
+                    out string? exErr, out var exWarnings, out _, out var exRegex))
+                {
+                    allWarnings.AddRange(exWarnings);
+                    return new TestPatternResponse(
+                        Valid: false, Error: exErr ?? "附加匹配条件无效。",
+                        Warnings: allWarnings.ToArray(),
+                        NormalizedPatternHint: normHint, ElapsedMs: Math.Round(sw.Elapsed.TotalMilliseconds, 2),
+                        TimedOut: false, LiveUnavailableReason: "", LiveTotalMatched: 0,
+                        LiveMatches: Array.Empty<TestPatternLiveMatch>(),
+                        SampleResults: Array.Empty<TestPatternSampleResult>());
+                }
+                allWarnings.AddRange(exWarnings);
+                conditions.Add((exNormMode, exNormPat, exRegex));
+            }
+        }
+        warnings = allWarnings.ToArray();
+
+        bool MatchAnyCondition(string procName, string rawExe, string normExe, out int[]? span, out bool anyTo)
+        {
+            span = null;
+            anyTo = false;
+            for (int ci = 0; ci < conditions.Count; ci++)
+            {
+                var c = conditions[ci];
+                if (GovernanceRuleMatcher.MatchDirect(c.Mode, c.Pattern, c.Regex, procName, rawExe, normExe, out var s, out bool cTo))
+                {
+                    span = s;
+                    return true;
+                }
+                if (cTo) anyTo = true;
+            }
+            return false;
+        }
+
         bool timedOut = false;
         string liveReason = "";
         int liveTotal = 0;
@@ -368,8 +491,7 @@ public sealed partial class MainConsoleHost
                         if (sw.Elapsed.TotalMilliseconds > budgetMs) { timedOut = true; break; }
                         string rawExe = p.ExePath ?? "";
                         string normExe = GovernanceRuleMatcher.NormalizePathForMatch(rawExe);
-                        bool matched = GovernanceRuleMatcher.MatchDirect(
-                            normMode, normPat, compiledRegex, p.Name, rawExe, normExe, out var span, out bool to);
+                        bool matched = MatchAnyCondition(p.Name, rawExe, normExe, out var span, out bool to);
                         if (to) { timedOut = true; continue; }
                         if (!matched) continue;
 
@@ -440,8 +562,7 @@ public sealed partial class MainConsoleHost
             string fileName = normInput.Contains('/')
                 ? normInput[(normInput.LastIndexOf('/') + 1)..]
                 : rawInput;
-            bool matched = GovernanceRuleMatcher.MatchDirect(
-                normMode, normPat, compiledRegex, fileName, rawInput, normInput, out var span, out bool to);
+            bool matched = MatchAnyCondition(fileName, rawInput, normInput, out var span, out bool to);
             if (to) timedOut = true;
             string? protectedReason = null;
             if (!string.IsNullOrEmpty(fileName))
@@ -596,13 +717,16 @@ public sealed partial class MainConsoleHost
                 {
                     winnerChanges.Add(new DryRunWinnerChange(
                         p.Pid, ctStr, p.Name, exePath,
-                        fromW?.Rule.Id, fromW?.Rank, fromW?.Rule.Pattern,
-                        toW?.Rule.Id, toW?.Rank, toW?.Rule.Pattern));
+                        fromW?.Rule.Id, fromW?.Rank, fromW != null ? GovernanceRuleMatcher.FormatPatternLabel(fromW.Rule) : null,
+                        toW?.Rule.Id, toW?.Rank, toW != null ? GovernanceRuleMatcher.FormatPatternLabel(toW.Rule) : null));
                 }
             }
         }
 
         var warnings = new List<string>();
+        if (string.Equals(kind, "Rule", StringComparison.OrdinalIgnoreCase) &&
+            candidateCfg.Rules.FirstOrDefault(r => string.Equals(r.Id, targetRuleId, StringComparison.OrdinalIgnoreCase)) is { ForceScope: true })
+            warnings.Add("已开启强制启用：此规则将尝试治理其他用户、SYSTEM 及其他会话进程（含终止/挂起等动作）；关键进程、静态 L3 与核鉴自身仍受保护。");
         if (addedActionableCount >= 10)
             warnings.Add($"高范围影响预警：该规则将新增命中 {addedActionableCount} 个可执行进程实例，请确认匹配范围。");
         if (triggersConflictSuppression)
@@ -760,7 +884,7 @@ public sealed partial class MainConsoleHost
                     PostReply(request, restored, restored ? "OK" : "NOT_FOUND", 0,
                         restored ? "已恢复该进程的 I/O 优先级。" : "未找到对应的活跃 Watchdog 抑制或恢复未确认。", state);
                     PushGovernanceState();
-                    NotifyGovernanceObservationChanged(force: false);
+                    NotifyGovernanceObservationChanged(force: true);
                     return;
                 }
                 var pbState = await Task.Run(() =>
@@ -770,7 +894,7 @@ public sealed partial class MainConsoleHost
                 });
                 Reply(pbState);
                 PushGovernanceState();
-                NotifyGovernanceObservationChanged(force: false);
+                NotifyGovernanceObservationChanged(force: true);
                 return;
             }
         }

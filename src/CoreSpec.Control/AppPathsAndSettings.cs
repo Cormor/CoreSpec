@@ -362,6 +362,9 @@ public sealed class SettingsStore
             ? hst
             : "all";
 
+        string dvm = (w.DiskViewMode ?? "").Trim().ToLowerInvariant();
+        res.DiskViewMode = dvm == "logical" ? "logical" : "physical";
+
         res.RailCollapsed = w.RailCollapsed;
 
         string cf = (w.ClusterFilter ?? "").Trim().ToUpperInvariant();

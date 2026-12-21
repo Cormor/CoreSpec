@@ -28,7 +28,7 @@ internal static class OffscreenVerification
     internal static bool Allows(string command, OffscreenTargetProcess? target, uint pid, long createTime) =>
         command switch
         {
-            "ui.ready" or "ui.suspending" or "ui.closeDecision" or "view.state" or "view.setActive" or "process.setQuery" or "query.update" or
+            "ui.ready" or "ui.firstPaint" or "ui.suspending" or "ui.closeDecision" or "view.state" or "view.setActive" or "process.setQuery" or "query.update" or
             "history.leaders" or "process.ruleTargets" or "process.search" or "process.select" or
             "process.inspect" or "process.suspendedLedger" or "telemetry.pause" or
             "settings.get" or "settings.save" or "settings.set" or "workspace.save" or

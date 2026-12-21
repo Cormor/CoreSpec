@@ -18,9 +18,9 @@ public sealed record ConflictSourceInfo(string RuleId, int Rank, string Pattern,
 public sealed class ProcessArbitrationResult
 {
     public RuleMatchHit? PrimaryWinner { get; init; }
-    /// <summary>Matched enabled permanent rules up to (and including) any PassThrough cut.</summary>
+    /// <summary>Matched enabled permanent rules (at most 1 winner under First-Match Wins).</summary>
     public List<RuleMatchHit> EffectivePermanentHits { get; init; } = new();
-    /// <summary>Matched permanent rules (enabled) that are shadowed by PrimaryWinner or cut by PassThrough.</summary>
+    /// <summary>Matched permanent rules (enabled) shadowed by PrimaryWinner under First-Match Wins.</summary>
     public List<ShadowedRuleHit> ShadowedPermanentHits { get; init; } = new();
     /// <summary>Disabled (non-quarantined) permanent rules that match this target for standby/observation preview.</summary>
     public List<RuleMatchHit> DisabledPermanentHits { get; init; } = new();
@@ -44,7 +44,7 @@ public sealed class ProcessArbitrationResult
 
 /// <summary>
 /// Single authoritative multi-rule arbiter for permanent rules, limiters, watchdogs,
-/// PassThrough cut-off, conflict attribution, and HOLLOW_SHADOW / live-shadow analysis.
+/// conflict attribution, and static rule-coverage analysis under pure First-Match Wins.
 /// </summary>
 public static class GovernanceRuleArbiter
 {
@@ -66,8 +66,10 @@ public static class GovernanceRuleArbiter
         r.KeepRunning ||
         r.MaxInstances > 0;
 
-    public static bool IsHollowSchedulingRule(ProcessRule r) =>
-        r.Enabled && !r.IsQuarantined && !r.PassThrough && !r.Disallowed && !HasSchedulingActions(r);
+    public static bool IsWhitelistRule(ProcessRule r) =>
+        r.Enabled && !r.IsQuarantined && !HasSchedulingActions(r) && !HasOverlayPolicies(r);
+
+    public static bool IsHollowSchedulingRule(ProcessRule r) => false;
 
     public static ProcessArbitrationResult Evaluate(
         CompiledGovernanceRuleSet compiled,
@@ -77,16 +79,15 @@ public static class GovernanceRuleArbiter
         bool includeDisabledPreview = false,
         FrameRegexBudget? regexBudget = null,
         Action<CompiledRule>? onRegexTimeoutTripped = null,
-        bool tripOnBudgetExceeded = true)
+        bool tripOnBudgetExceeded = true,
+        bool pathFromForce = false)
     {
         string norm = normalizedPath ?? GovernanceRuleMatcher.NormalizePathForMatch(rawExePath);
 
         RuleMatchHit? primary = null;
-        CompiledRule? passThroughCutter = null;
-        var effective = new List<RuleMatchHit>();
+        var effective = new List<RuleMatchHit>(1);
         var shadowed = new List<ShadowedRuleHit>();
         var disabledPerm = new List<RuleMatchHit>();
-        bool cutByPassThrough = false;
 
         foreach (var cr in compiled.Rules)
         {
@@ -94,8 +95,11 @@ public static class GovernanceRuleArbiter
             bool enabled = cr.Rule.Enabled;
             if (!enabled && !includeDisabledPreview) continue;
 
+            // Keep high-priority path-based whitelist rules able to stop lower ForceScope name/wildcard rules,
+            // while never allowing ordinary non-ForceScope action rules to hitchhike on PathFromForce.
+            bool allowRulePath = !pathFromForce || (cr.Rule is ProcessRule prCheck && (prCheck.ForceScope || IsWhitelistRule(prCheck)));
             if (!MatchWithBudget(cr, processName, rawExePath, norm, allowDisabled: !enabled,
-                    regexBudget, onRegexTimeoutTripped, out var span, tripOnBudgetExceeded))
+                    regexBudget, onRegexTimeoutTripped, out var span, tripOnBudgetExceeded, allowPath: allowRulePath))
                 continue;
 
             var hit = new RuleMatchHit(cr, span);
@@ -109,46 +113,16 @@ public static class GovernanceRuleArbiter
             {
                 primary = hit;
                 effective.Add(hit);
-                if (((ProcessRule)cr.Rule).PassThrough)
-                {
-                    cutByPassThrough = true;
-                    passThroughCutter = cr;
-                }
                 continue;
             }
 
-            var pr = (ProcessRule)cr.Rule;
-            var winnerRule = (ProcessRule)primary.Compiled.Rule;
-
-            if (cutByPassThrough)
-            {
-                shadowed.Add(new ShadowedRuleHit(
-                    cr, span, passThroughCutter ?? primary.Compiled,
-                    PassThroughCut: true,
-                    HollowShadow: false,
-                    HasOverlay: false));
-                continue;
-            }
-
-            // Not cut by PassThrough yet: overlays still accumulate, and a mid-list PassThrough still cuts later rules.
-            effective.Add(hit);
-            if (pr.PassThrough)
-            {
-                cutByPassThrough = true;
-                passThroughCutter = cr;
-                continue;
-            }
-            bool hasSched = HasSchedulingActions(pr);
-            bool hasOverlay = HasOverlayPolicies(pr);
-            if (hasSched || !hasOverlay)
-            {
-                bool hollow = IsHollowSchedulingRule(winnerRule) && hasSched;
-                shadowed.Add(new ShadowedRuleHit(
-                    cr, span, primary.Compiled,
-                    PassThroughCut: false,
-                    HollowShadow: hollow,
-                    HasOverlay: hasOverlay));
-            }
+            // Pure First-Match Wins: once the first enabled permanent rule matches, every subsequent
+            // matching permanent rule (scheduling or policy) is shadowed and never executes.
+            shadowed.Add(new ShadowedRuleHit(
+                cr, span, primary.Compiled,
+                PassThroughCut: false,
+                HollowShadow: false,
+                HasOverlay: false));
         }
 
         var limiters = new List<RuleMatchHit>();
@@ -159,7 +133,7 @@ public static class GovernanceRuleArbiter
             bool enabled = cr.Rule.Enabled;
             if (!enabled && !includeDisabledPreview) continue;
             if (!MatchWithBudget(cr, processName, rawExePath, norm, allowDisabled: !enabled,
-                    regexBudget, onRegexTimeoutTripped, out var span, tripOnBudgetExceeded))
+                    regexBudget, onRegexTimeoutTripped, out var span, tripOnBudgetExceeded, allowPath: !pathFromForce))
                 continue;
             var hit = new RuleMatchHit(cr, span);
             if (enabled) limiters.Add(hit);
@@ -174,21 +148,21 @@ public static class GovernanceRuleArbiter
             bool enabled = cr.Rule.Enabled;
             if (!enabled && !includeDisabledPreview) continue;
             if (!MatchWithBudget(cr, processName, rawExePath, norm, allowDisabled: !enabled,
-                    regexBudget, onRegexTimeoutTripped, out var span, tripOnBudgetExceeded))
+                    regexBudget, onRegexTimeoutTripped, out var span, tripOnBudgetExceeded, allowPath: !pathFromForce))
                 continue;
             var hit = new RuleMatchHit(cr, span);
             if (enabled) watchdogs.Add(hit);
             else disabledWatchdogs.Add(hit);
         }
 
-        // Conflict attribution: respects PassThrough cut because effective only contains pre-cut permanent rules.
+        // Conflict attribution: inspects the single effective winner (if any) and independent watchdogs.
         ConflictSourceInfo? conflict = null;
         foreach (var hit in effective)
         {
             var pr = (ProcessRule)hit.Compiled.Rule;
             if (pr.Disallowed || pr.MaxInstances > 0)
             {
-                conflict = new ConflictSourceInfo(pr.Id, hit.Compiled.Rank, pr.Pattern, "Rule");
+                conflict = new ConflictSourceInfo(pr.Id, hit.Compiled.Rank, GovernanceRuleMatcher.FormatPatternLabel(pr), "Rule");
                 break;
             }
         }
@@ -199,7 +173,7 @@ public static class GovernanceRuleArbiter
                 var wd = (WatchdogRule)hit.Compiled.Rule;
                 if (string.Equals(wd.Action, "terminate", StringComparison.OrdinalIgnoreCase))
                 {
-                    conflict = new ConflictSourceInfo(wd.Id, hit.Compiled.Rank, wd.Pattern, "Watchdog");
+                    conflict = new ConflictSourceInfo(wd.Id, hit.Compiled.Rank, GovernanceRuleMatcher.FormatPatternLabel(wd), "Watchdog");
                     break;
                 }
             }
@@ -228,12 +202,13 @@ public static class GovernanceRuleArbiter
         FrameRegexBudget? budget,
         Action<CompiledRule>? onTripped,
         out int[]? matchSpan,
-        bool tripOnBudgetExceeded = true)
+        bool tripOnBudgetExceeded = true,
+        bool allowPath = true)
     {
         matchSpan = null;
-        if (cr.MatchMode != "regex" || budget == null)
+        if (!cr.HasRegexCondition || !allowPath || budget == null)
         {
-            bool ok = cr.Match(processName, rawExePath, normPath, out matchSpan, out bool timedOut, allowDisabled);
+            bool ok = cr.Match(processName, rawExePath, normPath, out matchSpan, out bool timedOut, allowDisabled, allowPath);
             if (timedOut && cr.RegexTimeoutTripped) onTripped?.Invoke(cr);
             return ok;
         }
@@ -245,7 +220,7 @@ public static class GovernanceRuleArbiter
             return false;
 
         long t0 = Stopwatch.GetTimestamp();
-        bool matched = cr.Match(processName, rawExePath, normPath, out matchSpan, out bool to, allowDisabled);
+        bool matched = cr.Match(processName, rawExePath, normPath, out matchSpan, out bool to, allowDisabled, allowPath);
         double elapsedMs = Math.Max(0.0001, (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency);
         if (budget.Add(cr, elapsedMs, out var culprit))
         {
@@ -263,39 +238,32 @@ public static class GovernanceRuleArbiter
     }
 
     /// <summary>
-    /// Computes static HOLLOW_SHADOW warnings even when no live process matches yet.
+    /// Under pure First-Match Wins with retired PassThrough, an empty permanent rule is a valid whitelist;
+    /// returns an empty map (kept for API compatibility with dry-run callers).
     /// </summary>
-    public static Dictionary<string, string> ComputeStaticHollowWarnings(CompiledGovernanceRuleSet compiled)
-    {
-        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var rules = compiled.Rules;
-        for (int i = 0; i < rules.Length; i++)
-        {
-            var upper = rules[i];
-            if (!upper.IsActive) continue;
-            var upperRule = (ProcessRule)upper.Rule;
-            if (!IsHollowSchedulingRule(upperRule)) continue;
-
-            for (int j = i + 1; j < rules.Length; j++)
-            {
-                var lower = rules[j];
-                if (!lower.IsActive) continue;
-                var lowerRule = (ProcessRule)lower.Rule;
-                if (!HasSchedulingActions(lowerRule)) continue;
-                if (StaticallyCovers(upper, lower))
-                {
-                    result[upperRule.Id] =
-                        $"未配置调度项却排在 #{lower.Rank}（{lowerRule.Pattern}）之前，会遮蔽下方规则的调度设置，建议下移或合并。";
-                    break;
-                }
-            }
-        }
-        return result;
-    }
+    public static Dictionary<string, string> ComputeStaticHollowWarnings(CompiledGovernanceRuleSet compiled) =>
+        new(StringComparer.OrdinalIgnoreCase);
 
     public static bool StaticallyCovers(CompiledRule upper, CompiledRule lower)
     {
         if (!upper.IsActive || !lower.IsActive) return false;
+        if (upper.IsCatchAll) return true;
+
+        for (int i = 0; i < upper.Conditions.Length; i++)
+        {
+            var uc = upper.Conditions[i];
+            if (uc.IsCatchAll) return true;
+            for (int j = 0; j < lower.Conditions.Length; j++)
+            {
+                if (ConditionCovers(uc, lower.Conditions[j]))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool ConditionCovers(CompiledCondition upper, CompiledCondition lower)
+    {
         if (upper.IsCatchAll) return true;
 
         if (upper.MatchMode == lower.MatchMode &&
@@ -325,8 +293,8 @@ public static class GovernanceRuleArbiter
 
         if ((upper.MatchMode == "path_glob" || upper.MatchMode == "regex") && lower.MatchMode == "path")
         {
-            string fileName = lower.PathFileName ?? Path.GetFileName(lower.Rule.Pattern);
-            return upper.Match(fileName, lower.Rule.Pattern, lower.NormalizedPattern, out _, out _);
+            string fileName = lower.PathFileName ?? Path.GetFileName(lower.RawPattern);
+            return upper.Match(fileName, lower.RawPattern, lower.NormalizedPattern, out _, out _);
         }
 
         return false;

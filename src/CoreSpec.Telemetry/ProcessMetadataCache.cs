@@ -33,8 +33,14 @@ public sealed class ProcessMetadataCache : IDisposable
     private readonly Func<long> _now;
 
     private readonly CancellationTokenSource _cts = new();
-    private readonly Task[] _workers;
+    private readonly object _workerLock = new();
+    private readonly Dictionary<int, Task> _activeWorkerTasks = new(2);
+    private int _nextWorkerId;
+    private int _activeWorkers;
+    private int _busyWorkers;
+    private readonly int _idleTimeoutMs;
 
+    private const int DefaultIdleTimeoutMs = 5_000;
     private const int MaxPathCacheEntries = 512;
 
     private volatile Dictionary<uint, List<string>> _servicesByPid = new();
@@ -43,21 +49,27 @@ public sealed class ProcessMetadataCache : IDisposable
     private int _serviceRefreshRunning;
     private volatile bool _disposed;
 
-    public ProcessMetadataCache() : this(2048, null, static () => Environment.TickCount64) { }
+    public ProcessMetadataCache() : this(2048, null, static () => Environment.TickCount64, DefaultIdleTimeoutMs) { }
 
-    internal ProcessMetadataCache(int capacity, Func<uint, long, ProcessMeta?>? resolve, Func<long> now)
+    internal ProcessMetadataCache(int capacity, Func<uint, long, ProcessMeta?>? resolve, Func<long> now, int idleTimeoutMs = DefaultIdleTimeoutMs)
     {
         _resolve = resolve ?? ((pid, created) => ResolveProcessMeta(new ProcKey(pid, created)));
         _now = now;
+        _idleTimeoutMs = Math.Max(50, idleTimeoutMs);
         // DropWrite reports success even when the item was discarded. Wait + TryWrite
         // reports rejection immediately, without making the scanner wait for space.
         _channel = Channel.CreateBounded<ProcKey>(capacity);
-        var token = _cts.Token;
-        _workers = new Task[2];
-        for (int i = 0; i < _workers.Length; i++)
-        {
-            _workers[i] = Task.Run(() => WorkerLoopAsync(token));
-        }
+    }
+
+    internal int ActiveWorkerCount
+    {
+        get { lock (_workerLock) return _activeWorkers; }
+    }
+
+    public ProcessMeta? TryGetCached(uint pid, long createTime)
+    {
+        if (pid <= 4 || _disposed) return null;
+        return _procCache.TryGetValue(new ProcKey(pid, createTime), out var meta) ? meta : null;
     }
 
     public ProcessMeta? GetOrSchedule(uint pid, long createTime)
@@ -79,7 +91,26 @@ public sealed class ProcessMetadataCache : IDisposable
         // A previous worker may have completed between the first lookup and our claim.
         if (_procCache.TryGetValue(key, out meta) || !_channel.Writer.TryWrite(key))
             _pendingOrRetryAt.TryRemove(key, out _);
+        else
+            EnsureWorkerStarted();
         return meta;
+    }
+
+    private void EnsureWorkerStarted()
+    {
+        lock (_workerLock)
+        {
+            if (_disposed) return;
+            if (_activeWorkers == 0 ||
+                (_activeWorkers < 2 && (Volatile.Read(ref _busyWorkers) >= _activeWorkers || _channel.Reader.Count > 16)))
+            {
+                _activeWorkers++;
+                int workerId = ++_nextWorkerId;
+                CancellationToken ct = _cts.Token;
+                Task workerTask = Task.Run(() => WorkerLoopAsync(ct, workerId));
+                _activeWorkerTasks[workerId] = workerTask;
+            }
+        }
     }
 
     public int CachedCount => _procCache.Count;
@@ -570,34 +601,80 @@ public sealed class ProcessMetadataCache : IDisposable
         return result;
     }
 
-    private async Task WorkerLoopAsync(CancellationToken ct)
+    private async Task WorkerLoopAsync(CancellationToken ct, int workerId)
     {
+        bool unregistered = false;
         try
         {
-            await foreach (var key in _channel.Reader.ReadAllAsync(ct))
+            while (!ct.IsCancellationRequested)
             {
-                if (ct.IsCancellationRequested) break;
-                ProcessMeta? meta = null;
-                try
+                while (_channel.Reader.TryRead(out var key))
                 {
-                    meta = _resolve(key.Pid, key.CreateTime);
+                    if (ct.IsCancellationRequested) return;
+                    ProcessMeta? meta = null;
+                    Interlocked.Increment(ref _busyWorkers);
+                    try
+                    {
+                        meta = _resolve(key.Pid, key.CreateTime);
+                    }
+                    catch
+                    {
+                        // Same cooldown as a transient read failure.
+                    }
+                    finally
+                    {
+                        Interlocked.Decrement(ref _busyWorkers);
+                    }
+                    if (ct.IsCancellationRequested) return;
+                    if (meta == null)
+                        _pendingOrRetryAt[key] = _now() + FailureCooldownMs;
+                    else
+                    {
+                        _procCache[key] = meta;
+                        _pendingOrRetryAt.TryRemove(key, out _);
+                    }
                 }
-                catch
+
+                bool hasMore;
+                using (var idleCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
                 {
-                    // Same cooldown as a transient read failure.
+                    idleCts.CancelAfter(_idleTimeoutMs);
+                    try
+                    {
+                        hasMore = await _channel.Reader.WaitToReadAsync(idleCts.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        if (ct.IsCancellationRequested) return;
+                        lock (_workerLock)
+                        {
+                            if (!_disposed && _channel.Reader.TryPeek(out _))
+                                continue;
+                            // Decrement and remove atomically inside the same lock as TryPeek
+                            // so EnsureWorkerStarted() can never observe an exiting worker as alive.
+                            _activeWorkers = Math.Max(0, _activeWorkers - 1);
+                            _activeWorkerTasks.Remove(workerId);
+                            unregistered = true;
+                            return;
+                        }
+                    }
                 }
-                if (ct.IsCancellationRequested) break;
-                if (meta == null)
-                    _pendingOrRetryAt[key] = _now() + FailureCooldownMs;
-                else
-                {
-                    _procCache[key] = meta;
-                    _pendingOrRetryAt.TryRemove(key, out _);
-                }
+                if (!hasMore) return;
             }
         }
         catch (OperationCanceledException)
         {
+        }
+        finally
+        {
+            if (!unregistered)
+            {
+                lock (_workerLock)
+                {
+                    _activeWorkers = Math.Max(0, _activeWorkers - 1);
+                    _activeWorkerTasks.Remove(workerId);
+                }
+            }
         }
     }
 
@@ -778,11 +855,16 @@ public sealed class ProcessMetadataCache : IDisposable
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
-        _channel.Writer.TryComplete();
-        _cts.Cancel();
-        try { Task.WaitAll(_workers, 500); } catch { }
+        Task[] tasks;
+        lock (_workerLock)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _channel.Writer.TryComplete();
+            _cts.Cancel();
+            tasks = _activeWorkerTasks.Values.ToArray();
+        }
+        try { if (tasks.Length > 0) Task.WaitAll(tasks, 500); } catch { }
         _cts.Dispose();
     }
 }

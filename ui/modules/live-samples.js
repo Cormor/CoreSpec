@@ -15,21 +15,58 @@
       packageTempC: full.packageTempC, tempSource: full.tempSource };
   }
 
+  function mergePhysicalDisksWithDetails(rates, details) {
+    // Never resurrect stale physical-disk rates from an older full projection when the current frame cleared them (null/[]).
+    if (!rates || !rates.length || !details?.length) return rates === undefined ? details : rates;
+    if (rates.length === details.length && rates.every((row, i) => {
+      const old = details[i];
+      return row.diskIndex === old.diskIndex && row.model === old.model && row.totalGb === old.totalGb &&
+        row.freeGb === old.freeGb && row.tempC === old.tempC && row.tempStatus === old.tempStatus &&
+        row.tempWarningC === old.tempWarningC && row.tempCriticalC === old.tempCriticalC;
+    })) return rates;
+    const byIdx = new Map();
+    for (const row of rates) byIdx.set(row.diskIndex, row);
+    const out = [];
+    for (const detail of details) {
+      const newer = byIdx.get(detail.diskIndex);
+      if (!newer) continue;
+      byIdx.delete(detail.diskIndex);
+      const volume = newer.totalGb > 0 ? newer : detail;
+      const sensor = newer.tempC != null || newer.tempStatus === 'elevation_required' ? newer : detail;
+      const model = newer.model || detail.model || '';
+      out.push({ ...newer, model, totalGb: volume.totalGb, freeGb: volume.freeGb,
+        tempC: sensor.tempC, tempStatus: sensor.tempStatus,
+        tempWarningC: sensor.tempWarningC, tempCriticalC: sensor.tempCriticalC });
+    }
+    for (const row of byIdx.values()) out.push(row);
+    return out;
+  }
+
   function diskWithDetails(current, full) {
     if (!current || !full) return full || current;
     // Keep the newest drive membership and counters. A late full projection
     // can supply missing metadata, never a removed drive or a stale rate.
     const rates = current.drives;
     const details = full.drives;
-    if (!rates || !rates.length || !details?.length) return { ...full, ...current };
+    const physicalDisks = mergePhysicalDisksWithDetails(current.physicalDisks, full.physicalDisks);
+    if (!rates || !rates.length || !details?.length) {
+      return physicalDisks !== current.physicalDisks
+        ? { ...full, ...current, physicalDisks }
+        : { ...full, ...current };
+    }
     // Both lanes usually carry the same hardware cache. In that case keep
     // the existing array and avoid allocating a map and per-drive copies.
     if (rates.length === details.length && rates.every((row, i) => {
       const old = details[i];
       return row.name === old.name && row.label === old.label && row.totalGb === old.totalGb &&
         row.freeGb === old.freeGb && row.tempC === old.tempC && row.tempStatus === old.tempStatus &&
-        row.tempWarningC === old.tempWarningC && row.tempCriticalC === old.tempCriticalC;
-    })) return { ...full, ...current };
+        row.tempWarningC === old.tempWarningC && row.tempCriticalC === old.tempCriticalC &&
+        row.physicalDiskIndex === old.physicalDiskIndex && row.physicalDiskName === old.physicalDiskName;
+    })) {
+      return physicalDisks !== current.physicalDisks
+        ? { ...full, ...current, physicalDisks }
+        : { ...full, ...current };
+    }
     const byName = new Map();
     for (const row of rates) byName.set(row.name, row);
     const drives = [];
@@ -41,10 +78,12 @@
       const sensor = newer.tempC != null || newer.tempStatus === 'elevation_required' ? newer : detail;
       drives.push({ ...newer, label: volume.label, totalGb: volume.totalGb,
         freeGb: volume.freeGb, tempC: sensor.tempC, tempStatus: sensor.tempStatus,
-        tempWarningC: sensor.tempWarningC, tempCriticalC: sensor.tempCriticalC });
+        tempWarningC: sensor.tempWarningC, tempCriticalC: sensor.tempCriticalC,
+        physicalDiskIndex: newer.physicalDiskIndex ?? detail.physicalDiskIndex ?? null,
+        physicalDiskName: newer.physicalDiskName || detail.physicalDiskName || '' });
     }
     for (const row of byName.values()) drives.push(row);
-    return { ...full, ...current, drives };
+    return { ...full, ...current, drives, physicalDisks };
   }
 
   function memoryWithProcessStats(current, full) {
@@ -240,7 +279,7 @@
       };
       if (supply) {
         this.detailSeq = seq;
-        merged.disk = { ...previous.disk, drives: snap.disk?.drives || [] };
+        merged.disk = { ...previous.disk, drives: snap.disk?.drives || [], physicalDisks: snap.disk?.physicalDisks };
         merged.network = { ...merged.network, adapters: snap.network?.adapters || [] };
       }
       if (snap.network?.perProcessNetStatus === 'active') this.projectRates(merged);

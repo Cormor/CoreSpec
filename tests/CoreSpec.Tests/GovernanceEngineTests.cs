@@ -487,7 +487,7 @@ public sealed partial class GovernanceEngineTests : IDisposable
         _config.Rules.Add(Rule("keep") with { KeepRunning = true, KeepRunningPath = Exe });
         _config.WatchdogRules.Add(Watch("restart"));
         if (conflict == "terminate") _config.WatchdogRules.Add(Watch("terminate"));
-        else _config.Rules.Add(Rule("other") with { MatchMode = "wildcard", Pattern = "Core*.exe",
+        else _config.Rules.Insert(0, Rule("other") with { MatchMode = "wildcard", Pattern = "Core*.exe",
             Disallowed = conflict == "ban", MaxInstances = conflict == "max" ? 1 : null });
         var rows = new[] { Row(), Row(102, 43) };
         Frame(rows: rows);
@@ -495,8 +495,16 @@ public sealed partial class GovernanceEngineTests : IDisposable
         Frame(1, rows: Array.Empty<ProcessEntry>());
         Assert.NotEmpty(_os.Trace);
         Assert.All(_os.Trace, action => Assert.Equal("terminate", action));
-        Assert.Equal(new[] { "keep", "restart" }, _log.Query("Conflict")
-            .Where(e => e.Outcome == "CONFLICT_SUPPRESSED").Select(e => e.RuleId).OrderBy(x => x));
+        if (conflict == "terminate")
+        {
+            Assert.Equal(new[] { "keep", "restart" }, _log.Query("Conflict")
+                .Where(e => e.Outcome == "CONFLICT_SUPPRESSED").Select(e => e.RuleId).OrderBy(x => x));
+        }
+        else
+        {
+            // Under First-Match Wins, higher-priority ban/max wins and prevents lower KeepRunning from launching
+            Assert.DoesNotContain(_os.Trace, action => action.StartsWith("launch:", StringComparison.Ordinal));
+        }
     }
 
     [Fact]

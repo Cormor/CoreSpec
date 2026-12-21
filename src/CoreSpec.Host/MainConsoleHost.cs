@@ -22,7 +22,7 @@ public sealed partial class MainConsoleHost
 {
     public const string VirtualHost = "corespec.localhost";
     public const string VirtualOrigin = "https://corespec.localhost";
-    public const string AppVersion = "2.6.3";
+    public const string AppVersion = "2.7.0";
     private const string StrictCsp =
         "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; frame-ancestors 'none'";
 
@@ -65,6 +65,10 @@ public sealed partial class MainConsoleHost
 
     private ConsoleWindowForm? _form;
     private WebView2? _webView;
+    private ConsoleLoadingOverlayForm? _loadingOverlay;
+    private Form? _loadingOverlayHost;
+    private EventHandler? _loadingOverlaySyncHandler;
+    private System.Windows.Forms.Timer? _loadingOverlayFallbackTimer;
     private CoreWebView2Environment? _env;
     private uint _browserPid;
     private bool _browserHardwareAccel;
@@ -89,6 +93,13 @@ public sealed partial class MainConsoleHost
     private OffscreenTargetProcess? _verificationTarget;
     private Point? _offscreenOrigin;
     private string? _offscreenWebViewUserDataDir;
+
+    private int _heapCompactInFlight;
+    private long _lastHeapCompactTickMs;
+    private const long HeapCompactCooldownMs = 120_000;
+    private const long HeapCompactCommittedFloorBytes = 48L * 1024 * 1024;
+    private const long HeapCompactFragThresholdBytes = 12L * 1024 * 1024;
+    private const long HeapCompactSizeThresholdBytes = 48L * 1024 * 1024;
 
     private readonly object _workspaceLock = new();
     private PendingWorkspacePatch? _pendingWorkspacePatch;
@@ -351,6 +362,7 @@ public sealed partial class MainConsoleHost
                     _form.BackColor = pal.Canvas;
                 if (_webView != null && !_webView.IsDisposed)
                     _webView.DefaultBackgroundColor = pal.Canvas;
+                _loadingOverlay?.ApplyPalette(pal);
             }
             catch
             {
@@ -633,6 +645,7 @@ public sealed partial class MainConsoleHost
                 PostRawJsonToUi(json, generation, revision, timelineUnchanged ? null : snap.TimelineVersion, live: slot);
                 if (IsGovernanceObservationActive)
                     PushGovernanceObservationFromFrame(frame, force: false);
+                ScheduleHeapCompaction(force: false);
             }
             catch
             {
@@ -647,7 +660,9 @@ public sealed partial class MainConsoleHost
     // Both push lanes omit only device rows. Keep aggregates, connection
     // details and inspector focus intact, without mutating the captured frame.
     private static (DiskTelemetry, NetworkTelemetry) OverviewDevices(DiskTelemetry disk, NetworkTelemetry network) =>
-        (disk.Drives.Count == 0 ? disk : disk with { Drives = Array.Empty<DiskDriveTelemetry>() },
+        (disk.Drives.Count == 0 && disk.PhysicalDisks == null
+            ? disk
+            : disk with { Drives = Array.Empty<DiskDriveTelemetry>(), PhysicalDisks = null },
          network.Adapters.Count == 0 ? network : network with { Adapters = Array.Empty<NetworkAdapterTelemetry>() });
 
     internal static TelemetrySnapshot SlimLiveSnapshot(
@@ -666,6 +681,12 @@ public sealed partial class MainConsoleHost
 
         ArgumentNullException.ThrowIfNull(visibleCols);
         var (diskOut, netOut) = OverviewDevices(snap.Disk, snap.Network);
+        if (netOut.Connections.Count > 0 &&
+            ((string.IsNullOrEmpty(filterSnap.SelectedKey) && netOut.Focus == null) ||
+             netOut.Focus is { Connections: not null }))
+        {
+            netOut = netOut with { Connections = Array.Empty<NetworkConnectionEntry>() };
+        }
 
         bool keepExePath = visibleCols.Contains("exePath");
         bool keepPublisher = visibleCols.Contains("publisher");
@@ -792,6 +813,7 @@ public sealed partial class MainConsoleHost
             if (_state != L2LifecycleState.Active) return;
 
             StopBrowserDelivery();
+            DismissLoadingOverlay();
             _windowMinimized = false;
             CaptureFormGeometry(debouncePersist: false);
             // WinForms inherits visibility from the parent. Hiding the form
@@ -826,6 +848,7 @@ public sealed partial class MainConsoleHost
             bool retain = plan.Reason is "retain" or "timed";
             if (retain && !_generation.Failed && _webView is { IsDisposed: false })
             {
+                SetMemoryTarget(_webView, CoreWebView2MemoryUsageTargetLevel.Low);
                 try
                 {
                     if (_webView.CoreWebView2 is { } core)
@@ -849,9 +872,13 @@ public sealed partial class MainConsoleHost
             {
                 await DisposeWebViewLockedAsync();
             }
-            else if (plan.Seconds > 0)
+            else
             {
-                StartIdleTimer(plan.Seconds);
+                ScheduleHeapCompaction(force: true);
+                if (plan.Seconds > 0)
+                {
+                    StartIdleTimer(plan.Seconds);
+                }
             }
         }
         finally
@@ -905,6 +932,7 @@ public sealed partial class MainConsoleHost
         _forceClosing = true;
         _suspension = null;
         StopBrowserDelivery();
+        DismissLoadingOverlay();
         _windowMinimized = false;
         CancelIdleTimer();
         CaptureFormGeometry(debouncePersist: false);
@@ -1015,23 +1043,6 @@ public sealed partial class MainConsoleHost
             string effectiveTheme = SystemThemeHelper.ResolveEffectiveTheme(settings);
             var pal = DesignTokenPaletteLoader.Load(_assets, settings.Palette, effectiveTheme, settings.A11y);
 
-            _browserHardwareAccel = settings.HardwareGpuAccel;
-            string browserArgs = BuildWebViewBrowserArguments(_browserHardwareAccel);
-
-            string userDataDir = _offscreenWebViewUserDataDir ?? AppPaths.GetWebView2UserDataDir(_engine.IsElevated);
-            Directory.CreateDirectory(userDataDir);
-            var envOpts = new CoreWebView2EnvironmentOptions(browserArgs)
-            {
-                EnableTrackingPrevention = false,
-                AreBrowserExtensionsEnabled = false
-            };
-            var environment = await CoreWebView2Environment.CreateAsync(null, userDataDir, envOpts);
-            if (_forceClosing) return;
-            _env = environment;
-
-            _browserExitTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _env.BrowserProcessExited += OnBrowserProcessExited;
-
             var initialPoint = _offscreenOrigin ?? Cursor.Position;
             double dpiScale = GetTargetDpiScale(initialPoint);
             var wa = Screen.FromPoint(initialPoint).WorkingArea;
@@ -1107,14 +1118,38 @@ public sealed partial class MainConsoleHost
                 HandleFormResizeState();
             };
 
+            ShowFormRespectingMode();
+            if (!_offscreenNoActivate)
+            {
+                AttachLoadingOverlay(_form, pal, settings.ReducedMotion);
+                UpdateLoadingOverlayStatus("正在初始化界面运行环境…");
+            }
+
+            _browserHardwareAccel = settings.HardwareGpuAccel;
+            string browserArgs = BuildWebViewBrowserArguments(_browserHardwareAccel);
+
+            string userDataDir = _offscreenWebViewUserDataDir ?? AppPaths.GetWebView2UserDataDir(_engine.IsElevated);
+            Directory.CreateDirectory(userDataDir);
+            var envOpts = new CoreWebView2EnvironmentOptions(browserArgs)
+            {
+                EnableTrackingPrevention = false,
+                AreBrowserExtensionsEnabled = false
+            };
+            var environment = await CoreWebView2Environment.CreateAsync(null, userDataDir, envOpts);
+            if (_forceClosing || _form == null || _form.IsDisposed) return;
+            _env = environment;
+
+            _browserExitTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _env.BrowserProcessExited += OnBrowserProcessExited;
+
+            UpdateLoadingOverlayStatus("正在启动主控台引擎…");
             _webView = new WebView2
             {
                 Dock = DockStyle.Fill,
                 DefaultBackgroundColor = pal.Canvas
             };
             _form.Controls.Add(_webView);
-
-            ShowFormRespectingMode();
+            _loadingOverlay?.SyncToHost(_form);
 
             await _webView.EnsureCoreWebView2Async(_env);
             if (_forceClosing) return;
@@ -1149,9 +1184,15 @@ public sealed partial class MainConsoleHost
                     throw new InvalidOperationException("主控台浏览器在离屏验收初始化期间退出。");
             }
 
+            UpdateLoadingOverlayStatus("正在加载监控面板与实时遥测…");
             core.AddWebResourceRequestedFilter(VirtualOrigin + "/*", CoreWebView2WebResourceContext.All);
             core.WebResourceRequested += OnWebResourceRequested;
             core.NavigationStarting += OnNavigationStarting;
+            core.NavigationCompleted += (_, _) =>
+            {
+                if (!ReferenceEquals(generation, _generation)) return;
+                StartLoadingOverlayFallbackTimer();
+            };
             core.NewWindowRequested += (_, e) => { e.Handled = true; };
             core.WebMessageReceived += (sender, e) =>
             {
@@ -1181,6 +1222,7 @@ public sealed partial class MainConsoleHost
         catch (Exception ex)
         {
             StopBrowserDelivery();
+            DismissLoadingOverlay();
             _engine.SetTier1Active(false);
             _engine.SetNetworkFocus(null, 0);
             SetHardwareViewState(false);
@@ -1257,6 +1299,26 @@ public sealed partial class MainConsoleHost
         Uri.TryCreate(address, UriKind.Absolute, out var uri) && IsEmbeddedOrigin(uri) &&
         uri.AbsolutePath is "/" or "/index.html";
 
+    internal static string PatchInitialHtmlTheme(string html, AppSettings? settings, string? effectiveTheme, Color canvasColor)
+    {
+        if (string.IsNullOrEmpty(html)) return html;
+        string palette = string.Equals(settings?.Palette?.Trim(), "gold", StringComparison.OrdinalIgnoreCase)
+            ? "gold" : "telemetry";
+        string theme = string.Equals(effectiveTheme?.Trim(), "light", StringComparison.OrdinalIgnoreCase)
+            ? "light" : "dark";
+        if (palette == "gold" && theme == "light") palette = "telemetry";
+        string a11y = string.Equals(settings?.A11y?.Trim(), "color-vision", StringComparison.OrdinalIgnoreCase)
+            ? "color-vision" : "standard";
+        string rmAttr = settings?.ReducedMotion == true ? " data-lx-reduced-motion=\"1\"" : "";
+        string bgHex = $"#{canvasColor.R:X2}{canvasColor.G:X2}{canvasColor.B:X2}";
+        string replacement = $"<html lang=\"zh-CN\" data-palette=\"{palette}\" data-theme=\"{theme}\" data-a11y=\"{a11y}\"{rmAttr} style=\"background:{bgHex}\">";
+        int start = html.IndexOf("<html", StringComparison.OrdinalIgnoreCase);
+        if (start < 0) return html;
+        int end = html.IndexOf('>', start);
+        if (end < 0) return html;
+        return string.Concat(html.AsSpan(0, start), replacement, html.AsSpan(end + 1));
+    }
+
     private void OnWebResourceRequested(object? sender, CoreWebView2WebResourceRequestedEventArgs e)
     {
         if (_env == null) return;
@@ -1270,8 +1332,21 @@ public sealed partial class MainConsoleHost
 
         if (_assets.TryOpenStream(rel, out Stream? stream, out string contentType) && stream != null)
         {
+            Stream responseStream = stream;
+            if (string.Equals(rel, "index.html", StringComparison.OrdinalIgnoreCase))
+            {
+                using (stream)
+                using (var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true))
+                {
+                    var settings = _settingsStore.Load();
+                    string effTheme = SystemThemeHelper.ResolveEffectiveTheme(settings);
+                    var pal = DesignTokenPaletteLoader.Load(_assets, settings.Palette, effTheme, settings.A11y);
+                    string patched = PatchInitialHtmlTheme(reader.ReadToEnd(), settings, effTheme, pal.Canvas);
+                    responseStream = new MemoryStream(Encoding.UTF8.GetBytes(patched), writable: false);
+                }
+            }
             string headers = $"Content-Type: {contentType}\r\nContent-Security-Policy: {StrictCsp}\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store";
-            e.Response = _env.CreateWebResourceResponse(stream, 200, "OK", headers);
+            e.Response = _env.CreateWebResourceResponse(responseStream, 200, "OK", headers);
         }
         else
         {
@@ -1331,7 +1406,7 @@ public sealed partial class MainConsoleHost
                 _session.Changed += () =>
                 {
                     PushGovernanceState();
-                    NotifyGovernanceObservationChanged(force: false);
+                    NotifyGovernanceObservationChanged(force: true);
                 };
                 _session.ObservationInvalidated += NotifyGovernanceObservationSampled;
             }
@@ -2154,6 +2229,7 @@ public sealed partial class MainConsoleHost
                 _engine.SetNetworkFocus(null, 0);
                 SetHardwareViewState(false);
                 if (_form is not { IsDisposed: false, Visible: true } form) return;
+                DismissLoadingOverlay();
                 if (_webView != null)
                 {
                     try { _webView.Dispose(); } catch { }
@@ -2211,6 +2287,7 @@ public sealed partial class MainConsoleHost
     {
         _suspension = null;
         StopBrowserDelivery();
+        DismissLoadingOverlay();
         _windowMinimized = false;
         CancelIdleTimer();
         CaptureFormGeometry(debouncePersist: false);
@@ -2258,7 +2335,44 @@ public sealed partial class MainConsoleHost
         _browserPid = 0;
         _engine.SetOwnedWebViewBrowserPid(0);
         _state = L2LifecycleState.Unloaded;
+        // Compact LOH once after tearing down WebView2/large JSON message strings so pages return to the OS.
+        ScheduleHeapCompaction(force: true);
         _logger.Info("WebView2", $"Released controller for browserPid={pidToWait}; host state=Unloaded.");
+    }
+
+    private void ScheduleHeapCompaction(bool force)
+    {
+        if (_forceClosing) return;
+        long now = Environment.TickCount64;
+        long last = Volatile.Read(ref _lastHeapCompactTickMs);
+        long minInterval = force ? 15_000 : HeapCompactCooldownMs;
+        if (last != 0 && now - last < minInterval) return;
+
+        var info = GC.GetGCMemoryInfo();
+        bool shouldCompact = force
+            ? info.TotalCommittedBytes >= HeapCompactCommittedFloorBytes || info.FragmentedBytes >= 8L * 1024 * 1024
+            : info.TotalCommittedBytes >= HeapCompactCommittedFloorBytes &&
+              (info.FragmentedBytes >= HeapCompactFragThresholdBytes || info.HeapSizeBytes >= HeapCompactSizeThresholdBytes);
+        if (!shouldCompact) return;
+        if (Interlocked.CompareExchange(ref _heapCompactInFlight, 1, 0) != 0) return;
+        Volatile.Write(ref _lastHeapCompactTickMs, now);
+
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                System.Runtime.GCSettings.LargeObjectHeapCompactionMode =
+                    System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+                GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+            }
+            catch
+            {
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _heapCompactInFlight, 0);
+            }
+        });
     }
 
     private async Task WaitForBrowserExitLockedAsync(uint pidOverride = 0)
@@ -2338,6 +2452,291 @@ public sealed partial class MainConsoleHost
         if (obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(prop, out var el) && el.ValueKind == JsonValueKind.String)
             return el.GetString() ?? "";
         return "";
+    }
+
+    internal void AttachLoadingOverlay(Form form, NativeThemePalette pal, bool reducedMotion)
+    {
+        DismissLoadingOverlay();
+        if (form.IsDisposed) return;
+        bool allowMotion = !reducedMotion && FlyoutMotion.SystemAllowsMotion();
+        var overlay = new ConsoleLoadingOverlayForm(pal, allowMotion);
+        EventHandler sync = (_, _) => overlay.SyncToHost(form);
+        _loadingOverlay = overlay;
+        _loadingOverlayHost = form;
+        _loadingOverlaySyncHandler = sync;
+        form.Move += sync;
+        form.Resize += sync;
+        form.SizeChanged += sync;
+        form.VisibleChanged += sync;
+        overlay.SyncToHost(form);
+    }
+
+    internal void UpdateLoadingOverlayStatus(string text) => _loadingOverlay?.UpdateStatus(text);
+
+    private void StartLoadingOverlayFallbackTimer()
+    {
+        if (_loadingOverlay == null) return;
+        try
+        {
+            _loadingOverlayFallbackTimer?.Stop();
+            _loadingOverlayFallbackTimer?.Dispose();
+        }
+        catch { }
+        var timer = new System.Windows.Forms.Timer { Interval = 1200 };
+        timer.Tick += (_, _) => DismissLoadingOverlay();
+        _loadingOverlayFallbackTimer = timer;
+        timer.Start();
+    }
+
+    internal void DismissLoadingOverlay()
+    {
+        if (_loadingOverlayFallbackTimer != null)
+        {
+            try
+            {
+                _loadingOverlayFallbackTimer.Stop();
+                _loadingOverlayFallbackTimer.Dispose();
+            }
+            catch { }
+            _loadingOverlayFallbackTimer = null;
+        }
+        if (_loadingOverlayHost != null && _loadingOverlaySyncHandler != null)
+        {
+            try
+            {
+                _loadingOverlayHost.Move -= _loadingOverlaySyncHandler;
+                _loadingOverlayHost.Resize -= _loadingOverlaySyncHandler;
+                _loadingOverlayHost.SizeChanged -= _loadingOverlaySyncHandler;
+                _loadingOverlayHost.VisibleChanged -= _loadingOverlaySyncHandler;
+            }
+            catch { }
+        }
+        _loadingOverlayHost = null;
+        _loadingOverlaySyncHandler = null;
+
+        if (_loadingOverlay != null)
+        {
+            var overlay = _loadingOverlay;
+            _loadingOverlay = null;
+            try
+            {
+                if (!overlay.IsDisposed)
+                {
+                    overlay.Hide();
+                    overlay.Dispose();
+                }
+            }
+            catch { }
+        }
+    }
+
+    /// <summary>
+    /// Borderless, non-activating owned window positioned above WebView2/Chrome_WidgetWin_0
+    /// (zero DirectComposition airspace bleed-through, zero focus theft).
+    /// </summary>
+    internal sealed class ConsoleLoadingOverlayForm : Form
+    {
+        private NativeThemePalette _palette;
+        private string _statusText = "正在初始化界面运行环境…";
+        private readonly bool _allowMotion;
+        private readonly System.Windows.Forms.Timer? _animTimer;
+        private float _phase;
+        internal bool IsAnimationTimerActive => _animTimer?.Enabled == true;
+        internal string StatusText => _statusText;
+
+        public ConsoleLoadingOverlayForm(NativeThemePalette palette, bool allowMotion)
+        {
+            _palette = palette;
+            _allowMotion = allowMotion;
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            DoubleBuffered = true;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
+            BackColor = palette.Canvas;
+            Text = "CoreSpecLoading";
+
+            if (allowMotion)
+            {
+                _animTimer = new System.Windows.Forms.Timer { Interval = 33 };
+                _animTimer.Tick += (_, _) =>
+                {
+                    _phase = (_phase + 0.032f) % 1f;
+                    if (Visible && !IsDisposed) Invalidate();
+                };
+            }
+        }
+
+        protected override bool ShowWithoutActivation => true;
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ExStyle |= NativeConstants.WS_EX_NOACTIVATE | NativeConstants.WS_EX_TOOLWINDOW;
+                return cp;
+            }
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == NativeConstants.WM_MOUSEACTIVATE)
+            {
+                m.Result = (IntPtr)NativeConstants.MA_NOACTIVATE;
+                return;
+            }
+            base.WndProc(ref m);
+        }
+
+        public void ApplyPalette(NativeThemePalette palette)
+        {
+            _palette = palette;
+            if (!IsDisposed)
+            {
+                BackColor = palette.Canvas;
+                Invalidate();
+            }
+        }
+
+        public void UpdateStatus(string text)
+        {
+            string next = string.IsNullOrWhiteSpace(text) ? "" : text;
+            if (_statusText == next) return;
+            _statusText = next;
+            if (!IsDisposed && Visible) Invalidate();
+        }
+
+        public void SyncToHost(Form host)
+        {
+            if (IsDisposed) return;
+            if (host.IsDisposed || !host.Visible || host.WindowState == FormWindowState.Minimized)
+            {
+                if (Visible) Hide();
+                _animTimer?.Stop();
+                return;
+            }
+            var client = host.ClientSize;
+            if (client.Width <= 0 || client.Height <= 0)
+            {
+                if (Visible) Hide();
+                _animTimer?.Stop();
+                return;
+            }
+            var origin = host.PointToScreen(Point.Empty);
+            var target = new Rectangle(origin, client);
+            if (Bounds != target) Bounds = target;
+            if (!Visible)
+            {
+                Show(host);
+                Invalidate();
+            }
+            if (_allowMotion && _animTimer != null && !_animTimer.Enabled)
+                _animTimer.Start();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            var g = e.Graphics;
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+
+            float scale = Math.Max(1f, DeviceDpi / 96f);
+            float w = ClientSize.Width;
+            float h = ClientSize.Height;
+            var pal = _palette;
+
+            using var bg = new SolidBrush(pal.Canvas);
+            g.FillRectangle(bg, 0, 0, w, h);
+
+            float cardW = Math.Min(w - 32f * scale, 320f * scale);
+            float cardH = 148f * scale;
+            float cx = w * 0.5f;
+            float cy = h * 0.5f;
+            var card = new RectangleF(cx - cardW * 0.5f, cy - cardH * 0.5f, cardW, cardH);
+
+            using (var cardPath = CreateRoundRect(card, 12f * scale))
+            using (var cardBg = new SolidBrush(pal.Surface))
+            using (var cardPen = new Pen(pal.Border, Math.Max(1f, scale)))
+            {
+                g.FillPath(cardBg, cardPath);
+                g.DrawPath(cardPen, cardPath);
+            }
+
+            // Minimal CoreSpec hexagon emblem
+            float hexR = 16f * scale;
+            float hexY = card.Top + 34f * scale;
+            var pts = new PointF[6];
+            for (int i = 0; i < 6; i++)
+            {
+                double a = (Math.PI / 3.0) * i - Math.PI / 2.0;
+                pts[i] = new PointF(cx + (float)(Math.Cos(a) * hexR), hexY + (float)(Math.Sin(a) * hexR));
+            }
+            using (var hexPen = new Pen(pal.Accent, 2f * scale))
+            using (var dotBrush = new SolidBrush(pal.Accent))
+            {
+                g.DrawPolygon(hexPen, pts);
+                float dotR = 3.5f * scale;
+                g.FillEllipse(dotBrush, cx - dotR, hexY - dotR, dotR * 2f, dotR * 2f);
+            }
+
+            using var titleFont = new Font("Microsoft YaHei UI", 14f * scale, FontStyle.Bold, GraphicsUnit.Pixel);
+            using var subFont = new Font("Microsoft YaHei UI", 12f * scale, FontStyle.Regular, GraphicsUnit.Pixel);
+            using var titleBrush = new SolidBrush(pal.Text);
+            using var subBrush = new SolidBrush(pal.TextMuted);
+            using var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter };
+
+            g.DrawString("核鉴 · CoreSpec", titleFont, titleBrush,
+                new RectangleF(card.Left + 16f * scale, card.Top + 58f * scale, card.Width - 32f * scale, 22f * scale), sf);
+            g.DrawString(_statusText, subFont, subBrush,
+                new RectangleF(card.Left + 16f * scale, card.Top + 84f * scale, card.Width - 32f * scale, 20f * scale), sf);
+
+            // Indeterminate horizontal bar (static centered segment when reduced motion)
+            float barW = Math.Min(card.Width - 56f * scale, 220f * scale);
+            float barH = Math.Max(3f, 3.5f * scale);
+            var track = new RectangleF(cx - barW * 0.5f, card.Top + 118f * scale, barW, barH);
+            using (var trackPath = CreateRoundRect(track, barH * 0.5f))
+            using (var trackBrush = new SolidBrush(pal.DataTrack))
+            {
+                g.FillPath(trackBrush, trackPath);
+                float segW = barW * 0.34f;
+                float segX = _allowMotion
+                    ? track.Left + (barW - segW) * (0.5f - 0.5f * (float)Math.Cos(_phase * Math.PI * 2f))
+                    : track.Left + (barW - segW) * 0.5f;
+                var seg = new RectangleF(segX, track.Top, segW, barH);
+                using var segPath = CreateRoundRect(seg, barH * 0.5f);
+                using var segBrush = new SolidBrush(pal.Accent);
+                g.FillPath(segBrush, segPath);
+            }
+        }
+
+        private static System.Drawing.Drawing2D.GraphicsPath CreateRoundRect(RectangleF r, float radius)
+        {
+            var path = new System.Drawing.Drawing2D.GraphicsPath();
+            float d = Math.Min(radius * 2f, Math.Min(r.Width, r.Height));
+            if (d <= 0.1f)
+            {
+                path.AddRectangle(r);
+                return path;
+            }
+            path.AddArc(r.X, r.Y, d, d, 180, 90);
+            path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            path.CloseFigure();
+            return path;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && _animTimer != null)
+            {
+                _animTimer.Stop();
+                _animTimer.Dispose();
+            }
+            base.Dispose(disposing);
+        }
     }
 
     private sealed class ConsoleWindowForm : Form

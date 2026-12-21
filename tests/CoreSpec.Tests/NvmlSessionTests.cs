@@ -98,4 +98,62 @@ public sealed class NvmlSessionTests
         Assert.True(await sampler.WaitForResourcesReleasedAsync());
         Assert.Equal(0, sampler.SampledFrames);
     }
+
+    [Fact]
+    public void UnprivilegedWorkerCheck_PreservesIsStandardProcessContract()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        bool standard = NvmlSession.IsStandardProcess();
+        bool unprivileged = NvmlSession.IsUnprivilegedWorkerProcess();
+        if (standard)
+            Assert.True(unprivileged);
+        Assert.False(NvmlSession.IsRestrictedMediumToken(IntPtr.Zero));
+    }
+
+    [Fact]
+    public void RestrictedMediumToken_CreatedFromCurrentToken_PassesAllFourChecks()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        if (!Advapi32Api.OpenProcessToken(
+                Kernel32Api.GetCurrentProcess(),
+                NativeConstants.TOKEN_DUPLICATE | NativeConstants.TOKEN_ASSIGN_PRIMARY |
+                NativeConstants.TOKEN_QUERY | NativeConstants.TOKEN_ADJUST_DEFAULT |
+                NativeConstants.TOKEN_ADJUST_SESSIONID,
+                out IntPtr hSelf))
+            return;
+
+        IntPtr hRestricted = IntPtr.Zero;
+        try
+        {
+            unsafe
+            {
+                byte* adminSid = stackalloc byte[68];
+                uint adminSize = 68;
+                Assert.True(Advapi32Api.CreateWellKnownSid(NativeConstants.WinBuiltinAdministratorsSid, IntPtr.Zero, (IntPtr)adminSid, ref adminSize));
+                var disable = new SID_AND_ATTRIBUTES { Sid = (IntPtr)adminSid, Attributes = 0 };
+                Assert.True(Advapi32Api.CreateRestrictedToken(
+                    hSelf, NativeConstants.DISABLE_MAX_PRIVILEGE, 1, ref disable, 0, IntPtr.Zero, 0, IntPtr.Zero, out hRestricted));
+
+                byte* mediumSid = stackalloc byte[68];
+                uint mediumSize = 68;
+                Assert.True(Advapi32Api.CreateWellKnownSid(NativeConstants.WinMediumLabelSid, IntPtr.Zero, (IntPtr)mediumSid, ref mediumSize));
+                uint tmlLen = (uint)System.Runtime.InteropServices.Marshal.SizeOf<TOKEN_MANDATORY_LABEL>() +
+                              Advapi32Api.GetLengthSid((IntPtr)mediumSid);
+                byte* tmlBuf = stackalloc byte[(int)tmlLen];
+                var tml = (TOKEN_MANDATORY_LABEL*)tmlBuf;
+                tml->Label.Sid = (IntPtr)mediumSid;
+                tml->Label.Attributes = NativeConstants.SE_GROUP_INTEGRITY;
+                Assert.True(Advapi32Api.SetTokenInformation(hRestricted, NativeConstants.TokenIntegrityLevel, (IntPtr)tmlBuf, tmlLen));
+
+                Assert.True(NvmlSession.IsRestrictedMediumToken(hRestricted));
+                // Unrestricted original token must NOT pass restricted check when elevated or missing TokenHasRestrictions.
+                Assert.False(NvmlSession.IsRestrictedMediumToken(hSelf));
+            }
+        }
+        finally
+        {
+            if (hRestricted != IntPtr.Zero) Kernel32Api.CloseHandle(hRestricted);
+            Kernel32Api.CloseHandle(hSelf);
+        }
+    }
 }

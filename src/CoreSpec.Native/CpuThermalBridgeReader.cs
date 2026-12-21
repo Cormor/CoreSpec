@@ -8,7 +8,7 @@ namespace CoreSpec.Native;
 public sealed record CpuThermalSnapshot(
     double? PackageTempC,
     IReadOnlyDictionary<int, double> CoreTempsC,
-    string TempSource, // "hwinfo" | "acpi_zone" | "unavailable"
+    string TempSource, // "hwinfo" | "afterburner" | "acpi_zone" | "unavailable"
     IReadOnlyDictionary<string, double>? ClusterCoreTempsC = null)
 {
     public static readonly CpuThermalSnapshot Unavailable =
@@ -91,7 +91,8 @@ public sealed class AcpiStaticThermalFilter
 /// Zero-driver read-only CPU temperature bridge.
 /// NEVER loads WinRing0 or any kernel driver.
 /// Priority 1: Read-only Global\HWiNFO_SENS_SM2 shared memory (Pack=1, VirtualQuery bounds-checked, dynamic stride).
-/// Priority 2: On-demand PDH \Thermal Zone Information(*) with 5-sample static-dummy anti-fake-temp filter
+/// Priority 2: Read-only MSI Afterburner MAHMSharedMemory v2 shared memory (Pack=1, VirtualQuery bounds-checked, dynamic stride).
+/// Priority 3: On-demand PDH \Thermal Zone Information(*) with 5-sample static-dummy anti-fake-temp filter
 ///             (populates PackageTempC only as "acpi_zone", NEVER spoofs per-core CoreSample.TempC).
 /// Strictly gated by Hardware View activation and cleared on Reset().
 /// </summary>
@@ -99,6 +100,9 @@ public sealed unsafe class CpuThermalBridgeReader : IDisposable
 {
     public const uint HWiNfoSignature = 0x53695748u; // "HWiS"
     public const string HWiNfoMappingName = @"Global\HWiNFO_SENS_SM2";
+    public const uint AfterburnerSignature = 0x4D41484Du; // "MAHM"
+    public const uint AfterburnerMinVersion = 0x00020000u;
+    public const string AfterburnerMappingName = "MAHMSharedMemory";
     public const long DefaultThrottleMs = 1000;
 
     private static readonly Regex CoreNumberRegex = new(
@@ -107,6 +111,10 @@ public sealed unsafe class CpuThermalBridgeReader : IDisposable
 
     private static readonly Regex HybridCoreRegex = new(
         @"(?:^|\b)([PE])-?Core\s*#?\s*(\d+)\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex AfterburnerCoreTempRegex = new(
+        @"^CPU(\d+)\s+temperature$",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private readonly object _lock = new();
@@ -136,9 +144,13 @@ public sealed unsafe class CpuThermalBridgeReader : IDisposable
                 return _cached;
             }
 
-            CpuThermalSnapshot next = TryReadHWiNfo(out var hwSnapshot)
-                ? hwSnapshot
-                : ReadAcpiThermalZonesLocked();
+            CpuThermalSnapshot next;
+            if (TryReadHWiNfo(out var hwSnapshot))
+                next = hwSnapshot;
+            else if (TryReadAfterburner(out var abSnapshot))
+                next = abSnapshot;
+            else
+                next = ReadAcpiThermalZonesLocked();
 
             _cached = next;
             _lastSampleTickMs = now;
@@ -200,6 +212,144 @@ public sealed unsafe class CpuThermalBridgeReader : IDisposable
         {
             Kernel32Api.CloseHandle(hMap);
         }
+    }
+
+    private static bool TryReadAfterburner(out CpuThermalSnapshot snapshot)
+    {
+        snapshot = CpuThermalSnapshot.Unavailable;
+
+        IntPtr hMap = Kernel32Api.OpenFileMappingW(NativeConstants.FILE_MAP_READ, false, AfterburnerMappingName);
+        if (hMap == IntPtr.Zero)
+            return false;
+
+        try
+        {
+            IntPtr view = Kernel32Api.MapViewOfFile(hMap, NativeConstants.FILE_MAP_READ, 0, 0, UIntPtr.Zero);
+            if (view == IntPtr.Zero)
+                return false;
+
+            try
+            {
+                nuint vqRes = Kernel32Api.VirtualQuery(
+                    view,
+                    out var mbi,
+                    (nuint)sizeof(MEMORY_BASIC_INFORMATION));
+                if (vqRes == 0 || mbi.RegionSize == 0)
+                    return false;
+
+                ulong regionSize = mbi.RegionSize;
+                if (TryParseAfterburnerBuffer((byte*)view, regionSize, out double? pkgTemp, out var coreTemps) &&
+                    (pkgTemp.HasValue || coreTemps.Count > 0))
+                {
+                    snapshot = new CpuThermalSnapshot(pkgTemp, coreTemps, "afterburner");
+                    return true;
+                }
+
+                return false;
+            }
+            finally
+            {
+                Kernel32Api.UnmapViewOfFile(view);
+            }
+        }
+        finally
+        {
+            Kernel32Api.CloseHandle(hMap);
+        }
+    }
+
+    /// <summary>
+    /// Pure bounds-checked MSI Afterburner MAHMSharedMemory v2 parser suitable for direct unit testing.
+    /// Uses overflow-safe 64-bit arithmetic and steps strictly by dwEntrySize.
+    /// </summary>
+    public static bool TryParseAfterburnerSharedMemory(
+        ReadOnlySpan<byte> buffer,
+        out double? packageTempC,
+        out Dictionary<int, double> coreTempsC)
+    {
+        packageTempC = null;
+        coreTempsC = new Dictionary<int, double>();
+
+        if (buffer.IsEmpty)
+            return false;
+
+        fixed (byte* ptr = buffer)
+        {
+            return TryParseAfterburnerBuffer(ptr, (ulong)buffer.Length, out packageTempC, out coreTempsC);
+        }
+    }
+
+    private static bool TryParseAfterburnerBuffer(
+        byte* basePtr,
+        ulong regionSize,
+        out double? packageTempC,
+        out Dictionary<int, double> coreTempsC)
+    {
+        packageTempC = null;
+        coreTempsC = new Dictionary<int, double>();
+
+        ulong minHeaderSize = (ulong)sizeof(MAHM_SHARED_MEMORY_HEADER);
+        ulong minEntrySize = (ulong)sizeof(MAHM_SHARED_MEMORY_ENTRY);
+        if (basePtr == null || regionSize < minHeaderSize)
+            return false;
+
+        var header = *(MAHM_SHARED_MEMORY_HEADER*)basePtr;
+        if (header.dwSignature != AfterburnerSignature)
+            return false;
+        if (header.dwVersion < AfterburnerMinVersion)
+            return false;
+
+        ulong headerSize = header.dwHeaderSize;
+        ulong entryStride = header.dwEntrySize;
+        ulong numEntries = header.dwNumEntries;
+
+        if (headerSize < minHeaderSize || headerSize > regionSize)
+            return false;
+        if (entryStride < minEntrySize || entryStride > 65536UL)
+            return false;
+        if (numEntries == 0 || numEntries > 4096UL)
+            return false;
+        if (entryStride > (regionSize - headerSize) / numEntries)
+            return false;
+
+        for (ulong i = 0; i < numEntries; i++)
+        {
+            byte* entryPtr = basePtr + headerSize + i * entryStride;
+            var entry = *(MAHM_SHARED_MEMORY_ENTRY*)entryPtr;
+
+            float rawData = entry.data;
+            if (!float.IsFinite(rawData) || rawData >= 1e30f)
+                continue;
+
+            string name = DecodeFixedCString(entry.szSrcName, 260);
+            if (string.IsNullOrEmpty(name))
+                continue;
+
+            string units = DecodeFixedCString(entry.szSrcUnits, 260);
+            double tempC = units.Contains('F', StringComparison.OrdinalIgnoreCase)
+                ? (rawData - 32.0) * 5.0 / 9.0
+                : rawData;
+
+            if (!double.IsFinite(tempC) || tempC < -20.0 || tempC > 130.0)
+                continue;
+
+            double rounded = Math.Round(tempC, 1);
+            if (name.Equals("CPU temperature", StringComparison.OrdinalIgnoreCase))
+            {
+                packageTempC = rounded;
+                continue;
+            }
+
+            var cm = AfterburnerCoreTempRegex.Match(name);
+            if (cm.Success &&
+                int.TryParse(cm.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int oneBased) &&
+                oneBased >= 1)
+            {
+                coreTempsC[oneBased - 1] = rounded;
+            }
+        }
+
+        return packageTempC.HasValue || coreTempsC.Count > 0;
     }
 
     /// <summary>

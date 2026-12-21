@@ -12,7 +12,7 @@
   <link rel="stylesheet" href="guide.css">
 </head>
 <body>
-  <div class="app-shell" id="appShell" data-stream-mode="live">
+  <div class="app-shell" id="appShell" data-stream-mode="live" data-boot-state="loading">
     <!-- Top Header Bar (48px) -->
     <header class="topbar">
       <div class="brand-group">
@@ -170,7 +170,7 @@
                 <div class="card-head-top">
                   <div class="card-title">
                     <span>CPU 核心负载</span>
-                    <span class="tag info mono" id="cpuEquivTag">-- 核</span>
+                    <span class="tag info mono" id="cpuEquivTag">—</span>
                   </div>
                   <div class="card-head-actions">
                     <div class="seg-group" id="coreClusterSeg" role="group" aria-label="核心筛选">
@@ -183,11 +183,15 @@
                 </div>
                 <div class="kpi-inline">
                   <span class="kpi-big mono" id="kpiCpuTime">—</span>
-                  <span class="kpi-meta mono" id="kpiCpuSub">效用 --% · 用户 --% · 内核 --% · DPC --%</span>
+                  <span class="kpi-meta mono" id="kpiCpuSub">正在读取处理器采样…</span>
                 </div>
               </div>
               <div class="viz-canvas-wrap" id="core3dWrap">
                 <canvas id="canvasCore3D" tabindex="0" role="slider" aria-label="浏览逻辑核心，方向键移动，回车切换候选进程" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0"></canvas>
+                <div class="viz-boot-skeleton" aria-hidden="true">
+                  <span class="lx-skeleton viz-boot-bar"></span>
+                  <span class="viz-boot-label">正在采集核心负载…</span>
+                </div>
               </div>
             </div>
 
@@ -211,6 +215,10 @@
               </div>
               <button class="viz-canvas-wrap memory-open" type="button" id="memChamberWrap" aria-label="查看内存与虚拟提交详情">
                 <canvas id="canvasMemChamber" aria-hidden="true"></canvas>
+                <div class="viz-boot-skeleton" aria-hidden="true">
+                  <span class="lx-skeleton viz-boot-bar"></span>
+                  <span class="viz-boot-label">正在读取内存信息…</span>
+                </div>
               </button>
             </div>
 
@@ -220,7 +228,7 @@
                 <div class="card-head">
                   <div class="card-title">
                     <span>磁盘读写</span>
-                    <span class="card-sub mono" id="kpiDiskMini">-- MiB/s</span>
+                    <span class="card-sub mono" id="kpiDiskMini">—</span>
                   </div>
                   <div class="card-head-actions">
                     <div class="seg-group" id="overviewHeaderModeSeg" role="group" aria-label="顶部仪表区密度">
@@ -232,6 +240,9 @@
                 </div>
                 <div class="viz-canvas-wrap" id="diskScopeWrap">
                   <canvas id="canvasDiskScope"></canvas>
+                  <div class="viz-boot-skeleton viz-boot-skeleton--compact" aria-hidden="true">
+                    <span class="lx-skeleton viz-boot-bar"></span>
+                  </div>
                 </div>
               </div>
 
@@ -242,6 +253,9 @@
                 </div>
                 <div class="viz-canvas-wrap" id="netSpecWrap">
                   <canvas id="canvasNetSpec"></canvas>
+                  <div class="viz-boot-skeleton viz-boot-skeleton--compact" aria-hidden="true">
+                    <span class="lx-skeleton viz-boot-bar"></span>
+                  </div>
                 </div>
               </div>
             </div>
@@ -282,7 +296,7 @@
                     </svg>
                     <span>磁盘</span>
                   </span>
-                  <span class="collapsed-metric-val mono" id="collapsedDiskVal">-- MiB/s</span>
+                  <span class="collapsed-metric-val mono" id="collapsedDiskVal">—</span>
                 </span>
                 <span class="lx-meter-track"><span class="lx-meter-fill" id="collapsedDiskFill" style="transform:scaleX(0)"></span></span>
               </button>
@@ -391,7 +405,24 @@
               </table>
               <div class="table-empty-state" id="procEmptyState" hidden>
                 <div id="procEmptyMessage">没有匹配的进程</div>
-                <button type="button" class="tool-btn" id="btnClearProcFilters">清除筛选</button>
+                <div class="table-empty-hint" id="procEmptyHint" hidden></div>
+                <div class="table-empty-actions">
+                  <button type="button" class="tool-btn" id="btnKeepCoreOnly" hidden></button>
+                  <button type="button" class="tool-btn" id="btnClearProcFilters">清除筛选</button>
+                </div>
+              </div>
+            </div>
+            <div class="table-loading-overlay" id="procLoadingOverlay" role="status" aria-live="polite">
+              <div class="table-loading-label">正在初始化进程与遥测数据…</div>
+              <div class="table-loading-rows" aria-hidden="true">
+                <div class="table-loading-row"><span class="lx-skeleton"></span><span class="lx-skeleton"></span><span class="lx-skeleton"></span><span class="lx-skeleton"></span></div>
+                <div class="table-loading-row"><span class="lx-skeleton"></span><span class="lx-skeleton"></span><span class="lx-skeleton"></span><span class="lx-skeleton"></span></div>
+                <div class="table-loading-row"><span class="lx-skeleton"></span><span class="lx-skeleton"></span><span class="lx-skeleton"></span><span class="lx-skeleton"></span></div>
+                <div class="table-loading-row"><span class="lx-skeleton"></span><span class="lx-skeleton"></span><span class="lx-skeleton"></span><span class="lx-skeleton"></span></div>
+                <div class="table-loading-row"><span class="lx-skeleton"></span><span class="lx-skeleton"></span><span class="lx-skeleton"></span><span class="lx-skeleton"></span></div>
+                <div class="table-loading-row"><span class="lx-skeleton"></span><span class="lx-skeleton"></span><span class="lx-skeleton"></span><span class="lx-skeleton"></span></div>
+                <div class="table-loading-row"><span class="lx-skeleton"></span><span class="lx-skeleton"></span><span class="lx-skeleton"></span><span class="lx-skeleton"></span></div>
+                <div class="table-loading-row"><span class="lx-skeleton"></span><span class="lx-skeleton"></span><span class="lx-skeleton"></span><span class="lx-skeleton"></span></div>
               </div>
             </div>
             <div class="table-footer-bar" id="procFooterBar">
@@ -476,9 +507,15 @@
 
           <div class="card hw-panel hw-panel-table" data-hw-panel="disk">
             <div class="card-head">
-              <div class="card-title">磁盘读写与延迟</div>
-              <div class="card-head-actions">
+              <div class="hw-disk-head-left">
+                <div class="card-title">磁盘读写与延迟</div>
                 <span class="card-sub mono" id="hwDiskCount">—</span>
+              </div>
+              <div class="card-head-actions">
+                <div class="lx-segments--compact hw-disk-view-seg" id="hwDiskViewModeSeg" role="radiogroup" aria-label="磁盘显示模式" data-lx-component="C20">
+                  <button type="button" data-segment="physical" data-disk-mode="physical" aria-pressed="true">按物理盘</button>
+                  <button type="button" data-segment="logical" data-disk-mode="logical" aria-pressed="false">按盘符</button>
+                </div>
                 <button type="button" class="tool-btn hw-detail-jump" data-hw-jump="disk">全表 →</button>
                 <button type="button" class="tool-btn" id="btnHwDisksColConfig">列配置</button>
               </div>
@@ -712,6 +749,16 @@
                   <tbody id="startupTableBody"></tbody>
                 </table>
               </div>
+              <div class="table-loading-overlay" id="startupLoadingOverlay" role="status" aria-live="polite" hidden>
+                <div class="table-loading-label">正在读取开机启动项…</div>
+                <div class="table-loading-rows" aria-hidden="true">
+                  <div class="table-loading-row"><span class="lx-skeleton"></span><span class="lx-skeleton"></span><span class="lx-skeleton"></span><span class="lx-skeleton"></span></div>
+                  <div class="table-loading-row"><span class="lx-skeleton"></span><span class="lx-skeleton"></span><span class="lx-skeleton"></span><span class="lx-skeleton"></span></div>
+                  <div class="table-loading-row"><span class="lx-skeleton"></span><span class="lx-skeleton"></span><span class="lx-skeleton"></span><span class="lx-skeleton"></span></div>
+                  <div class="table-loading-row"><span class="lx-skeleton"></span><span class="lx-skeleton"></span><span class="lx-skeleton"></span><span class="lx-skeleton"></span></div>
+                  <div class="table-loading-row"><span class="lx-skeleton"></span><span class="lx-skeleton"></span><span class="lx-skeleton"></span><span class="lx-skeleton"></span></div>
+                </div>
+              </div>
               <div class="table-footer-bar" id="startupFooterBar">
                 <span class="table-footer-summary mono" id="startupFooterSummary">0 项启动项</span>
               </div>
@@ -750,6 +797,16 @@
                   <button type="button" class="tool-btn" id="btnClearServiceFilters">清除筛选</button>
                 </div>
               </div>
+              <div class="table-loading-overlay" id="serviceLoadingOverlay" role="status" aria-live="polite" hidden>
+                <div class="table-loading-label">正在读取系统服务…</div>
+                <div class="table-loading-rows" aria-hidden="true">
+                  <div class="table-loading-row"><span class="lx-skeleton"></span><span class="lx-skeleton"></span><span class="lx-skeleton"></span><span class="lx-skeleton"></span></div>
+                  <div class="table-loading-row"><span class="lx-skeleton"></span><span class="lx-skeleton"></span><span class="lx-skeleton"></span><span class="lx-skeleton"></span></div>
+                  <div class="table-loading-row"><span class="lx-skeleton"></span><span class="lx-skeleton"></span><span class="lx-skeleton"></span><span class="lx-skeleton"></span></div>
+                  <div class="table-loading-row"><span class="lx-skeleton"></span><span class="lx-skeleton"></span><span class="lx-skeleton"></span><span class="lx-skeleton"></span></div>
+                  <div class="table-loading-row"><span class="lx-skeleton"></span><span class="lx-skeleton"></span><span class="lx-skeleton"></span><span class="lx-skeleton"></span></div>
+                </div>
+              </div>
               <div class="table-footer-bar" id="serviceFooterBar">
                 <span class="table-footer-summary mono" id="serviceFooterSummary">0 项服务</span>
               </div>
@@ -766,10 +823,9 @@
                 <span>治理引擎总开关</span><span class="lx-switch__track" aria-hidden="true"></span>
               </button>
               <span class="gov-state-badge" id="govMasterStateBadge">待机</span>
-              <span class="card-sub">总开关即时生效；下方三项子引擎变更经右侧统一应用</span>
+              <button type="button" class="tool-btn" id="govBackupsBtn" title="查看自动滚动备份并可逆回滚">历史快照</button>
             </div>
             <div class="gov-sticky-bar__tools">
-              <button type="button" class="tool-btn" id="govBackupsBtn" title="查看自动滚动备份并可逆回滚">历史快照</button>
               <div class="gov-sticky-bar__right" id="govDraftActions">
                 <span class="gov-dirty-status" id="govDirtyStatus" data-dirty="false">已保存</span>
                 <button type="button" class="tool-btn" id="govReset" disabled>放弃修改</button>
@@ -799,8 +855,14 @@
             <section class="card" id="govPower"></section>
           </div>
           <section class="card" id="gov-rules" role="tabpanel" hidden>
-            <div class="gov-tools">
+            <div class="gov-tools gov-rules-toolbar">
               <input class="lx-input" id="govRuleSearch" type="search" placeholder="搜索目标、备注或命中进程名/路径" aria-label="搜索永久规则">
+              <div class="gov-toggle" id="govRecalibrateRow">
+                <button type="button" id="govRecalibrate" class="lx-button lx-switch" role="switch" aria-checked="false" data-lx-component="C19" disabled>
+                  <span>运行中校准亲和性</span><span class="lx-switch__track" aria-hidden="true"></span>
+                </button>
+              </div>
+              <button type="button" class="tool-btn" id="govPresetsBtn">推荐规则库</button>
               <button type="button" class="tool-btn primary" data-new-rule="Rule">+ 新建进程规则</button>
             </div>
             <div class="gov-filter-bar" id="govRuleFilters">
@@ -808,19 +870,12 @@
               <div class="gov-filter-selects">
                 <div id="govRuleModeFilter" class="lx-select-host gov-filter-select"></div>
                 <div id="govRuleStateFilter" class="lx-select-host gov-filter-select"></div>
+                <span id="govRulePriorityTip" class="gov-priority-tip" aria-label="优先级说明"></span>
               </div>
             </div>
             <div class="gov-filter-status" id="govRuleFilterStatus" role="status" hidden></div>
-            <div class="card-sub">同一进程命中多条规则时，「优先级」数字小（靠前）的调度设置优先生效；可拖动行或用 ↑ ↓ 调整，新建具体规则会自动排在底部 * 兜底规则之前。</div>
-            <div class="gov-rule-options" id="govRuleOptions">
-              <div class="gov-toggle" id="govRecalibrateRow">
-                <button type="button" id="govRecalibrate" class="lx-button lx-switch" role="switch" aria-checked="false" data-lx-component="C19" disabled>
-                  <span>运行中校准亲和性</span><span class="lx-switch__track" aria-hidden="true"></span>
-                </button>
-              </div>
-              <div class="lx-status gov-admin-note" id="govAdminNote" data-tone="info" role="note" data-lx-component="C08">
-                <span>核鉴以管理员身份运行时，永久规则及自动治理也会调整你以管理员运行的程序（含带反作弊的游戏），后果请自行判断。规则文件位于用户目录，其他普通权限程序改写它，同样可能让核鉴调整、结束或挂起你的管理员进程。<span id="govAdminSkip">当前未以管理员运行，管理员进程会被跳过。</span></span>
-              </div>
+            <div class="lx-status gov-admin-note" id="govAdminNote" data-tone="info" role="note" tabindex="0" title="点击展开或收起完整权限风险说明" data-lx-component="C08">
+              <span class="gov-admin-note__text">核鉴以管理员身份运行时，永久规则及自动治理也会调整你以管理员运行的程序（开启「强制启用」的规则可含其他用户/SYSTEM 进程及系统服务，含带反作弊的游戏），后果请自行判断。规则文件位于用户目录，其他普通权限程序改写它，同样可能让核鉴调整、结束或挂起这些进程。<span id="govAdminSkip">当前未以管理员运行，管理员或跨账户进程会被跳过。</span></span>
             </div>
             <div class="table-scroll lx-table-scroll" id="govRulesScroll">
               <table class="proc-table lx-table lx-table--sticky lx-table--compact" id="govRulesTable" data-table-id="govRules" aria-label="永久进程规则">
@@ -861,7 +916,10 @@
                 <tbody id="govLogsBody"></tbody>
               </table>
             </div>
-            <div class="card-sub" id="govLogCount"></div>
+            <div class="gov-log-footer">
+              <div class="card-sub" id="govLogCount"></div>
+              <button type="button" class="tool-btn" id="govLogMoreBtn" hidden></button>
+            </div>
           </section>
           <form class="card" id="govEditor" hidden aria-label="规则编辑器"></form>
         </section>
@@ -913,6 +971,18 @@
               </span>
               <span class="setting-switch-ctrl">
                 <span class="setting-switch-state" id="gpuAccelStateLabel">已关闭</span>
+                <span class="lx-switch__track" aria-hidden="true"></span>
+              </span>
+            </button>
+
+            <!-- C19 LixingSwitch: 优先运行在能效核（E 核） -->
+            <button type="button" role="switch" class="lx-button lx-switch setting-switch-row" id="btnTogglePreferEfficiencyCores" aria-checked="true" data-lx-component="C19">
+              <span class="setting-switch-copy">
+                <span class="setting-title">优先运行在能效核（E 核）</span>
+                <span class="setting-desc" id="preferEfficiencyCoresDesc">混合架构 CPU 上默认将核鉴及子进程调度至 E 核，避免占用性能核（P 核）。</span>
+              </span>
+              <span class="setting-switch-ctrl">
+                <span class="setting-switch-state" id="preferEfficiencyCoresStateLabel">已开启</span>
                 <span class="lx-switch__track" aria-hidden="true"></span>
               </span>
             </button>
@@ -1123,7 +1193,7 @@
                 <p><strong>处理器</strong>　主读数是 CPU 忙碌时间占比。效用还考虑了频率变化，睿频时可能超过 100%。</p>
                 <p><strong>内存</strong>　进程的物理内存取私有工作集，虚拟提交是系统承诺提供的容量。提交 ≥500 MiB，且达到私有工作集的 3 倍或工作集为零时，标记高提交。它不等于内存泄漏。</p>
                 <p><strong>磁盘与网络</strong>　进程 I/O 不等同于磁盘访问。网卡总速率与进程非环回流量的统计范围不同。部分本机通信不经过环回接口计数，因此环回显示 0 不代表没有本机通信。单进程网速需要管理员权限和可用的跟踪通道。</p>
-                <p><strong>传感器</strong>　硬件页按需读取系统支持的存储温度、NVML 和可选的 HWiNFO 共享信息。不安装内核驱动；未采集的读数不是零。</p>
+                <p><strong>传感器</strong>　硬件页按需读取系统支持的存储温度、NVML 和可选的 HWiNFO / MSI Afterburner（<span class="mono">MAHMSharedMemory</span>）只读共享信息。不安装内核驱动；未采集的读数不是零。</p>
               </div>
               <div>
                 <p><span class="tag ok">◆ L0 普通应用</span> 可查看详情，按需调整优先级、核亲和性和效率模式，或挂起、恢复和结束。</p>
@@ -1247,7 +1317,7 @@
                   <div class="kv-val mono" id="diagRuntimeStats">—</div>
                 </div>
               </div>
-              <div><strong style="color:var(--text);">底层采样接口：</strong>CPU 时间片经 <span class="mono">NtQuerySystemInformation(8)</span> 采集，睿频效用经英文不变量 <span class="mono">PdhAddEnglishCounterW</span> 采集；进程快照经 <span class="mono">SYSTEM_PROCESS_INFORMATION</span> 获取；单进程网速由独立实时 ETW 会话（<span class="mono">Microsoft-Windows-Kernel-Network</span>）按连接精确归属；硬件页按需只读查询 <span class="mono">nvml.dll</span>、存储 <span class="mono">IOCTL_STORAGE_QUERY_PROPERTY</span> 与 <span class="mono">Global\HWiNFO_SENS_SM2</span>。</div>
+              <div><strong style="color:var(--text);">底层采样接口：</strong>CPU 时间片经 <span class="mono">NtQuerySystemInformation(8)</span> 采集，睿频效用经英文不变量 <span class="mono">PdhAddEnglishCounterW</span> 采集；进程快照经 <span class="mono">SYSTEM_PROCESS_INFORMATION</span> 获取；单进程网速由独立实时 ETW 会话（<span class="mono">Microsoft-Windows-Kernel-Network</span>）按连接精确归属；硬件页按需只读查询 <span class="mono">nvml.dll</span>、存储 <span class="mono">IOCTL_STORAGE_QUERY_PROPERTY</span>、<span class="mono">Global\HWiNFO_SENS_SM2</span> 与 <span class="mono">MAHMSharedMemory</span>。</div>
               <div><strong style="color:var(--text);">安全校验机制：</strong>单句柄强绑定 <span class="mono">(PID, CreateTime)</span> 复核，阻止 PID 复用引发的误操作；所有界面资源经虚拟主机从程序集内嵌加载，无本地监听端口。</div>
               <button type="button" class="tool-btn" id="aboutCopyStats">复制诊断读数</button>
             </div>

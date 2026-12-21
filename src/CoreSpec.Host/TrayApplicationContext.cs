@@ -182,6 +182,7 @@ public sealed class TrayApplicationContext : ApplicationContext
     private readonly SingleInstanceManager _singleInstance;
     private readonly SynchronizationContext _uiSync;
     private readonly ElevationCoordinator _elevationCoord = new();
+    private readonly SelfSchedulerPolicy _schedulerPolicy;
 
     private AppSettings _settings;
     private string _effectiveTheme;
@@ -259,17 +260,22 @@ public sealed class TrayApplicationContext : ApplicationContext
         ElevatedHandoffSnapshot? handoffSnapshot = null,
         AutostartTakeoverSnapshot? takeoverSnapshot = null,
         bool autoElevateDeclined = false,
-        ProcessGovernanceEngine? governanceEngine = null)
+        ProcessGovernanceEngine? governanceEngine = null,
+        Action<Func<uint[]?>>? registerChildCpuSetsProvider = null)
     {
         _engine = engine;
         _processCtrl = processCtrl;
+        _settingsStore = settingsStore;
+        _settings = _settingsStore.Load();
+        _schedulerPolicy = new SelfSchedulerPolicy(engine.Topology, _settings.PreferEfficiencyCores, logger);
+        registerChildCpuSetsProvider?.Invoke(_schedulerPolicy.GetActiveChildCpuSetIds);
+        _schedulerPolicy.AttachEngine(engine);
         _governance = governanceEngine == null ? new GovernanceSession(engine, processCtrl)
             : GovernanceSession.ForInjectedEngine(engine, processCtrl, governanceEngine, settingsStore);
         _governance.Attach();
         _startupMgr = startupMgr;
         _serviceMgr = serviceMgr;
         _autoStartMgr = autoStartMgr;
-        _settingsStore = settingsStore;
         _assets = assets;
         _logger = logger;
         _singleInstance = singleInstance;
@@ -293,7 +299,6 @@ public sealed class TrayApplicationContext : ApplicationContext
         }
 
         _trayRefresh = new TrayRefreshQueue(_uiSync, RefreshTrayFromLatest);
-        _settings = _settingsStore.Load();
         TelemetryPreferences.Apply(_engine, _settings);
         if (handoffSnapshot?.WasPaused == true)
         {
@@ -402,8 +407,8 @@ public sealed class TrayApplicationContext : ApplicationContext
                 if (_exiting) return;
                 SyncGovernanceMenu();
                 _mainConsole?.PushGovernanceState();
-                // ConfigRevision incremented -> digest naturally differs; force:false deduplicates concurrent triggers.
-                _mainConsole?.NotifyGovernanceObservationChanged(force: false);
+                // Config/state mutation must bypass the periodic frame throttle so live observations never stall on stale ConfigRevision.
+                _mainConsole?.NotifyGovernanceObservationChanged(force: true);
             }, null);
         };
         _governance.ObservationInvalidated += () => _mainConsole?.NotifyGovernanceObservationSampled();
@@ -550,7 +555,66 @@ public sealed class TrayApplicationContext : ApplicationContext
         if (raw != null)
             _flyout.UpdateTelemetry(raw, SystemTelemetryEngine.GetTopProcessesForFlyout(raw, _flyout.ActiveSort));
 
+        TryDismissStartMenuIfForeground();
         _flyout.ShowNearTray(Cursor.Position);
+    }
+
+    private static readonly HashSet<string> ShellFlyoutExecutables = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "StartMenuExperienceHost.exe",
+        "SearchHost.exe",
+        "SearchApp.exe",
+        "ShellExperienceHost.exe"
+    };
+
+    /// <summary>
+    /// Politely dismisses Windows Start Menu / Search / ShellExperienceHost when the user explicitly
+    /// clicks the CoreSpec tray icon while one of those high-Z-order overlays is foreground.
+    /// Never steals focus from ordinary desktop applications or games.
+    /// </summary>
+    internal static unsafe void TryDismissStartMenuIfForeground()
+    {
+        try
+        {
+            IntPtr fg = User32Api.GetForegroundWindow();
+            if (fg == IntPtr.Zero) return;
+
+            _ = User32Api.GetWindowThreadProcessId(fg, out uint pid);
+            if (pid <= 4) return;
+
+            IntPtr hProc = Kernel32Api.OpenProcess(NativeConstants.PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+            if (hProc == IntPtr.Zero) return;
+
+            string? exeName = null;
+            try
+            {
+                const int bufLen = 512;
+                char* buf = stackalloc char[bufLen];
+                uint size = bufLen;
+                if (Kernel32Api.QueryFullProcessImageNameW(hProc, 0, buf, ref size) && size > 0 && size < bufLen)
+                {
+                    string fullPath = new string(buf, 0, (int)size);
+                    exeName = Path.GetFileName(fullPath);
+                }
+            }
+            finally
+            {
+                Kernel32Api.CloseHandle(hProc);
+            }
+
+            if (string.IsNullOrEmpty(exeName) || !ShellFlyoutExecutables.Contains(exeName))
+                return;
+
+            IntPtr trayWnd = User32Api.FindWindowW("Shell_TrayWnd", null);
+            if (trayWnd != IntPtr.Zero)
+            {
+                _ = User32Api.SetForegroundWindow(trayWnd);
+            }
+        }
+        catch
+        {
+            // Best-effort shell courtesy dismissal; never fail tray flyout open
+        }
     }
 
     private void TogglePause()
@@ -876,6 +940,8 @@ public sealed class TrayApplicationContext : ApplicationContext
         _settings = updated;
 
         _flyout.SetReducedMotion(updated.ReducedMotion);
+        if (prev.PreferEfficiencyCores != updated.PreferEfficiencyCores)
+            _schedulerPolicy.SetPreferEfficiencyCores(updated.PreferEfficiencyCores);
 
         bool visualChanged =
             !string.Equals(prev.Palette, _settings.Palette, StringComparison.OrdinalIgnoreCase) ||
@@ -998,6 +1064,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _notifyIcon.Dispose();
         _trayMenu.Dispose();
         _trayRenderer.Dispose();
+        _schedulerPolicy.Dispose();
         _engine.Dispose();
         _singleInstance.Dispose();
 
@@ -1039,7 +1106,8 @@ internal sealed class GovernanceSession
     // Real-time start events so permanent rules land before late-start locks (elevated only).
     private readonly EtwProcessStartCollector? _procStart;
     private string _procStartError = "";
-    public GovernanceConfig Config { get; private set; }
+    private volatile GovernanceConfig _config;
+    public GovernanceConfig Config { get => _config; private set => _config = value; }
     public GovernanceActionLog Log { get; }
     public IPowerPlanAdapter Power { get; }
     public ProcessGovernanceEngine Engine { get; }
@@ -1049,6 +1117,7 @@ internal sealed class GovernanceSession
     public event Action? ObservationInvalidated;
 
     public IReadOnlyList<GovernanceBackupInfo> ListBackups() => _store.ListBackups();
+    public int GetBackupCount() => _store.GetBackupCount();
 
     public GovernanceConfig RollbackBackup(string backupId)
     {
@@ -1064,8 +1133,8 @@ internal sealed class GovernanceSession
                 throw;
             }
             Config = restored;
-            _telemetry.SetGovernanceActive(restored.MasterEnabled);
             UpdateProcessStartChannel();
+            SyncTelemetryGovernanceDemand();
             Log.Record("Config", "", 0, "", "rollback", "SUCCESS", backupId);
             Changed?.Invoke();
             return restored;
@@ -1079,11 +1148,11 @@ internal sealed class GovernanceSession
     {
         _telemetry = telemetry;
         _store = store ?? new();
-        Config = config ?? _store.Load();
+        _config = config ?? _store.Load();
         Log = log ?? new();
         Power = power ?? new PowerPlanManager();
         // The S1 constructor recovers orphaned states before starting its single reader.
-        Engine = engine ?? new ProcessGovernanceEngine(controller, telemetry.Topology, Config, ledger, Log, Power);
+        Engine = engine ?? new ProcessGovernanceEngine(controller, telemetry.Topology, _config, ledger, Log, Power);
         Engine.EngineFrameProcessed += OnEngineFrameProcessed;
         if (Power is not ReadOnlyPlans && TokenPrivilegeHelper.IsCurrentProcessElevated())
         {
@@ -1092,22 +1161,45 @@ internal sealed class GovernanceSession
             _procStart = new EtwProcessStartCollector($"{EtwProcessStartCollector.DefaultSessionName}_{sid}");
             _procStart.ProcessStarted += Engine.OnProcessStarted;
             _procStart.UnexpectedlyStopped += () =>
+            {
+                SyncTelemetryGovernanceDemand();
                 Log.Record("Engine", "", 0, "", "process_start_channel", "FAILED", "进程启动事件通道意外中断；改用 2 秒轮询，保存规则或重启核鉴后重新开启");
+            };
         }
         if (engine != null && config == null)
         {
             var summary = engine.GetSummary();
-            Config.MasterEnabled = summary.MasterEnabled;
-            Config.ProBalance.Enabled = summary.ProBalanceEnabled;
+            _config.MasterEnabled = summary.MasterEnabled;
+            _config.ProBalance.Enabled = summary.ProBalanceEnabled;
         }
+    }
+
+    internal static int ComputeScanIntervalMs(GovernanceConfig cfg, bool procStartActive)
+    {
+        if (!cfg.MasterEnabled || !procStartActive) return 2000;
+        if (cfg.ProBalance.Enabled || cfg.SmartTrim.Enabled || cfg.PerformanceMode?.Enabled == true) return 2000;
+        if (cfg.CpuLimiterRules.Any(r => r.Enabled && !r.IsQuarantined)) return 2000;
+        if (cfg.WatchdogRules.Any(r => r.Enabled && !r.IsQuarantined)) return 2000;
+        if (cfg.Rules.Any(r => r.Enabled && !r.IsQuarantined &&
+                (r.Disallowed || r.MaxInstances > 0 || r.InstanceBalance || r.PerformanceMode || r.KeepRunning)))
+            return 2000;
+        return 3000;
+    }
+
+    private void SyncTelemetryGovernanceDemand()
+    {
+        var cfg = _config;
+        bool needsProbe = cfg.MasterEnabled && cfg.ProBalance.Enabled;
+        int intervalMs = ComputeScanIntervalMs(cfg, _procStart?.IsActive == true);
+        _telemetry.SetGovernanceActive(cfg.MasterEnabled, needsProbe, intervalMs);
     }
 
     public void Attach()
     {
         _telemetry.GovernanceSnapshotCaptured += Engine.OnSnapshotCaptured;
         _telemetry.SetGovernanceSummaryProvider(Engine.GetSummary);
-        _telemetry.SetGovernanceActive(Config.MasterEnabled);
         UpdateProcessStartChannel();
+        SyncTelemetryGovernanceDemand();
     }
 
     private void UpdateProcessStartChannel()
@@ -1144,8 +1236,8 @@ internal sealed class GovernanceSession
                 throw;
             }
             Config = saved;
-            _telemetry.SetGovernanceActive(saved.MasterEnabled);
             UpdateProcessStartChannel();
+            SyncTelemetryGovernanceDemand();
             Changed?.Invoke();
         }
     }

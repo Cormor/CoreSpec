@@ -113,6 +113,7 @@ public sealed class GovernanceStore
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     private readonly object _gate = new();
+    private int _cachedBackupCount = -1;
     private readonly string _path;
     private readonly string _backupDir;
     private long _revision;
@@ -233,14 +234,39 @@ public sealed class GovernanceStore
                 }
             }
 
-            return items
+            var resultList = items
                 .OrderByDescending(x => x.SortTime)
                 .ThenByDescending(x => x.Seq)
                 .ThenByDescending(x => x.Name, StringComparer.OrdinalIgnoreCase)
                 .Take(MaxBackupCount)
                 .Select(x => x.Info)
                 .ToArray();
+            _cachedBackupCount = resultList.Length;
+            return resultList;
         }
+    }
+
+    public int GetBackupCount()
+    {
+        lock (_gate)
+        {
+            if (_cachedBackupCount >= 0) return _cachedBackupCount;
+            _cachedBackupCount = CountBackupFilesLocked();
+            return _cachedBackupCount;
+        }
+    }
+
+    private int CountBackupFilesLocked()
+    {
+        if (!Directory.Exists(_backupDir) || HandoffStateStore.HasReparsePointInPath(_backupDir))
+            return 0;
+        int count = 0;
+        foreach (var file in Directory.EnumerateFiles(_backupDir, "governance.*.json", SearchOption.TopDirectoryOnly))
+        {
+            if (SafeBackupFileNameRegex.IsMatch(Path.GetFileName(file)))
+                count++;
+        }
+        return Math.Min(count, MaxBackupCount);
     }
 
     public GovernanceConfig RollbackBackup(string backupId)
@@ -302,6 +328,7 @@ public sealed class GovernanceStore
 
         GovernanceFile.CopyAtomic(_path, target);
         PruneBackupsLocked();
+        _cachedBackupCount = CountBackupFilesLocked();
     }
 
     private void PruneBackupsLocked()
@@ -421,8 +448,26 @@ public sealed class GovernanceStore
     private static int Duration(int seconds) => Math.Clamp(seconds, 1, 86_400);
     private static int Cooldown(int seconds) => Math.Clamp(seconds, 0, 86_400);
 
-    private static Dictionary<string, JsonElement>? CloneExt(Dictionary<string, JsonElement>? src) =>
-        src == null || src.Count == 0 ? null : new Dictionary<string, JsonElement>(src);
+    private static Dictionary<string, JsonElement>? CloneExt(Dictionary<string, JsonElement>? src)
+    {
+        if (src == null || src.Count == 0) return null;
+        Dictionary<string, JsonElement>? result = null;
+        foreach (var kv in src)
+        {
+            // Silently drop retired legacy keys (e.g. passThrough) on load, edit, quarantine, and save.
+            if (string.Equals(kv.Key, "passThrough", StringComparison.OrdinalIgnoreCase)) continue;
+            result ??= new Dictionary<string, JsonElement>(src.Count, StringComparer.Ordinal);
+            result[kv.Key] = kv.Value;
+        }
+        return result;
+    }
+
+    private static List<RuleMatchCondition> CloneExtraMatches(List<RuleMatchCondition>? src) =>
+        src == null || src.Count == 0
+            ? new List<RuleMatchCondition>()
+            : src.Where(x => x != null)
+                 .Select(x => new RuleMatchCondition(x.MatchMode ?? "name", x.Pattern ?? ""))
+                 .ToList();
 
     public static GovernanceConfig NormalizeAndValidate(GovernanceConfig config) =>
         NormalizeAndValidateInternal(config, tolerant: false, quarantinedSnapshot: null, out _);
@@ -525,31 +570,57 @@ public sealed class GovernanceStore
             ExtensionData = CloneExt(config.ExtensionData)
         };
 
-        bool NormalizeTarget(GovernanceRule rule, out Regex? compiledRegex)
+        bool NormalizeTarget(GovernanceRule rule, out List<Regex?> compiledRegexes)
         {
-            compiledRegex = null;
+            compiledRegexes = new List<Regex?>();
             rule.Id = rule.Id?.Trim() ?? "";
             if (rule.Id.Length is 0 or > 128 || rule.Id.Any(char.IsControl) || ids.Contains(rule.Id))
                 throw new ArgumentException("规则标识为空、过长或重复。");
 
+            if ((rule.ExtraMatches?.Count ?? 0) > GovernanceRuleMatcher.MaxExtraMatches)
+                throw new ArgumentException($"单条规则最多支持 {GovernanceRuleMatcher.MaxExtraMatches} 个附加匹配条件（合计 {GovernanceRuleMatcher.MaxExtraMatches + 1} 条）。");
+
             if (!GovernanceRuleMatcher.ValidatePattern(
                 rule.MatchMode, rule.Pattern,
                 out string normModeStr, out string normPat,
-                out string? err, out _, out _, out compiledRegex))
+                out string? err, out _, out _, out var primaryRegex))
             {
                 throw new ArgumentException(err ?? "进程匹配条件无效。");
             }
 
             rule.MatchMode = normModeStr;
             rule.Pattern = normPat;
-            rule.IsQuarantined = false;
-            rule.InvalidReason = null;
+            compiledRegexes.Add(primaryRegex);
 
             // Only literal name / path / wildcard can be statically classified as a protected image name.
             // dir / path_glob / regex can match both protected and valid targets; the engine checks real targets at runtime.
-            if (rule.MatchMode is "dir" or "path_glob" or "regex")
-                return false;
-            return IsProtectedName(rule.Pattern);
+            bool isProtected = normModeStr is not ("dir" or "path_glob" or "regex") && IsProtectedName(normPat);
+
+            var normalizedExtras = new List<RuleMatchCondition>();
+            if (rule.ExtraMatches is { Count: > 0 } extras)
+            {
+                foreach (var extra in extras)
+                {
+                    if (extra == null)
+                        throw new ArgumentException("附加匹配条件不能为空。");
+                    if (!GovernanceRuleMatcher.ValidatePattern(
+                        extra.MatchMode, extra.Pattern,
+                        out string emMode, out string emPat,
+                        out string? emErr, out _, out _, out var emRegex))
+                    {
+                        throw new ArgumentException(emErr ?? "附加匹配条件无效。");
+                    }
+                    normalizedExtras.Add(new RuleMatchCondition(emMode, emPat));
+                    compiledRegexes.Add(emRegex);
+                    if (emMode is not ("dir" or "path_glob" or "regex") && IsProtectedName(emPat))
+                        isProtected = true;
+                }
+            }
+            rule.ExtraMatches = normalizedExtras;
+            rule.IsQuarantined = false;
+            rule.InvalidReason = null;
+
+            return isProtected;
         }
 
         string EnsureUniqueQuarantinedId(string? rawId)
@@ -580,6 +651,7 @@ public sealed class GovernanceStore
             {
                 Id = id,
                 Enabled = false,
+                ExtraMatches = CloneExtraMatches(candidate.ExtraMatches),
                 IsQuarantined = true,
                 InvalidReason = orig.InvalidReason,
                 ExtensionData = CloneExt(candidate.ExtensionData ?? orig.ExtensionData)
@@ -608,13 +680,17 @@ public sealed class GovernanceStore
             }
             try
             {
-                var rule = original with { ExtensionData = CloneExt(original.ExtensionData) };
+                var rule = original with
+                {
+                    ExtraMatches = CloneExtraMatches(original.ExtraMatches),
+                    ExtensionData = CloneExt(original.ExtensionData)
+                };
                 if (rule.KeepRunning && rule.Disallowed)
                     throw new ArgumentException("同一规则不能同时禁止运行和保活。");
-                if (rule.PassThrough && (rule.Disallowed || rule.KeepRunning || rule.MaxInstances > 0))
-                    throw new ArgumentException("不干预放行规则不能与禁止运行、保活或实例上限同时启用。");
+                if (rule.ForceScope && GovernanceRuleMatcher.IsCatchAllRule(rule))
+                    throw new ArgumentException("全量兜底规则（如 *、*.*、**、.*）禁止开启强制启用。");
                 rule.Note = new string((rule.Note ?? "").Trim().Where(ch => !char.IsControl(ch)).Take(80).ToArray());
-                if (NormalizeTarget(rule, out var compiledRegex))
+                if (NormalizeTarget(rule, out var allRegexes))
                 {
                     ids.Add(rule.Id);
                     result.Rules.Add(new ProcessRule
@@ -622,20 +698,32 @@ public sealed class GovernanceStore
                         Id = rule.Id,
                         MatchMode = rule.MatchMode ?? "name",
                         Pattern = rule.Pattern ?? "",
+                        ExtraMatches = CloneExtraMatches(rule.ExtraMatches),
                         Enabled = false,
                         ExcludeFromProBalance = true,
                         ExtensionData = CloneExt(rule.ExtensionData)
                     });
                     continue;
                 }
+                if (rule.ForceScope && GovernanceRuleMatcher.IsCatchAllRule(rule))
+                    throw new ArgumentException("全量兜底规则（如 *、*.*、**、.*）禁止开启强制启用。");
                 if (rule.KeepRunning)
                 {
                     var path = FullExePath(rule.KeepRunningPath);
                     var file = Path.GetFileName(path);
                     var normPath = GovernanceRuleMatcher.NormalizePathForMatch(path);
-                    bool matches = GovernanceRuleMatcher.MatchDirect(
-                        rule.MatchMode ?? "", rule.Pattern ?? "", compiledRegex, file, path, normPath, out _, out bool timedOut);
-                    if (timedOut || !matches || IsProtectedName(file) || HandoffStateStore.HasReparsePointInPath(path))
+                    var allConds = rule.GetAllMatches().ToArray();
+                    bool matches = false;
+                    bool anyTimedOut = false;
+                    for (int ci = 0; ci < allConds.Length; ci++)
+                    {
+                        var rx = ci < allRegexes.Count ? allRegexes[ci] : null;
+                        bool hit = GovernanceRuleMatcher.MatchDirect(
+                            allConds[ci].MatchMode, allConds[ci].Pattern, rx, file, path, normPath, out _, out bool timedOut);
+                        if (timedOut) { anyTimedOut = true; continue; }
+                        if (hit) { matches = true; break; }
+                    }
+                    if (anyTimedOut || !matches || IsProtectedName(file) || HandoffStateStore.HasReparsePointInPath(path))
                         throw new ArgumentException("保活路径与目标不符、受保护或包含重解析点。");
                     rule.KeepRunningPath = path;
                 }
@@ -654,9 +742,10 @@ public sealed class GovernanceStore
                 if (rule.GpuPriority is int gp)
                 {
                     if (gp is < 0 or > 3) throw new ArgumentException("永久规则 GPU 优先级仅允许 0 至 3。");
-                    if (rule.MatchMode is not ("dir" or "path_glob" or "regex"))
+                    foreach (var (mMode, mPat) in rule.GetAllMatches())
                     {
-                        string targetFile = Path.GetFileName(rule.Pattern ?? "").TrimEnd(' ', '.');
+                        if (mMode is "dir" or "path_glob" or "regex") continue;
+                        string targetFile = Path.GetFileName(mPat ?? "").TrimEnd(' ', '.');
                         if (ProcessClassifier.IsGpuPriorityProtected(uint.MaxValue, targetFile))
                             throw new ArgumentException("受保护系统进程禁止设置永久 GPU 优先级规则。");
                     }
@@ -679,6 +768,7 @@ public sealed class GovernanceStore
                 {
                     Id = qId,
                     Enabled = false,
+                    ExtraMatches = CloneExtraMatches(original.ExtraMatches),
                     IsQuarantined = true,
                     InvalidReason = ex.Message,
                     ExtensionData = CloneExt(original.ExtensionData)
@@ -714,6 +804,7 @@ public sealed class GovernanceStore
                     CooldownSeconds = Cooldown(original.CooldownSeconds),
                     TargetMode = Choice(original.TargetMode, "ecore", "reduce_cores"),
                     ReduceCoresBy = Math.Clamp(original.ReduceCoresBy, 1, 63),
+                    ExtraMatches = CloneExtraMatches(original.ExtraMatches),
                     ExtensionData = CloneExt(original.ExtensionData)
                 };
                 if (NormalizeTarget(rule, out _)) rule.Enabled = false;
@@ -727,6 +818,7 @@ public sealed class GovernanceStore
                 {
                     Id = qId,
                     Enabled = false,
+                    ExtraMatches = CloneExtraMatches(original.ExtraMatches),
                     IsQuarantined = true,
                     InvalidReason = ex.Message,
                     ExtensionData = CloneExt(original.ExtensionData)
@@ -764,6 +856,7 @@ public sealed class GovernanceStore
                     DurationSeconds = Duration(original.DurationSeconds),
                     CooldownSeconds = Cooldown(original.CooldownSeconds),
                     MaxTriggersPerHour = Math.Clamp(original.MaxTriggersPerHour, 1, 3600),
+                    ExtraMatches = CloneExtraMatches(original.ExtraMatches),
                     ExtensionData = CloneExt(original.ExtensionData)
                 };
                 rule.Threshold = rule.Metric switch
@@ -783,6 +876,7 @@ public sealed class GovernanceStore
                 {
                     Id = qId,
                     Enabled = false,
+                    ExtraMatches = CloneExtraMatches(original.ExtraMatches),
                     IsQuarantined = true,
                     InvalidReason = ex.Message,
                     ExtensionData = CloneExt(original.ExtensionData)
@@ -801,6 +895,25 @@ public sealed class GovernanceStore
         if (!string.Equals(candidate.MatchMode?.Trim(), orig.MatchMode?.Trim(), StringComparison.OrdinalIgnoreCase) ||
             !string.Equals(candidate.Pattern?.Trim(), orig.Pattern?.Trim(), StringComparison.Ordinal))
             return false;
+
+        var cExtras = candidate.ExtraMatches;
+        var oExtras = orig.ExtraMatches;
+        int cCount = cExtras?.Count ?? 0;
+        int oCount = oExtras?.Count ?? 0;
+        if (cCount != oCount) return false;
+        for (int i = 0; i < cCount; i++)
+        {
+            var ca = cExtras![i];
+            var oa = oExtras![i];
+            if (ca == null || oa == null)
+            {
+                if (ca != oa) return false;
+                continue;
+            }
+            if (!string.Equals(ca.MatchMode?.Trim(), oa.MatchMode?.Trim(), StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(ca.Pattern?.Trim(), oa.Pattern?.Trim(), StringComparison.Ordinal))
+                return false;
+        }
 
         if (candidate is ProcessRule pc && orig is ProcessRule po)
         {
@@ -823,7 +936,7 @@ public sealed class GovernanceStore
                 pc.MaxInstances == po.MaxInstances &&
                 pc.InstanceBalance == po.InstanceBalance &&
                 pc.RecalibrateAffinity == po.RecalibrateAffinity &&
-                pc.PassThrough == po.PassThrough &&
+                pc.ForceScope == po.ForceScope &&
                 string.Equals(pc.Note, po.Note, StringComparison.Ordinal);
         }
         if (candidate is CpuLimiterRule lc && orig is CpuLimiterRule lo)

@@ -357,6 +357,14 @@ public struct STARTUPINFOW
     public IntPtr hStdError;
 }
 
+// x64 ABI: 112 bytes (104-byte STARTUPINFOW + 8-byte lpAttributeList)
+[StructLayout(LayoutKind.Sequential)]
+public struct STARTUPINFOEXW
+{
+    public STARTUPINFOW StartupInfo;
+    public IntPtr lpAttributeList;
+}
+
 [StructLayout(LayoutKind.Sequential)]
 public struct PROCESS_INFORMATION
 {
@@ -476,6 +484,37 @@ public unsafe struct HWiNFO_SENSORS_READING_ELEMENT
     public double ValueMin;
     public double ValueMax;
     public double ValueAvg;
+}
+
+// MSI Afterburner MAHMSharedMemory v2 Header (Pack = 1, total = 32 bytes)
+[StructLayout(LayoutKind.Sequential, Pack = 1)]
+public struct MAHM_SHARED_MEMORY_HEADER
+{
+    public uint dwSignature;
+    public uint dwVersion;
+    public uint dwHeaderSize;
+    public uint dwNumEntries;
+    public uint dwEntrySize;
+    public int time;
+    public uint dwNumGpuEntries;
+    public uint dwGpuEntrySize;
+}
+
+// MSI Afterburner MAHMSharedMemory v2 Entry (Pack = 1, total = 1324 bytes)
+[StructLayout(LayoutKind.Sequential, Pack = 1)]
+public unsafe struct MAHM_SHARED_MEMORY_ENTRY
+{
+    public fixed byte szSrcName[260];
+    public fixed byte szSrcUnits[260];
+    public fixed byte szLocalizedSrcName[260];
+    public fixed byte szLocalizedSrcUnits[260];
+    public fixed byte szRecommendedFormat[260];
+    public float data;
+    public float minLimit;
+    public float maxLimit;
+    public uint dwFlags;
+    public uint dwGpu;
+    public uint dwSrcId;
 }
 
 [StructLayout(LayoutKind.Sequential)]

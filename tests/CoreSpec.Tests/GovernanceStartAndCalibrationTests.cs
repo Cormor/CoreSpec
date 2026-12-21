@@ -202,8 +202,8 @@ public sealed partial class GovernanceEngineTests
         Assert.True(GovernanceStore.IsPathUnderDir(@"D:\Games\a.exe", @"D:\"));
         Assert.False(GovernanceStore.IsPathUnderDir(@"C:\Games\a.exe", @"D:\"));
 
-        // Rule 1: dir match with PassThrough blocks rule 2 wildcard "*".
-        _config.Rules.Add(Rule("allow-dir") with { MatchMode = "dir", Pattern = dir, PassThrough = true, Note = "允许目录" });
+        // Rule 1: empty whitelist dir rule blocks rule 2 wildcard "*".
+        _config.Rules.Add(Rule("allow-dir") with { MatchMode = "dir", Pattern = dir, Note = "允许目录" });
         _config.Rules.Add(Rule("catchall") with { MatchMode = "wildcard", Pattern = "*", AffinityMask = 2, AffinityGroup = 0 });
         Frame(rows: new[] { Row() with { ExePath = Exe } });
         Assert.Empty(_os.Calls);
@@ -221,9 +221,30 @@ public sealed partial class GovernanceEngineTests
         Assert.DoesNotContain("[已省略]", entry.Detail);
         Assert.Contains("0x2", entry.Detail);
 
-        // GovernanceStore rejects PassThrough combined with Disallowed/KeepRunning/MaxInstances.
-        var bad = new GovernanceConfig { Rules = { Rule("bad") with { PassThrough = true, Disallowed = true } } };
-        Assert.Throws<ArgumentException>(() => GovernanceStore.NormalizeAndValidate(bad));
+        // Legacy passThrough JSON field is silently ignored on load and omitted on save/new config.
+        string cfgPath = Path.Combine(Path.GetTempPath(), $"corespec-legacy-pt-{Guid.NewGuid():N}.json");
+        try
+        {
+            File.WriteAllText(cfgPath, "{\"version\":1,\"masterEnabled\":false,\"rules\":[{\"id\":\"r-old\",\"enabled\":true,\"matchMode\":\"dir\",\"pattern\":\"C:\\\\Windows\",\"passThrough\":true,\"note\":\"系统排除\"}]}");
+            var store = new GovernanceStore(cfgPath);
+            var loaded = store.Load();
+            Assert.Empty(store.LoadIssues);
+            Assert.True(GovernanceRuleArbiter.IsWhitelistRule(loaded.Rules[0]));
+            store.Save(loaded);
+            string savedJson = File.ReadAllText(cfgPath);
+            Assert.DoesNotContain("passThrough", savedJson, StringComparison.OrdinalIgnoreCase);
+
+            // Newly created config also omits passThrough entirely.
+            string newPath = cfgPath + ".new.json";
+            var newStore = new GovernanceStore(newPath);
+            newStore.Save(new GovernanceConfig { Rules = { Rule("fresh") } });
+            Assert.DoesNotContain("passThrough", File.ReadAllText(newPath), StringComparison.OrdinalIgnoreCase);
+            if (File.Exists(newPath)) File.Delete(newPath);
+        }
+        finally
+        {
+            if (File.Exists(cfgPath)) File.Delete(cfgPath);
+        }
     }
 
     [Fact]

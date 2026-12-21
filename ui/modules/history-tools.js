@@ -18,11 +18,34 @@
 
   function peakOf(ticks, metric) {
     const field = metrics[metric][1];
+    const windowStart = ticks.length ? ticks[0].timestampMs : -Infinity;
     let peak = null;
     for (let i = ticks.length - 1; i >= 0; i--) {
-      const value = ticks[i][field];
+      const tick = ticks[i];
+      const value = tick[field];
+      const offset = ticks.length - 1 - i;
       if (Number.isFinite(value) && (!peak || value > peak.value)) {
-        peak = { value, offset: ticks.length - 1 - i, time: timeLabel(ticks[i]) };
+        peak = { value, offset, time: timeLabel(tick), subSample: false };
+      }
+      if ((metric === 'net' || metric === 'disk')) {
+        const checkBatch = (samples, targetOffset, minTs) => {
+          if (!Array.isArray(samples)) return;
+          for (let j = samples.length - 1; j >= 0; j--) {
+            const s = samples[j];
+            if (!s || (metric === 'net' ? s.netSampled === false : s.diskSampled === false)) continue;
+            if (Number.isFinite(minTs) && Number.isFinite(s.timestampMs) && s.timestampMs < minTs) continue;
+            const a = metric === 'net' ? s.netDownMbps : s.diskReadMbSec;
+            const b = metric === 'net' ? s.netUpMbps : s.diskWriteMbSec;
+            if (!Number.isFinite(a) || !Number.isFinite(b) || a < 0 || b < 0) continue;
+            const total = a + b;
+            if (!peak || total > peak.value) {
+              const sampleTime = Number.isFinite(s.timestampMs) ? timeLabel({ timestampMs: s.timestampMs }) : timeLabel(tick);
+              peak = { value: total, offset: targetOffset, time: sampleTime, subSample: true };
+            }
+          }
+        };
+        checkBatch(tick.rateSamples, offset, -Infinity);
+        checkBatch(tick.priorRateSamples, ticks.length - 1 - Math.max(0, i - 1), windowStart);
       }
     }
     return peak;
@@ -93,7 +116,7 @@
       const suffix = v.metric === 'queue' ? '' : v.metric === 'latency' ? ' ms' : '%';
       const level = v.level === 'crit' ? '●' : '▲';
       const name = pressureNames[v.metric] || '负载';
-      return `${level} ${name} ${Number(v.value.toFixed(1))}${suffix} · 提示线 ${v.threshold}${suffix}`;
+      return `${level} ${name} ${v.value.toFixed(1)}${suffix} · 提示线 ${v.threshold}${suffix}`;
     }
     const kind = tick.spikeType;
     const metric = kind === 'NET' ? 'net' : kind === 'DISK' ? 'disk' : 'cpu';
@@ -160,9 +183,11 @@
 
     function leaderValue(key, value) {
       if (key === 'net') return format(value / 125000, 'net', capturedUnit);
-      if (key === 'cpu') return (value < .1 ? '<0.1' : value.toFixed(1)) + '%';
+      if (key === 'cpu') return (value === 0 ? '0.0' : value < 0.05 ? '<0.1' : value.toFixed(1)) + '%';
       if (key === 'disk') return 'I/O ' + format(value, 'disk');
-      return (value >= 1024 ? (value / 1024).toFixed(2) + ' GiB' : value.toFixed(1) + ' MiB');
+      if (value >= 1023.95) return (value / 1024).toFixed(2) + ' GiB';
+      if (value > 0 && value < 0.05) return '<0.1 MiB';
+      return value.toFixed(value >= 100 ? 0 : 1) + ' MiB';
     }
 
     peers.onclick = () => {
@@ -294,7 +319,7 @@
       const mean = valid.length ? format(valid.reduce((sum, v) => sum + v, 0) / valid.length, key, capturedUnit) : '—';
       button.textContent = peak ? format(peak.value, key, capturedUnit) : '—';
       button.disabled = !peak;
-      button.title = peak ? label + '峰值 · ' + peak.time : '未记录';
+      button.title = peak ? label + (peak.subSample ? '秒内子采样峰值 · ' : '峰值 · ') + peak.time : '未记录';
       button.setAttribute('aria-label', button.title + ' ' + button.textContent);
       button.onclick = event => {
         select(ticks.length - 1 - peak.offset);
@@ -511,10 +536,7 @@
     const ticks = () => state.snapshot?.timeline || [];
     const format = (value, metric, unit = state.settings.netRateUnit) => {
       if (metric === 'net') return formatRate(value, unit);
-      if (metric === 'disk') {
-        if (value >= 1024) return (value / 1024).toFixed(2) + ' GiB/s';
-        return window.CoreSpecViz.diskRateLabel(value);
-      }
+      if (metric === 'disk') return window.CoreSpecViz.diskRateLabel(value);
       return value.toFixed(1) + '%';
     };
     const open = bindReview(state, seek, format, announce, focusTimeline);
@@ -535,7 +557,7 @@
       const current = Math.max(0, maximum - state.replayOffsetSec);
       const now = list[current];
       const value = peak ? format(peak.value, metric) : '—';
-      const hint = peak && maximum ? label + '峰值 ' + value + ' · ' + (peak.time || '') +
+      const hint = peak && maximum ? label + (peak.subSample ? '秒内子采样峰值 ' : '峰值 ') + value + ' · ' + (peak.time || '') +
         (peak.offset ? ' · 点击回看' : ' · 最新采样') : maximum ? label + '未记录' : '正在积累采样';
       if (number.textContent !== value) number.textContent = value;
       button.disabled = !peak || !maximum;
@@ -544,8 +566,21 @@
       canvas.setAttribute('aria-valuemax', maximum);
       canvas.setAttribute('aria-valuenow', current);
       canvas.setAttribute('aria-disabled', String(!maximum));
-      canvas.setAttribute('aria-valuetext', now && Number.isFinite(now[field])
-        ? [timeLabel(now), label, format(now[field], metric)].join(' ') : now ? timeLabel(now) + ' ' + label + '未记录' : '暂无采样');
+      let valueText = '暂无采样';
+      if (now) {
+        if (Number.isFinite(now[field])) {
+          const parts = [timeLabel(now), label, format(now[field], metric)];
+          if (metric === 'net' && Number.isFinite(now.netDownMbps) && Number.isFinite(now.netUpMbps)) {
+            parts.push(`↓ ${format(now.netDownMbps, 'net')} ↑ ${format(now.netUpMbps, 'net')}`);
+          } else if (metric === 'disk' && Number.isFinite(now.diskReadMbSec) && Number.isFinite(now.diskWriteMbSec)) {
+            parts.push(`读 ${format(now.diskReadMbSec, 'disk')} 写 ${format(now.diskWriteMbSec, 'disk')}`);
+          }
+          valueText = parts.join(' ');
+        } else {
+          valueText = timeLabel(now) + ' ' + label + '未记录';
+        }
+      }
+      canvas.setAttribute('aria-valuetext', valueText);
     }
 
     button.addEventListener('click', () => {

@@ -1,7 +1,7 @@
 /* Generated from definitions.json sha256=54a4d1840caada7b1238fa916a533a549854f7540e83cabdb1ce53269c110147 and src/web/runtime.js */
 (() => {
 "use strict";
-const componentVersion = "0.3.4";
+const componentVersion = "0.3.8";
 const componentDigest = "54a4d1840caada7b1238fa916a533a549854f7540e83cabdb1ce53269c110147";
 const componentDefinitions = {"schema":1,"designVersion":"3.0.0","focus":{"width":3,"offset":3,"role":"focus","selectedRole":"focusOnSelection"},"components":{"C01":{"parts":["bar","title","minimize","maximize","restore","close"],"geometry":{"height":"target.default","buttonWidth":"space.12","titleInset":"space.4","icon":"icon.min"},"states":{"default":{"fill":"surface","edge":"border","text":"text"},"inactive":{"text":"textMuted"},"closeHover":{"fill":"danger","text":"onDanger"}},"interaction":{"effect":"requestWindowCommand","keys":{"activate":["Enter","Space"]},"hostOwnsWindowState":true,"dragRegionExcludesCommands":true},"motion":{"bar":"instant"}},"C02":{"parts":["icon","label"],"geometry":{"height":"target.default","radius":"radius.md","border":1,"paddingInline":"space.4","paddingBlock":"space.2","gap":"space.2","icon":"icon.default","persistentEdge":3,"underlineOffsetEm":0.16,"pressedInset":1},"states":{"default":{"fill":"surface","text":"text","edge":"borderControl","hover":"controlHover","pressed":"controlPressed","focus":"focus"},"disabled":{"fill":"disabledFill","text":"disabledText","edge":"disabledEdge"}},"interaction":{"keys":{"activate":["Enter","Space"]},"effect":"invokeOnce","toggleEffect":"requestOppositeOnce","statePriority":["disabled","pressed","hover","default"],"focusIndependent":true},"variants":{"primary":{"fill":"accentFill","text":"onAccentFill","edge":"accentEdge","hover":"primaryHover","pressed":"primaryPressed","focus":"onAccentFill"},"quiet":{"fill":"transparent","text":"text","edge":"transparent","hover":"controlHover","pressed":"controlPressed","focus":"focus"},"danger":{"fill":"surface","text":"danger","edge":"danger","hover":"controlHover","pressed":"controlPressed","pointerFill":"danger","pointerText":"onDanger","focus":"focus"},"selected":{"fill":"selection","text":"onSelection","edge":"accentEdge","hover":"selectionHover","pressed":"selectionPressed","focus":"focusOnSelection"}},"motion":{"icon":"instant"}},"C03":{"parts":["indicator","label","content"],"geometry":{"height":"target.default","radius":"radius.md","border":1,"paddingInline":"space.3","paddingBlock":"space.2","gap":"space.2","indicator":"icon.min"},"states":{"default":{"fill":"surface","text":"text","edge":"borderControl","hover":"controlHover","pressed":"controlPressed","focus":"focus"},"disabled":{"fill":"disabledFill","text":"disabledText","edge":"disabledEdge"}},"interaction":{"keys":{"activate":["Enter","Space"]},"effect":"toggleExpanded","focusOnClose":"trigger"},"motion":{"indicator":"control","content":"panel"}},"C04":{"parts":["trigger","indicator","sidebar"],"geometry":{"width":"target.default","height":88,"padding":"space.2","radius":"radius.md","border":1,"indicator":"icon.min"},"states":{"default":{"fill":"surface","edge":"borderControl","text":"text"}},"interaction":{"effect":"toggleSidebar","keys":{"activate":["Enter","Space"]},"focusOnClose":"trigger","sides":["left","right"]},"motion":{"indicator":"control","sidebar":"panel"}},"C05":{"parts":["label","input","hint","error"],"geometry":{"height":"target.default","radius":"radius.md","border":1,"paddingInline":"space.3","paddingBlock":"space.2","gap":"space.2"},"states":{"default":{"fill":"surface","text":"text","edge":"borderControl","hover":"controlHover","pressed":"controlPressed","focus":"focus"},"invalid":{"edge":"danger"},"disabled":{"fill":"disabledFill","text":"disabledText","edge":"disabledEdge"}},"interaction":{"effect":"editText","preserveDraft":true},"motion":{"label":"instant"}},"C06":{"parts":["label","select","indicator","optionGroup"],"geometry":{"height":"target.default","paddingInline":"space.3","paddingBlock":"space.2","gap":"space.2","indicator":"icon.min","endInset":36,"radius":"radius.md","border":1},"states":{"default":{"fill":"surface","edge":"borderControl","text":"text"}},"interaction":{"effect":"selectNativeOption","nativeKeyboard":true,"preserveCancel":true},"motion":{"label":"instant"}},"C07":{"parts":["label","track","thumb","value"],"geometry":{"height":"target.default","track":"space.1","thumb":"icon.default","thumbBorder":2,"compactHeight":32,"touchHeight":"target.comfortable"},"states":{"default":{"track":"borderControl","thumb":"surfaceRaised","thumbEdge":"accentEdge"},"hover":{"thumb":"controlHover"},"pressed":{"thumb":"controlPressed"},"disabled":{"track":"disabledEdge","thumb":"disabledFill"}},"interaction":{"keys":{"step":["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"],"boundary":["Home","End"]},"effect":"updateValueDirectly"},"motion":{"label":"instant"}},"C08":{"parts":["edge","icon","message","action"],"geometry":{"radius":"radius.md","border":1,"toneEdge":3,"paddingInline":"space.3","paddingBlock":"space.2","gap":"space.2"},"states":{"info":{"edge":"info"},"success":{"edge":"success"},"warning":{"edge":"warning"},"danger":{"edge":"danger"},"default":{"fill":"surface","text":"text","border":"border"}},"motion":{"edge":"instant"}},"C09":{"parts":["currentMark","icon","label"],"geometry":{"height":"target.default","radius":"radius.md","border":1,"paddingInline":"space.3","paddingBlock":"space.2","gap":"space.1","contentGap":"space.2","marker":3,"icon":"icon.default"},"states":{"default":{"fill":"transparent","text":"text","edge":"transparent","hover":"controlHover","pressed":"controlPressed","focus":"focus"},"current":{"fill":"selection","text":"onSelection","edge":"transparent","hover":"selectionHover","pressed":"selectionPressed","focus":"focusOnSelection","marker":"onSelection"},"disabled":{"fill":"disabledFill","text":"disabledText","edge":"disabledEdge","marker":"disabledText"}},"interaction":{"keys":{"activate":["Enter","Space"]},"effect":"navigate","currentSeparateFromFocus":true},"motion":{"currentMark":"instant"}},"C10":{"parts":["title","content","actions","popover"],"geometry":{"radius":"radius.lg","border":1,"padding":"space.4"},"states":{"default":{"fill":"surface","text":"text","edge":"border"},"raised":{"fill":"surfaceRaised","text":"text","edge":"border"}},"motion":{"popover":"panel"}},"C11":{"parts":["icon","label","focusRing"],"geometry":{"icon":"icon.default","indicator":"icon.min","height":"target.default","focusWidth":3,"focusOffset":3},"states":{"focus":{"edge":"focus"}},"interaction":{"effect":"exposeOneNamedAction","keys":{"activate":["Enter","Space"]},"decorativeIconHidden":true},"motion":{"icon":"instant"}},"C12":{"parts":["trigger","value","indicator","popup","option","optionLabel","selectedMark"],"geometry":{"height":"target.default","radius":"radius.md","border":1,"paddingInline":"space.3","paddingBlock":"space.2","gap":"space.2","indicator":"icon.min","popupPadding":"space.2","popupRadius":"radius.lg","visibleRows":6,"anchorGap":"space.1","workMargin":"space.4","innerFocus":2},"states":{"default":{"fill":"surface","text":"text","edge":"borderControl","hover":"controlHover","pressed":"controlPressed","focus":"focus"},"popup":{"fill":"surfaceRaised","edge":"border"},"option":{"fill":"transparent","text":"text","edge":"transparent","hover":"controlHover","pressed":"controlPressed"},"selected":{"fill":"selection","text":"onSelection","edge":"accentEdge","hover":"selectionHover","pressed":"selectionPressed","focus":"focusOnSelection"},"active":{"edge":"focus","fill":"surface"},"selectedActive":{"edge":"focusOnSelection"},"disabled":{"fill":"disabledFill","text":"disabledText","edge":"disabledEdge"}},"interaction":{"keys":{"activate":["Enter","Space"],"open":["ArrowDown","ArrowUp","F4"],"move":["ArrowDown","ArrowUp"],"boundary":["Home","End"],"page":["PageUp","PageDown"],"cancel":["Escape"],"leave":["Tab"]},"prefixMilliseconds":500,"cancelKeepsValue":true,"selectionSeparateFromActivity":true,"skipDisabled":true,"commit":"activeOptionOnce","focusOnCancel":"trigger","focusOnTab":"continueTraversal","triggerPointerEffect":"toggleOnRelease","outsidePressEffect":"dismissAndPassThrough"},"motion":{"indicator":"control","popup":"panel"}},"C13":{"parts":["list","term","value","unit"],"geometry":{"labelEm":0.875,"valueEm":1,"gap":"space.2","rowGap":"space.3"},"states":{"default":{"term":"textMuted","value":"text"}},"interaction":{"effect":"presentKeyValue","preserveZero":true,"wrapLongValues":true},"motion":{"list":"instant"}},"C14":{"parts":["entry","icon","title","description"],"geometry":{"height":"target.default","paddingBlock":"space.3","paddingInline":"space.4","icon":"icon.default","indicator":"icon.min","radius":"radius.md","border":1},"states":{"default":{"fill":"surface","edge":"borderControl","text":"text"}},"interaction":{"effect":"navigateOrInvoke","keys":{"activate":["Enter","Space"]},"secondaryActionOutside":true},"motion":{"entry":"instant"}},"C15":{"parts":["heading","title","description","actions"],"geometry":{"title":24,"description":14,"gap":"space.2","actionGap":"space.4","bodyGap":"space.6"},"states":{"default":{"title":"text","description":"textMuted"}},"interaction":{"effect":"identifyPage","wrapActions":true},"motion":{"heading":"instant"}},"C16":{"parts":["form","status","submit","revert"],"geometry":{"gap":"space.2","editorGap":"space.4","height":"target.default"},"states":{"default":{"text":"text"},"error":{"text":"danger"},"pending":{"text":"textMuted"}},"interaction":{"effect":"submitOrRevertDraft","keys":{"activate":["Enter","Space"]},"preventDuplicateSubmit":true,"preserveFailedDraft":true},"motion":{"form":"instant"}},"C17":{"parts":["trigger","menu","item","separator"],"geometry":{"height":"target.default","paddingInline":"space.3","panelPadding":"space.2","panelRadius":"radius.lg"},"states":{"default":{"fill":"surface","text":"text","edge":"border"},"disabled":{"fill":"disabledFill","text":"disabledText","edge":"disabledEdge"}},"interaction":{"keys":{"move":["ArrowUp","ArrowDown"],"activate":["Enter","Space"],"cancel":["Escape"],"submenus":["ArrowLeft","ArrowRight"]},"focusOnCancel":"trigger","nativeMenu":true},"motion":{"menu":"panel"}},"C18":{"parts":["mark","label"],"geometry":{"height":"target.default","marker":18,"markerRadius":"radius.sm","gap":"space.2"},"states":{"default":{"fill":"surface","edge":"borderControl","text":"text"},"selected":{"fill":"choiceFill","edge":"accentEdge","mark":"onChoiceFill"},"mixed":{"fill":"choiceFill","edge":"accentEdge","mark":"onChoiceFill"},"disabled":{"fill":"disabledFill","text":"disabledText","edge":"disabledEdge"}},"interaction":{"keys":{"toggle":["Space"]},"effect":"toggleChecked"},"motion":{"mark":"control"}},"C19":{"parts":["label","track","knob"],"geometry":{"height":"target.default","trackWidthEm":2.25,"trackHeightEm":1.25,"knobEm":0.75,"border":1,"radius":"radius.pill"},"states":{"default":{"edge":"borderControl","knob":"text"},"on":{"edge":"accentEdge","fill":"choiceFill","knob":"onChoiceFill"},"disabled":{"fill":"disabledFill","text":"disabledText","edge":"disabledEdge"}},"interaction":{"keys":{"toggle":["Enter","Space"]},"effect":"toggleChecked","appliesImmediately":true},"motion":{"knob":"control"}},"C20":{"parts":["mark","label"],"geometry":{"height":"target.default","radius":"radius.md","border":1,"paddingInline":"space.3","paddingBlock":"space.2","gap":"space.2","mark":18,"dot":10,"focusOffset":2},"states":{"default":{"fill":"transparent","text":"text","edge":"borderControl","hover":"controlHover","pressed":"controlPressed","focus":"focus","markFill":"surface","markEdge":"borderControl"},"selected":{"fill":"selection","text":"onSelection","edge":"accentEdge","hover":"selectionHover","pressed":"selectionPressed","focus":"focusOnSelection","markFill":"surface","markEdge":"accentEdge","dotFill":"choiceFill","dotEdge":"onChoiceFill"},"disabled":{"fill":"disabledFill","text":"disabledText","edge":"disabledEdge","markFill":"disabledFill","markEdge":"disabledEdge","dotFill":"disabledText","dotEdge":"disabledText"}},"interaction":{"keys":{"move":["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"],"activate":["Enter","Space"]},"effect":"selectValue","nullable":true,"manualActivation":true},"motion":{"mark":"control"}},"C21":{"parts":["label","editor","suggestionTrigger","hint","error","popup"],"geometry":{"height":"target.default","radius":"radius.md","border":1,"paddingInline":"space.3","paddingBlock":"space.2","gap":"space.2","triggerWidth":"target.default"},"states":{"default":{"fill":"surface","text":"text","edge":"borderControl","hover":"controlHover","pressed":"controlPressed","focus":"focus"},"invalid":{"edge":"danger"},"disabled":{"fill":"disabledFill","text":"disabledText","edge":"disabledEdge"}},"interaction":{"keys":{"open":["F4","ArrowDown","ArrowUp"],"commit":["Enter"],"restore":["Escape"]},"popup":"C12","preserveDraftUntilCommit":true,"openOnFocus":true,"multiTermAnd":true},"motion":{"popup":"panel"}},"C22":{"parts":["label","field","swatch","popup","day"],"geometry":{"height":"target.default","paddingInline":"space.3","radius":"radius.md","border":1,"swatchWidth":80},"states":{"default":{"fill":"surface","edge":"borderControl","text":"text"},"selected":{"fill":"selection","text":"onSelection","edge":"accentEdge"}},"interaction":{"effect":"chooseDateTimeOrColor","keys":{"grid":["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"],"cancel":["Escape"]},"preserveValueOnCancel":true,"distinguishTodayAndSelection":true},"motion":{"label":"instant"}},"C23":{"parts":["label","editor","decrement","increment","unit","error"],"geometry":{"height":"target.default","gap":"space.2","paddingInline":"space.3","radius":"radius.md","border":1},"states":{"default":{"fill":"surface","edge":"borderControl","text":"text"},"invalid":{"edge":"danger"},"disabled":{"fill":"disabledFill","edge":"disabledEdge","text":"disabledText"}},"interaction":{"effect":"stepBoundedNumber","keys":{"step":["ArrowUp","ArrowDown"],"activate":["Enter","Space"]},"preserveInvalidDraft":true,"repeatOnHold":true},"motion":{"label":"instant"}},"C24":{"parts":["zone","picker","files","remove","status"],"geometry":{"height":"target.default","padding":"space.4","radius":"radius.lg","border":1},"states":{"default":{"fill":"surface","edge":"border","text":"text"},"dragOver":{"fill":"selection","edge":"accentEdge","text":"onSelection"}},"interaction":{"effect":"receiveFiles","keys":{"activate":["Enter","Space"]},"nativePicker":true,"acceptIsHint":true},"motion":{"zone":"instant"}},"C25":{"parts":["tab","label","selectedMark","panel"],"geometry":{"height":"target.default","radius":"radius.md","border":1,"paddingInline":"space.3","paddingBlock":"space.2","gap":"space.1","selectedEdge":3,"panelGap":"space.3"},"states":{"default":{"fill":"transparent","text":"text"},"selected":{"edge":"accentEdge","text":"text"},"disabled":{"fill":"disabledFill","text":"disabledText","edge":"disabledEdge"}},"interaction":{"keys":{"move":["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"],"boundary":["Home","End"],"activate":["Enter","Space"]},"effect":"selectPanel","focusIndependent":true},"motion":{"selectedMark":"control"}},"C26":{"parts":["navigation","list","link","current","separator"],"geometry":{"height":"target.default","gap":"space.2","radius":"radius.md"},"states":{"default":{"text":"link"},"current":{"text":"text"}},"interaction":{"effect":"navigatePathOrPage","keys":{"navigate":["Enter"]},"current":"page"},"motion":{"navigation":"instant"}},"C27":{"parts":["tree","item","branch","indicator","summary","content"],"geometry":{"height":"target.default","indent":"space.4","paddingInline":"space.3","paddingBlock":"space.2","indicator":"icon.min","radius":"radius.md","border":1},"states":{"default":{"text":"text","edge":"transparent"},"selected":{"fill":"selection","text":"onSelection","edge":"accentEdge"}},"interaction":{"effect":"browseHierarchy","keys":{"move":["ArrowUp","ArrowDown"],"boundary":["Home","End"],"branch":["ArrowLeft","ArrowRight"],"activate":["Enter","Space"]},"focusIndependent":true,"accordion":{"single":true,"scrollOnExpand":"nearest"}},"motion":{"indicator":"control","branch":"panel","content":"panel"}},"C28":{"parts":["collection","item","title","details","actions"],"geometry":{"gap":"space.3","cardMinWidth":240,"padding":"space.4","radius":"radius.lg","border":1},"states":{"default":{"fill":"surface","edge":"border","text":"text"}},"interaction":{"effect":"browseCollection","linkAndActionsSeparate":true,"reflowToSingleColumn":true},"motion":{"collection":"instant"}},"C29":{"parts":["scrim","panel","title","content","actions"],"geometry":{"maxWidth":480,"workMargin":"space.4","padding":"space.6","radius":"radius.lg","border":1},"states":{"default":{"fill":"surfaceRaised","edge":"border","text":"text"},"modal":{"fill":"scrim"}},"interaction":{"effect":"resolveOrDismiss","keys":{"traverse":["Tab"],"cancel":["Escape"]},"trapModalFocus":true,"restoreFocus":true,"drawerSides":["right","bottom"]},"motion":{"panel":"panel","scrim":"panel"}},"C30":{"parts":["trigger","tooltip"],"geometry":{"maxWidth":256,"gap":8,"paddingBlock":"space.1","paddingInline":"space.2","radius":"radius.sm","border":1},"states":{"default":{"fill":"surfaceRaised","edge":"border","text":"text"}},"interaction":{"effect":"describeTrigger","keys":{"dismiss":["Escape"]},"singleton":true,"hoverDelayMilliseconds":450,"hoverable":true,"focusStaysOnTrigger":true},"motion":{"tooltip":"control"}},"C31":{"parts":["status","message","dismiss"],"geometry":{"radius":"radius.md","border":1,"toneEdge":3,"paddingInline":"space.3","paddingBlock":"space.2","gap":"space.2"},"states":{"info":{"edge":"info"},"success":{"edge":"success"},"warning":{"edge":"warning"},"danger":{"edge":"danger"},"default":{"fill":"surface","text":"text","border":"border"}},"interaction":{"effect":"announceResult","persistentWhenActionRequired":true,"nativeTransientMessage":true},"motion":{"status":"panel"}},"C32":{"parts":["label","track","fill"],"geometry":{"height":"space.2","border":1,"radius":"radius.pill"},"states":{"default":{"track":"dataTrack","fill":"progressFill","edge":"borderControl"}},"interaction":{"effect":"displayTaskProgress","indeterminateWhenTotalUnknown":true},"motion":{"fill":"control"}},"C33":{"parts":["steps","step","number","label"],"geometry":{"numberEm":1.5,"gap":"space.2","stepGap":"space.4","border":1,"radius":"radius.pill"},"states":{"default":{"fill":"surface","edge":"borderControl","text":"text"},"current":{"fill":"selection","text":"onSelection","edge":"accentEdge"}},"interaction":{"effect":"indicateOrNavigateStep","current":"step","focusNewStep":true},"motion":{"steps":"instant"}},"C34":{"parts":["heading","row","cell"],"geometry":{"paddingInline":"space.3","paddingBlock":"space.2","divider":1,"hoverEdge":1,"pressedEdge":2,"focusInset":3,"markerInset":7,"marker":3,"markerGap":"space.2"},"states":{"default":{"fill":"surface","text":"text","divider":"border","hover":"controlHover","pressed":"controlPressed","interactionEdge":"borderControl","focus":"focus","pressedFocus":"accentEdge"},"heading":{"fill":"surfaceRaised","text":"text"},"selected":{"fill":"selection","text":"onSelection","edge":"accentEdge","hover":"selectionHover","pressed":"selectionPressed","focus":"focusOnSelection","interactionEdge":"onSelection","marker":"onSelection","pressedFocus":"focusOnSelection"}},"interaction":{"effect":"compareRows","numericAlignment":"end","stickyHeader":true},"motion":{"heading":"instant"}},"C35":{"parts":["chip","avatar","label","remove"],"geometry":{"paddingBlock":"space.1","paddingInline":"space.2","textEm":0.875,"avatarEm":2,"height":"target.default","border":1,"radius":"radius.pill"},"states":{"default":{"fill":"surfaceRaised","edge":"border","text":"text"}},"interaction":{"effect":"identifyOrRemove","keys":{"activate":["Enter","Space"]},"restoreFocusAfterRemove":true},"motion":{"chip":"instant"}},"C36":{"parts":["divider","scroll","primary","separator","secondary"],"geometry":{"divider":1,"dividerGap":"space.3","gap":"space.2","handle":"target.default","line":2},"states":{"default":{"edge":"borderControl"},"focus":{"edge":"focus"}},"interaction":{"effect":"resizePrimaryPane","keys":{"step":["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"],"boundary":["Home","End"]},"directManipulation":true,"clickAlternative":true},"motion":{"divider":"instant"}},"C37":{"parts":["readout","value","unit","freshness"],"geometry":{"paddingBlock":"space.2","paddingInline":"space.3","gap":"space.1","valueEm":2,"unitEm":0.875,"border":1,"radius":"radius.md"},"states":{"default":{"fill":"surface","edge":"borderControl","text":"text"},"stale":{"text":"textMuted"}},"interaction":{"effect":"displayLiveMeasurement","noFramewiseAnnouncements":true},"motion":{"readout":"instant"}},"C38":{"parts":["label","track","fill","value"],"geometry":{"heightEm":1,"border":1,"radius":"radius.pill"},"states":{"default":{"track":"dataTrack","fill":"meterFill","edge":"borderControl"},"warning":{"fill":"warning"},"danger":{"fill":"danger"}},"interaction":{"effect":"displayMeasuredValue","missingDistinctFromZero":true,"sparklineBreakOnGap":true},"motion":{"label":"instant"}},"C39":{"parts":["list","item","handle","up","down","live"],"geometry":{"gap":"space.2","padding":"space.2","height":"target.default","icon":"icon.default","border":1,"radius":"radius.md","dropEdge":2},"states":{"default":{"fill":"surface","edge":"border","text":"text"},"dropTarget":{"edge":"accentEdge"}},"interaction":{"effect":"moveItemByIdentity","keys":{"move":["ArrowUp","ArrowDown"],"cancel":["Escape"]},"clickAlternative":true,"preserveFocus":true},"motion":{"handle":"instant","item":"panel"}},"C40":{"parts":["dialog","editor","results","command","empty"],"geometry":{"maxWidth":480,"padding":"space.6","gap":"space.2","height":"target.default","radius":"radius.lg","border":1},"states":{"default":{"fill":"surfaceRaised","edge":"border","text":"text"},"active":{"fill":"selection","text":"onSelection","edge":"accentEdge"}},"interaction":{"effect":"filterAndInvokeCommand","keys":{"move":["ArrowUp","ArrowDown"],"boundary":["Home","End"],"execute":["Enter"],"cancel":["Escape"]},"modal":"C29","visibleEntry":true},"motion":{"dialog":"panel"}}}};
 const motionTokens = {"model":"damped-spring","spring":{"control":{"mass":1,"stiffness":900,"dampingRatio":1},"panel":{"mass":1,"stiffness":400,"dampingRatio":1},"expressive":{"mass":1,"stiffness":225,"dampingRatio":0.85}},"rest":{"displacement":0.001,"speed":0.001},"reduced":"Set target immediately and clear velocity; react to preference changes during motion"};
@@ -820,25 +820,147 @@ function createMotion(view, matchMedia) {
     }
   }
 
+  function measureAxisGap(owner, node, horizontal) {
+    const parent = node.parentElement;
+    if (!parent) return 0;
+    const pcs = owner.view.getComputedStyle(parent);
+    const display = pcs.display;
+    const isFlex = /(?:^|-)flex$/.test(display);
+    const isGrid = /(?:^|-)grid$/.test(display);
+    if (!isFlex && !isGrid) return 0;
+    if (isFlex) {
+      const isRow = /^row/.test(pcs.flexDirection);
+      if (isRow !== horizontal || pcs.flexWrap !== "nowrap") return 0;
+    } else {
+      const isColFlow = pcs.gridAutoFlow.includes("column");
+      if (isColFlow !== horizontal) return 0;
+    }
+    const rawGap = parseFloat(horizontal ? pcs.columnGap : pcs.rowGap) || 0;
+    if (rawGap <= 0) return 0;
+    for (const sibling of parent.children) {
+      if (sibling === node || sibling.hidden || sibling.classList?.contains("lx-exit-visual")) continue;
+      const scs = owner.view.getComputedStyle(sibling);
+      if (scs.display === "none" || scs.position === "absolute" || scs.position === "fixed") continue;
+      return rawGap;
+    }
+    return 0;
+  }
+
   function foldMotion(owner, content, id, part, horizontal, expanded, onExpanded) {
     const size = horizontal ? "inlineSize" : "blockSize";
-    const saved = {size: content.style[size], overflow: content.style.overflow};
-    const motion = new SurfaceMotion(owner, content, id, part, (node, progress, settled) => {
-      node.style[size] = settled ? saved.size : `${motion.extent * progress}px`;
-      node.style.overflow = settled ? saved.overflow : "clip";
-      if (settled && progress === 1) onExpanded?.();
-    }, Number(expanded));
-    motion.measure = () => {
-      const current = content.style[size];
-      content.style[size] = saved.size;
-      const rect = content.getBoundingClientRect();
-      content.style[size] = current;
-      motion.extent = (horizontal ? rect.width : rect.height) / (content.currentCSSZoom || 1);
+    const minSize = horizontal ? "minInlineSize" : "minBlockSize";
+    const padStart = horizontal ? "paddingInlineStart" : "paddingBlockStart";
+    const padEnd = horizontal ? "paddingInlineEnd" : "paddingBlockEnd";
+    const borderStart = horizontal ? "borderInlineStartWidth" : "borderBlockStartWidth";
+    const borderEnd = horizontal ? "borderInlineEndWidth" : "borderBlockEndWidth";
+    const marginEnd = horizontal ? "marginInlineEnd" : "marginBlockEnd";
+    const geoKeys = [size, minSize, padStart, padEnd, borderStart, borderEnd, marginEnd, "clipPath", "opacity"];
+    const saved = {overflow: content.style.overflow};
+    for (const key of geoKeys) saved[key] = content.style[key];
+    const restore = node => {
+      for (const key of geoKeys) node.style[key] = saved[key];
+      node.style.overflow = saved.overflow;
     };
+    const motion = new SurfaceMotion(owner, content, id, part, (node, progress, settled) => {
+      if (settled) {
+        restore(node);
+        if (progress === 1) onExpanded?.();
+        return;
+      }
+      const p = clamp(progress, 0, 1);
+      const wanted = motion.extent * p;
+      const chrome = motion.padStart + motion.padEnd + motion.borderStart + motion.borderEnd;
+      const targetSize = motion.contentBox ? Math.max(0, motion.extent - chrome) * p : wanted;
+      node.style[size] = `${targetSize}px`;
+      node.style[minSize] = "0px";
+      node.style[padStart] = `${motion.padStart * p}px`;
+      node.style[padEnd] = `${motion.padEnd * p}px`;
+      node.style[borderStart] = `${motion.borderStart * p}px`;
+      node.style[borderEnd] = `${motion.borderEnd * p}px`;
+      node.style.overflow = "clip";
+      // Chromium snaps any non-zero solid border < 1px UP to 1px, stalling
+      // collapse at ~2px (1px + 1px) before popping to 0px on removal. Measure
+      // only in the thin tail and compensate with clip-path + marginEnd.
+      const borderMax = motion.borderStart + motion.borderEnd;
+      let clip = 0;
+      if (borderMax > 0 && wanted < borderMax + 2.5 && node.isConnected) {
+        const rect = node.getBoundingClientRect();
+        const actual = (horizontal ? rect.width : rect.height) / (node.currentCSSZoom || 1);
+        if (actual > 0) clip = Math.max(0, actual - wanted);
+      }
+      node.style[marginEnd] = `${motion.marginEnd * p - motion.gap * (1 - p) - clip}px`;
+      node.style.clipPath = clip > 0.01
+        ? (horizontal ? `inset(0 ${clip}px 0 0)` : `inset(0 0 ${clip}px 0)`)
+        : saved.clipPath;
+      node.style.opacity = p < 0.12
+        ? String(+(motion.opacity * (p / 0.12)).toFixed(3))
+        : saved.opacity;
+    }, Number(expanded));
+    motion.extent = 0;
+    motion.padStart = 0;
+    motion.padEnd = 0;
+    motion.borderStart = 0;
+    motion.borderEnd = 0;
+    motion.marginEnd = 0;
+    motion.gap = 0;
+    motion.opacity = 1;
+    motion.contentBox = false;
+    const captureMetrics = () => {
+      const current = {};
+      for (const key of geoKeys) {
+        current[key] = content.style[key];
+        content.style[key] = saved[key];
+      }
+      const cs = owner.view.getComputedStyle(content);
+      const rect = content.getBoundingClientRect();
+      motion.extent = (horizontal ? rect.width : rect.height) / (content.currentCSSZoom || 1);
+      motion.padStart = parseFloat(cs[padStart]) || 0;
+      motion.padEnd = parseFloat(cs[padEnd]) || 0;
+      motion.borderStart = parseFloat(cs[borderStart]) || 0;
+      motion.borderEnd = parseFloat(cs[borderEnd]) || 0;
+      motion.marginEnd = parseFloat(cs[marginEnd]) || 0;
+      const op = parseFloat(cs.opacity);
+      motion.opacity = Number.isFinite(op) ? op : 1;
+      motion.gap = measureAxisGap(owner, content, horizontal);
+      motion.contentBox = cs.boxSizing !== "border-box";
+      for (const key of geoKeys) content.style[key] = current[key];
+    };
+    motion.measure = captureMetrics;
+    motion.remeasure = prevSizeOverride => {
+      if (motion.target !== 1 || content.hidden) return;
+      const prevExtent = motion.extent;
+      const prevGap = motion.gap;
+      const prevP = clamp(motion.value, 0, 1);
+      const hasPrevSize = Number.isFinite(prevSizeOverride) && prevSizeOverride > 0;
+      if (motion.value >= 1 && !hasPrevSize && prevExtent <= 0) {
+        captureMetrics();
+        return;
+      }
+      const wasSpan = motion.value < 1
+        ? (prevExtent + prevGap) * prevP
+        : (hasPrevSize ? prevSizeOverride + prevGap : prevExtent + prevGap);
+      captureMetrics();
+      if (motion.extent <= 0) return;
+      const nextDenom = motion.extent + motion.gap;
+      if (motion.value < 1 || Math.abs(nextDenom - wasSpan) > 1) {
+        const nextProgress = clamp(wasSpan / nextDenom, 0, 1);
+        motion.owner.stop(motion.animation);
+        if (nextProgress >= 0.999) {
+          motion.value = 1;
+          motion.animation = motion.start(1);
+          restore(content);
+          return;
+        }
+        motion.value = nextProgress;
+        motion.animation = motion.start(nextProgress);
+        motion.paint(content, nextProgress, false);
+        motion.animation.to(1);
+      }
+    };
+    motion.restore = () => restore(content);
     motion.reset = () => {
       motion.clear();
-      content.style[size] = saved.size;
-      content.style.overflow = saved.overflow;
+      restore(content);
     };
     return motion;
   }
@@ -973,6 +1095,7 @@ function createMotion(view, matchMedia) {
         return copy;
       } : null, animate);
       this.content.hidden = !expanded;
+      if (!expanded) this.fold.restore?.();
       if (this.state.disclosure !== this) return;
       if (!expanded) this.reveal();
       else if (animate) this.followExpansion();
@@ -3025,6 +3148,7 @@ function createMotion(view, matchMedia) {
         asAnchorEl = null;
       }
       if (asHadCursor && targetDoc.documentElement) {
+        delete targetDoc.documentElement.dataset.lxAutoscroll;
         targetDoc.documentElement.style.cursor = asSavedCursor;
         asHadCursor = false;
         asSavedCursor = "";
@@ -3053,9 +3177,9 @@ function createMotion(view, matchMedia) {
 
     function updateAutoscrollCursor(offsetY) {
       if (!targetDoc.documentElement) return;
-      if (offsetY < -AS_DEADZONE_PX) targetDoc.documentElement.style.cursor = "n-resize";
-      else if (offsetY > AS_DEADZONE_PX) targetDoc.documentElement.style.cursor = "s-resize";
-      else targetDoc.documentElement.style.cursor = "ns-resize";
+      if (offsetY < -AS_DEADZONE_PX) targetDoc.documentElement.dataset.lxAutoscroll = "up";
+      else if (offsetY > AS_DEADZONE_PX) targetDoc.documentElement.dataset.lxAutoscroll = "down";
+      else targetDoc.documentElement.dataset.lxAutoscroll = "idle";
     }
 
     function autoscrollTick(now) {
@@ -3174,7 +3298,7 @@ function createMotion(view, matchMedia) {
       if (targetDoc.documentElement) {
         asSavedCursor = targetDoc.documentElement.style.cursor;
         asHadCursor = true;
-        targetDoc.documentElement.style.cursor = "ns-resize";
+        targetDoc.documentElement.dataset.lxAutoscroll = "idle";
       }
 
       const anchor = targetDoc.createElement("div");
@@ -3513,17 +3637,262 @@ function createMotion(view, matchMedia) {
     DEFAULT_BOUNDARY_SELECTOR: DEFAULT_SCROLL_BOUNDARY_SELECTOR,
   });
 
+  /* ---------- Theme-Aware Vector SVG Cursor System (L1 Cursors) ---------- */
+  const cursorEngines = new WeakMap();
+  const CURSOR_DEFAULT_SIZE = 28;
+  const CURSOR_VAR_PREFIX = "--lx-cursor-";
+
+  function encodeSvgCursor(svg, hotspotX, hotspotY, size, fallback) {
+    const sx = Math.max(0, Math.min(size - 1, Math.round((hotspotX / 24) * size)));
+    const sy = Math.max(0, Math.min(size - 1, Math.round((hotspotY / 24) * size)));
+    const encoded = encodeURIComponent(svg)
+      .replace(/'/g, "%27")
+      .replace(/"/g, "%22")
+      .replace(/\(/g, "%28")
+      .replace(/\)/g, "%29");
+    return `url("data:image/svg+xml,${encoded}") ${sx} ${sy}, ${fallback}`;
+  }
+
+  function buildCursorSpecs(palette, size) {
+    const {accent, surface, text, danger, border} = palette;
+    const s = (body, hx = 12, hy = 12, fallback = "auto") =>
+      encodeSvgCursor(`<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none">${body}</svg>`, hx, hy, size, fallback);
+    const halo = `stroke="${surface}" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"`;
+    const fg = `stroke="${text}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"`;
+    const ac = `stroke="${accent}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"`;
+    return {
+      // Leaves "default" cursor untouched as requested.
+      pointer: s(
+        `<path d="M5 3.5l13.5 6.8-5.9 2-2 5.9L5 3.5z" fill="${surface}" stroke="${surface}" stroke-width="3.2" stroke-linejoin="round"/>` +
+        `<path d="M5 3.5l13.5 6.8-5.9 2-2 5.9L5 3.5z" fill="${accent}" stroke="${surface}" stroke-width="1.3" stroke-linejoin="round"/>` +
+        `<circle cx="15.8" cy="15.8" r="2.1" fill="${text}" stroke="${surface}" stroke-width="1.1"/>`,
+        5, 4, "pointer"
+      ),
+      text: s(
+        `<path d="M9 5h6M9 19h6M12 5v14" ${halo}/>` +
+        `<path d="M9 5h6M9 19h6M12 5v14" ${ac}/>`,
+        12, 12, "text"
+      ),
+      grab: s(
+        `<circle cx="12" cy="12" r="7.5" fill="${surface}" fill-opacity=".86" stroke="${border}" stroke-width="1.6"/>` +
+        `<circle cx="9.6" cy="9.6" r="1.2" fill="${text}"/><circle cx="14.4" cy="9.6" r="1.2" fill="${text}"/>` +
+        `<circle cx="9.6" cy="14.4" r="1.2" fill="${text}"/><circle cx="14.4" cy="14.4" r="1.2" fill="${text}"/>`,
+        12, 12, "grab"
+      ),
+      grabbing: s(
+        `<circle cx="12" cy="12" r="6.4" fill="${accent}" stroke="${surface}" stroke-width="1.8"/>` +
+        `<circle cx="10.2" cy="10.2" r="1.05" fill="${surface}"/><circle cx="13.8" cy="10.2" r="1.05" fill="${surface}"/>` +
+        `<circle cx="10.2" cy="13.8" r="1.05" fill="${surface}"/><circle cx="13.8" cy="13.8" r="1.05" fill="${surface}"/>`,
+        12, 12, "grabbing"
+      ),
+      move: s(
+        `<path d="M12 3.5v17M3.5 12h17M12 3.5L9.2 6.3M12 3.5l2.8 2.8M12 20.5l-2.8-2.8M12 20.5l2.8-2.8M3.5 12l2.8-2.8M3.5 12l2.8 2.8M20.5 12l-2.8-2.8M20.5 12l-2.8 2.8" ${halo}/>` +
+        `<path d="M12 3.5v17M3.5 12h17M12 3.5L9.2 6.3M12 3.5l2.8 2.8M12 20.5l-2.8-2.8M12 20.5l2.8-2.8M3.5 12l2.8-2.8M3.5 12l2.8 2.8M20.5 12l-2.8-2.8M20.5 12l-2.8 2.8" ${ac}/>`,
+        12, 12, "move"
+      ),
+      "col-resize": s(
+        `<path d="M12 4.5v15M8.5 8.5L4.5 12l4 3.5M15.5 8.5l4 3.5-4 3.5" ${halo}/>` +
+        `<path d="M12 4.5v15" ${fg}/>` +
+        `<path d="M8.5 8.5L4.5 12l4 3.5M15.5 8.5l4 3.5-4 3.5" ${ac}/>`,
+        12, 12, "col-resize"
+      ),
+      "row-resize": s(
+        `<path d="M4.5 12h15M8.5 8.5L12 4.5l3.5 4M8.5 15.5l3.5 4 3.5-4" ${halo}/>` +
+        `<path d="M4.5 12h15" ${fg}/>` +
+        `<path d="M8.5 8.5L12 4.5l3.5 4M8.5 15.5l3.5 4 3.5-4" ${ac}/>`,
+        12, 12, "row-resize"
+      ),
+      "ew-resize": s(
+        `<path d="M4 12h16M8 8l-4 4 4 4M16 8l4 4-4 4" ${halo}/>` +
+        `<path d="M4 12h16M8 8l-4 4 4 4M16 8l4 4-4 4" ${ac}/>`,
+        12, 12, "ew-resize"
+      ),
+      "ns-resize": s(
+        `<path d="M12 4v16M8 8l4-4 4 4M8 16l4 4 4-4" ${halo}/>` +
+        `<path d="M12 4v16M8 8l4-4 4 4M8 16l4 4 4-4" ${ac}/>`,
+        12, 12, "ns-resize"
+      ),
+      "n-resize": s(
+        `<path d="M12 18V6M7 10.5L12 5.5l5 5" ${halo}/>` +
+        `<path d="M12 18V6M7 10.5L12 5.5l5 5" stroke="${accent}" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>`,
+        12, 10, "n-resize"
+      ),
+      "s-resize": s(
+        `<path d="M12 6v12M7 13.5l5 5 5-5" ${halo}/>` +
+        `<path d="M12 6v12M7 13.5l5 5 5-5" stroke="${accent}" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>`,
+        12, 14, "s-resize"
+      ),
+      "nwse-resize": s(
+        `<path d="M6 6l12 12M6 12V6h6M18 12v6h-6" ${halo}/>` +
+        `<path d="M6 6l12 12M6 12V6h6M18 12v6h-6" ${ac}/>`,
+        12, 12, "nwse-resize"
+      ),
+      "nesw-resize": s(
+        `<path d="M18 6L6 18M12 6h6v6M6 12v6h6" ${halo}/>` +
+        `<path d="M18 6L6 18M12 6h6v6M6 12v6h6" ${ac}/>`,
+        12, 12, "nesw-resize"
+      ),
+      "not-allowed": s(
+        `<circle cx="12" cy="12" r="7.5" fill="${surface}" fill-opacity=".86" stroke="${surface}" stroke-width="2.4"/>` +
+        `<circle cx="12" cy="12" r="7.2" stroke="${danger}" stroke-width="1.9"/>` +
+        `<path d="M7.2 16.8L16.8 7.2" stroke="${danger}" stroke-width="1.9" stroke-linecap="round"/>`,
+        12, 12, "not-allowed"
+      ),
+      crosshair: s(
+        `<path d="M12 3.5v5.5M12 15v5.5M3.5 12h5.5M15 12h5.5" ${halo}/>` +
+        `<path d="M12 3.5v5.5M12 15v5.5M3.5 12h5.5M15 12h5.5" ${ac}/>` +
+        `<circle cx="12" cy="12" r="1.4" fill="${text}" stroke="${surface}" stroke-width="0.8"/>`,
+        12, 12, "crosshair"
+      ),
+      wait: s(
+        `<circle cx="12" cy="12" r="7" stroke="${surface}" stroke-width="3.2"/>` +
+        `<circle cx="12" cy="12" r="7" stroke="${border}" stroke-width="1.8"/>` +
+        `<path d="M12 5a7 7 0 0 1 7 7" stroke="${accent}" stroke-width="2.1" stroke-linecap="round"/>`,
+        12, 12, "wait"
+      ),
+      help: s(
+        `<circle cx="12" cy="12" r="8" fill="${surface}" stroke="${accent}" stroke-width="1.7"/>` +
+        `<path d="M9.8 9.6a2.3 2.3 0 1 1 3.6 1.9c-.8.5-1.4 1-1.4 2" ${fg}/>` +
+        `<circle cx="12" cy="16.4" r="1" fill="${text}"/>`,
+        12, 12, "help"
+      ),
+      "zoom-in": s(
+        `<circle cx="10.5" cy="10.5" r="5.5" fill="${surface}" stroke="${accent}" stroke-width="1.8"/>` +
+        `<path d="M14.6 14.6L19 19" stroke="${surface}" stroke-width="3.2" stroke-linecap="round"/>` +
+        `<path d="M14.6 14.6L19 19" ${ac}/>` +
+        `<path d="M8.3 10.5h4.4M10.5 8.3v4.4" ${fg}/>`,
+        10, 10, "zoom-in"
+      ),
+      "zoom-out": s(
+        `<circle cx="10.5" cy="10.5" r="5.5" fill="${surface}" stroke="${accent}" stroke-width="1.8"/>` +
+        `<path d="M14.6 14.6L19 19" stroke="${surface}" stroke-width="3.2" stroke-linecap="round"/>` +
+        `<path d="M14.6 14.6L19 19" ${ac}/>` +
+        `<path d="M8.3 10.5h4.4" ${fg}/>`,
+        10, 10, "zoom-out"
+      ),
+    };
+  }
+
+  function createCursorController(doc, opts = {}) {
+    const targetDoc = doc;
+    const targetWin = targetDoc?.defaultView || globalThis;
+    let enabled = opts.enabled !== false;
+    let size = Math.max(20, Math.min(64, Math.round(Number(opts.size) || CURSOR_DEFAULT_SIZE)));
+    let observer = null;
+    let lastKey = "";
+    let mounted = false;
+
+    function readPalette() {
+      const rootEl = targetDoc.documentElement;
+      const cs = rootEl && targetWin.getComputedStyle ? targetWin.getComputedStyle(rootEl) : null;
+      const read = (name, fallback) => {
+        const v = cs?.getPropertyValue(name)?.trim();
+        return v || fallback;
+      };
+      return {
+        accent: read("--accent", "#38bdf8"),
+        surface: read("--surface-raised", read("--surface", "#111827")),
+        text: read("--text", "#f1f5f9"),
+        border: read("--border-strong", read("--border", "#64748b")),
+        danger: read("--danger", "#ef4444"),
+      };
+    }
+
+    function apply(force = false) {
+      const rootEl = targetDoc?.documentElement;
+      if (!rootEl) return;
+      if (!enabled) {
+        clear();
+        return;
+      }
+      const palette = readPalette();
+      const key = `${size}|${palette.accent}|${palette.surface}|${palette.text}|${palette.border}|${palette.danger}`;
+      if (!force && key === lastKey) return;
+      lastKey = key;
+      const specs = buildCursorSpecs(palette, size);
+      rootEl.dataset.lxCustomCursors = "on";
+      rootEl.style.setProperty("--lx-cursor-size", `${size}px`);
+      for (const [name, value] of Object.entries(specs)) {
+        rootEl.style.setProperty(`${CURSOR_VAR_PREFIX}${name}`, value);
+      }
+    }
+
+    function clear() {
+      const rootEl = targetDoc?.documentElement;
+      if (!rootEl) return;
+      lastKey = "";
+      delete rootEl.dataset.lxCustomCursors;
+      for (const name of ["pointer", "text", "grab", "grabbing", "move", "col-resize", "row-resize",
+        "ew-resize", "ns-resize", "n-resize", "s-resize", "nwse-resize", "nesw-resize",
+        "not-allowed", "crosshair", "wait", "help", "zoom-in", "zoom-out"]) {
+        rootEl.style.removeProperty(`${CURSOR_VAR_PREFIX}${name}`);
+      }
+    }
+
+    function mount(nextOpts = {}) {
+      if (typeof nextOpts.enabled === "boolean") enabled = nextOpts.enabled;
+      if (nextOpts.size != null) size = Math.max(20, Math.min(64, Math.round(Number(nextOpts.size) || CURSOR_DEFAULT_SIZE)));
+      if (!mounted && targetDoc.documentElement && typeof targetWin.MutationObserver === "function") {
+        observer = new targetWin.MutationObserver(() => apply(false));
+        observer.observe(targetDoc.documentElement, {attributes: true, attributeFilter: ["data-theme", "data-palette", "data-a11y", "class"]});
+        mounted = true;
+      }
+      apply(true);
+    }
+
+    function destroy() {
+      observer?.disconnect();
+      observer = null;
+      mounted = false;
+      clear();
+    }
+
+    return {
+      mount,
+      refresh: () => apply(true),
+      setEnabled(v) { enabled = Boolean(v); apply(true); },
+      setSize(px) { size = Math.max(20, Math.min(64, Math.round(Number(px) || CURSOR_DEFAULT_SIZE))); apply(true); },
+      getState: () => ({enabled, size, mounted}),
+      destroy,
+    };
+  }
+
+  const Cursors = Object.freeze({
+    mount(opts = {}) {
+      const doc = opts?.document || globalThis.document;
+      if (!doc) return null;
+      let ctrl = cursorEngines.get(doc);
+      if (!ctrl) {
+        ctrl = createCursorController(doc, opts);
+        cursorEngines.set(doc, ctrl);
+      }
+      ctrl.mount(opts);
+      return ctrl;
+    },
+    refresh(doc = globalThis.document) { cursorEngines.get(doc)?.refresh(); },
+    setEnabled(enabled, doc = globalThis.document) { cursorEngines.get(doc)?.setEnabled(enabled); },
+    setSize(size, doc = globalThis.document) { cursorEngines.get(doc)?.setSize(size); },
+    getState(doc = globalThis.document) { return cursorEngines.get(doc)?.getState() || {enabled: false, size: CURSOR_DEFAULT_SIZE, mounted: false}; },
+    destroy(doc = globalThis.document) {
+      const ctrl = cursorEngines.get(doc);
+      if (ctrl) { ctrl.destroy(); cursorEngines.delete(doc); }
+    },
+  });
+
   globalThis.LixingComponents = Object.freeze({
     version: componentVersion, definitionDigest: componentDigest,
     WindowBar, Disclosure, Accordion, CollapseRail, Popover, Select, Menu, SplitButton, Switch, Segments, Combobox,
     NumberStepper, DropZone, Tabs, Tree, Dialog, Drawer, Tooltip, ToastManager, Splitter, ReorderList,
     CommandPalette, SupportButton, SupportDevelopment, disclosure, closePopups, setReducedMotion, sparklinePath,
-    NestedScroll,
+    NestedScroll, Cursors,
   });
   if (globalThis.document) {
     trackInput(globalThis.document);
     if (globalThis.document.documentElement?.getAttribute("data-lx-nested-scroll") !== "off") {
       NestedScroll.mount({document: globalThis.document});
+    }
+    if (globalThis.document.documentElement?.getAttribute("data-lx-custom-cursors") !== "off") {
+      Cursors.mount({document: globalThis.document});
     }
   }
 })();

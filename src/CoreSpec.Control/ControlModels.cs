@@ -92,6 +92,7 @@ public sealed class WorkspaceState
     public string ActiveView { get; set; } = "overview";         // "overview" | "hardware" | "network" | "startup" | "settings" | "about"
     public string GovernanceSubTab { get; set; } = "overview";
     public string HardwareSubTab { get; set; } = "all";          // "all" | "cpu" | "memory" | "gpu" | "disk"
+    public string DiskViewMode { get; set; } = "physical";       // "physical" | "logical"
     public bool? RailCollapsed { get; set; }
     public string ClusterFilter { get; set; } = "all";           // "all" | "P" | "E"
     public int? CoreFilterIndex { get; set; }
@@ -121,6 +122,7 @@ public sealed class AppSettings
     public string TrayStyle { get; set; } = "bars";            // "bars" | "rings" | "matrix" | "digits"
     public int L2IdleDisposeSec { get; set; } = 20;            // 0 = immediate, 10, 20, -1 = never
     public bool HardwareGpuAccel { get; set; } = false;        // Default OFF to protect background GPU workloads
+    public bool PreferEfficiencyCores { get; set; } = true;    // Default ON on hybrid CPUs to stay off P-cores
     public bool MinimizeToTrayOnClose { get; set; } = true;
 
     // v1.1 / v1.2 extensions (100% backward compatible with legacy settings.json)

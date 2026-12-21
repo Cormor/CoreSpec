@@ -182,6 +182,7 @@ public sealed partial class MainConsoleHost
         int nextReplayOffset;
         long replayTimestampMs;
         bool revealedSlimCol = false;
+        bool revealedRuleBadge = false;
         uint? syncSelPid = null;
         long? syncSelCt = null;
         bool shouldSyncSelectedProcess = false;
@@ -264,6 +265,7 @@ public sealed partial class MainConsoleHost
                         }
                     }
                     revealedSlimCol = IsAnySlimmedColumnRevealed(_visibleProcessCols, nextCols);
+                    revealedRuleBadge = !_visibleProcessCols.Contains("ruleBadge") && nextCols.Contains("ruleBadge");
                     _visibleProcessCols = nextCols;
                 }
                 if (payload.TryGetProperty("pinnedKeys", out var pk) && pk.ValueKind == JsonValueKind.Array)
@@ -313,7 +315,7 @@ public sealed partial class MainConsoleHost
             PushSnapshotObjectIfActive(snap, filterSnap.ActiveView, generation, revision);
         }
         if (IsGovernanceViewVisibleEvenIfNotLive)
-            NotifyGovernanceObservationChanged(force: !string.Equals(prevActiveView, nextActiveView, StringComparison.OrdinalIgnoreCase) || prevReplayOffset != nextReplayOffset);
+            NotifyGovernanceObservationChanged(force: revealedSlimCol || revealedRuleBadge || shouldSyncSelectedProcess || !string.Equals(prevActiveView, nextActiveView, StringComparison.OrdinalIgnoreCase) || prevReplayOffset != nextReplayOffset);
         else
             ResetGovernanceObservationCache();
     }

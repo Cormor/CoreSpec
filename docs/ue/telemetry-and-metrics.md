@@ -118,7 +118,8 @@
 ### 2.3 内存六分区、磁盘、网络与诚实边界
 - **内存**：`K32GetPerformanceInfo` 返回内存字段单位为**页**（必乘 `PageSize`）；结合 `GlobalMemoryStatusEx`、PDH Standby/Free（失败时合并为「系统可用与缓存」）及 `Memory Compression` 进程 `WorkingSetPrivateSize` 展示物理内存各区，并区分系统提交率与进程提交倍率。没有完整进程扫描时高提交计数为 null，没有压缩进程读数时压缩值为 null（计入未细分的使用中区域）。可用的实测零保留为 0。快速帧使用最近完整的一组进程内存读数，托盘记录不为此唤起扫描。
 - **高虚拟提交**：提交量至少 500 MiB，且私有工作集为 0 或提交达到私有工作集的 3 倍。分母大于 0 时保留按原始读数计算的真实倍率，不将小于 1 MiB 的工作集当作 1 MiB、不截到 99.9；分母为零时仍可标记高提交，但倍率为 null，不参加最高倍率比较，双向排序均放在有效读数之后。两数均为零不高亮，提交为零、工作集为正时显示 0 倍。历史同口径。
-- **磁盘**：`PdhAddEnglishCounterW` 批量采 `\LogicalDisk(*)` 的 `Disk Read Bytes/sec`、`Disk Write Bytes/sec`、`Disk Reads/sec`、`Disk Writes/sec`、`Avg. Disk sec/Transfer`、`Avg. Disk Queue Length`、`% Disk Time`，读写趋势与总量不依赖容量查询；进程级读写字节诚实标注为进程总文件/IO 速率（不猜盘符）。
+- **磁盘**：`PdhAddEnglishCounterW` 批量采 `\LogicalDisk(*)` 与 `\PhysicalDisk(*)` 的 `Disk Read Bytes/sec`、`Disk Write Bytes/sec`、`Disk Reads/sec`、`Disk Writes/sec`、`Avg. Disk sec/Transfer`、`Avg. Disk Queue Length`、`% Disk Time`，读写趋势与总量不依赖容量查询；`\PhysicalDisk(*)` 仅解析 `<数字> <盘符...>` 实例（跳过 `_Total`、无盘符纯数字盘与挂载点），**直接输出真实物理盘指标（不从分区求和/平均）**，由 `DiskRateProjection` 以单一不可变采样批对象缓存并随 `DiskTelemetry.PhysicalDisks` 下发（总览精简帧 `OverviewDevices` 同步清空）；进程级读写字节诚实标注为进程总文件/IO 速率（不猜盘符）。
+  - **跨盘动态卷边界**：`TryParseVolumeDiskExtents` 遇 `extentCount > 1`（跨多物理盘动态卷/Storage Spaces）时不强绑单块物理盘；`StorageDeviceProperty(0)` 型号缓存独立于温度权限/支持状态，并在离开硬件页时经 `DiskDetails.Empty.Apply` 一并剥离物理盘 `Model / TotalGb / FreeGb / Temp*`（`CapacityOnly` 时按 `PhysicalDiskIndex` 安全聚合容量与盘温）。
   - 卷标、可用空间与总量只在硬件页按需读取，复用该页的后台刷新与暂停首屏预览，不在采样主循环、托盘、快览和其他页面另起定时任务。固定磁盘枚举至少间隔 30 秒，空集和读取失败也节流，不能让慢卷拖住界面、退出或其他指标的采样。离开硬件页后不补发旧结果。
   - 按盘符将当前批次的容量和温度合并到实时磁盘行。没有温度也能看到容量，无法读取容量时显示“—”，不能用旧盘符的容量推算使用率。暂停首屏只补硬件信息，不伪造读写或重写已记录的历史。
   - 整批没有计数器行时，硬件页仍可显示现有固定盘容量与盘温，速率留空；若已有部分计数器行，不把旧容量表中的失踪盘补回当前列表。常态快帧复用同批不可变计数器投影，不在此处查询卷。
@@ -127,6 +128,7 @@
   - **连接快照与退场**：连接列表、按 PID 索引、端口汇总与各域计数以同一只读快照发布。进程批采和网络页各自只读取一个版本；筛选和焦点切换不修改源表。后台任务入队前取得刷新代次；退场释放连接缓冲或销毁采集器时同时撤销旧代次、清空快照，旧任务不能重建缓冲或回填明细。适配器缓存、Tier-0 帧与历史记录不持有连接明细，公开的 `CollectAdapters`、实时 Tier-1 原始帧仍可读取；向界面提供的明细沿用网络页和焦点进程的范围限制。
   - **网络速率统一使用十进制**：接口 `*Mbps` 来自 `ΔOctets × 8 / (Δ秒 × 1,000,000)`，ETW `*BytesSec` 为字节/秒。显示按 1 KB/s = 1,000 B/s、1 MB/s = 1,000,000 B/s = 8 Mbps、1 Gbps = 1,000 Mbps 进位，适用于实时、回放、进程和连接。累计网卡量沿用 `TotalDownMb/TotalUpMb` 旧字段名和二进制值，明确显示 MiB（2²⁰ B），链路速度和原始 NET 事件记录仍以 Mbps 记载。磁盘 I/O 采集、内存和文件大小不跟随网速单位切换。
   - **容量与磁盘 I/O 使用二进制**：进程、系统内存与界面自耗、显存及盘符容量按 2²⁰ / 2³⁰ 字节标记 MiB / GiB，进程 I/O、磁盘吞吐及其尖峰、对照和规则阈值同理标 MiB/s。事件回看与快览、总览沿用相同口径。紧凑图表的 G/M 缩写也按二进制，完整名称见说明或悬停提示。只修正标签，保留现有字段名、配置、数值及阈值（如原磁盘 400 线仍为 400 MiB/s）；不改变十进制网络速率。
+  - **统一舍入与对账规范**：跨 C# 遥测/宿主与前端视图统一采用远离零四舍五入（`MidpointRounding.AwayFromZero`，与 JS `.toFixed()` / `Math.round()` 正数语义一致）。CPU 总占用与分项（`userPct / kernelPurePct / dpcPct / isrPct`）经最大余数法对账至 `0.1%`，保证四项之和严格等于 `timePct`（逐核同口径）；物理内存 `PhysicalUsedGb = PhysicalTotalGb - PhysicalAvailableGb` 在两位小数层面对账；进程 `NetTotalBytesSec = round1(NetDownBytesSec) + round1(NetUpBytesSec)`。等效核数在总览、检查器、快览统一显示 2 位小数（`0.00`）；**紧凑进程表行**为适配窄列密度保留 `equivCores` 1 位小数（`0.0核`，与 `process-rates.cjs` 一致）。磁盘吞吐在总览、示波图、60s 回溯、回顾对照、进程表与快览统一保留 `MiB/s`（低于 1 MiB/s 降级为 `KiB/s` / `B/s` / `<1 B/s`，不自动升为 `GiB/s`）；内存用量与提交倍率在快览与主窗统一采用 `fmtMb`（`<100 MiB` 1 位、`>=100 MiB` 0 位、`>=1023.95 MiB` 升 `GiB` 2 位）与 `fmtCommitRatio`（2 位、`>=1000×` 0 位）。仅托盘 127 字符提示沿用紧凑整数形式（磁盘 `compact: true`、CPU/内存 `%` 整数）；进程 ETW `1000 ms` 滑动窗源于内核 `FlushTimer = 1 s` 刷出周期，与网卡 `GetIfTable2`（250–500 ms）独立，不伪造瞬时插值。
   - `GetIfTable2`（必 `FreeMibTable`）按网卡类型区分物理网卡、虚拟适配器与 `SoftwareLoopback` 实时上下行 Mbps 及累计 MiB；`AdapterStaticMeta` 缓存 `InterfaceAndOperStatusFlags & 0x02`（`FilterInterface`）直接跳过 NDIS 过滤层，`ShouldCountAsPhysicalAdapter` 严格仅将 `!isLoopback && isUp && !isVirtual && !isIgnoredFilter` 计入 `PhysicalDownMbps` / `PhysicalUpMbps`，杜绝 Hyper-V `vEthernet` / VMware / VPN-TUN 虚拟网卡流量重复叠加；`Adapters` 按 `物理 > 虚拟 > 环回` 及总速率降序排列；`GetExtendedTcpTable` / `GetExtendedUdpTable` 双查 `AF_INET (2)` 与 `AF_INET6 (23)`，端口经 `ntohs` 转换，`::ffff:x.x.x.x` 先解包为 IPv4 再分类为 `LOOPBACK / LAN / WAN`。
   - **ETW 会话归属**：同名会话可能属于其他实例；收到 `ERROR_ALREADY_EXISTS` 时不接管、不停止；仅在具有权限且仍有采集需求的采样周期内，分别等待 5 秒、15 秒、此后每 60 秒重试创建；单调时钟计时，退场及折返不提前重试，不另设计时器。权限不足或非冲突错误不重试。冲突时单进程网速状态为 `error`，界面提示自动重试；网卡总速率仍独立采集。只有本实例成功创建后取得的非零会话句柄可用于停止，禁止按名称停止。
   - **提权态 ETW 实时网速引擎（单收割 + 焦点 PID 连接隔离 + 精确 1000ms 重叠滑动窗）**：建立独立实时会话 `CoreSpec_NetTrace_v1`，订阅 `Microsoft-Windows-Kernel-Network`（`{7dd42a49-5329-4832-8dfd-43d979153a88}`，`MatchAnyKeyword = 0x10 | 0x20`，`Level = 4`，`FlushTimer = 1` 秒强制刷出）；仅解析流量事件 IPv4 (`10/11/42/43`, `UserDataLength >= 20`) 与 IPv6 (`26/27/58/59`, `UserDataLength >= 44`)，从 `UserData+0` 读取真实 PID，按 Send (`sport/dport`) 与 Recv (`dport/sport`) 方向翻转并经 `ntohs` 还原端口，原生分离物理流量与环回流量（`127.0.0.0/8`、`::1`、`::ffff:127.x`）；连接级速率 TCP/TCP6 按 `(pid, localPort, remotePort)`、UDP/UDP6 按 `(pid, localPort)` 聚合。`EtwNetworkTraceCollector` 新增 `volatile int _connectionScope`（`0` 关闭 / `-1` 全量 / `> 0` 焦点 PID）：热路径**先执行 `UpdateProcessCounters` 统计全进程总流量，再按 `_connectionScope` 过滤连接分桶**（保护概览表其他进程网速不归零）。`SystemTelemetryEngine` 保留完整焦点身份 `(pid, createTime)`，由统一 `ApplyViewDemand()` 驱动全量/焦点切换并将连接刷新周期提速至 `1000ms`；焦点切换、目标退出或 PID 复用时立即清空 `_tcpConnAccum` / `_udpConnAccum` 与历史（严禁串进程回灌）；无焦点且非 `network` 视图时 `Network.Connections` 严格保持空。彻底拆分为 `HarvestPidDeltaBytes()`（仅 Layer 1 调用，绝不触碰连接桶；`_pidAccum` 闲置清理阈值 `>= 3000ms` 墙钟 / `>= 30` 轮防 1s `FlushTimer` 抖动删桶）与 `HarvestConnRates(connDtSec)`（仅 `TriggerConnectionsRefreshIfDue` 调用），由 `SystemTelemetryEngine` 维护精确 `[nowTickMs - 1000, nowTickMs]` 重叠比例裁剪 1000ms 滑动字节窗；遇 `ERROR_ALREADY_EXISTS (183)` 遵循前述归属和退避规则，`ERROR_ACCESS_DENIED (5)` 诚实标记 `perProcessNetStatus = "elevation_required"`（绝不伪造单进程网速）。
@@ -139,8 +141,9 @@
   - **CPU 温度零驱动只读桥接（`CpuThermalBridgeReader`）**：**严禁 WinRing0 或任何内核驱动**，仅在 `_hardwareViewActive == true` 且节流 `>= 1000ms` 时读取：
     1. 优先只读 `Global\HWiNFO_SENS_SM2`（`OpenFileMappingW(FILE_MAP_READ, false, ...)` + `MapViewOfFile` + `VirtualQuery` 获取 `RegionSize`；结构体强制 `[StructLayout(LayoutKind.Sequential, Pack = 1)]`，校验 `dwSignature == 0x53695748` 与无符号 64 位乘法边界；按 `dwSizeOfReadingElement` 动态步进读取 `CPU Package` / `Core #N` 温度并在 `finally` 释放视图与句柄，标 `TempSource = "hwinfo"`）；
        - 不把单核最高温当作 CPU 封装温度。纯数字、P 核与 E 核的编号分开解析；单组按已核对的物理核、簇内物理核序号匹配，SMT 兄弟共享同一核温，不能按逻辑标签挪用相邻核或另一簇读数。多组没有可靠的跨组热传感器映射，仅保留独立的封装级读数和来源。
-    2. 次级 PDH `\Thermal Zone Information(*)` 探测（`TempSource = "acpi_zone"`，绝不填入 `CoreSample.TempC` 冒充核温），过滤 `{273.0..273.3K, 300.0K, 301.0K}` 且连续 5 次零波动的静态占位假温；
-    3. 无真实传感器时诚实返回 `PackageTempC = null`、`CoreSample.TempC = null`、`TempSource = "unavailable"`（`CpuTelemetry` 尾参增 `string TempSource = "unavailable"`）。
+    2. 次级只读 MSI Afterburner `MAHMSharedMemory`（`OpenFileMappingW(FILE_MAP_READ, false, "MAHMSharedMemory")` + `VirtualQuery`；校验 `dwSignature == 0x4D41484D`、`dwVersion >= 0x00020000`、`dwHeaderSize >= 32`、`dwEntrySize ∈ [1324, 65536]`、`dwNumEntries ∈ [1, 4096]` 与无符号 64 位防溢出步进；过滤 `NaN/Infinity/>= 1e30f` 哨兵并支持 `szSrcUnits` 华氏度转摄氏度；匹配英文不变源名 `CPU temperature` 与 `CPU<n> temperature` 并标 `TempSource = "afterburner"`；`CpuThermalMap` 仅在单组且 `CoreTempsC.Count >= _bySlot.Length` 时按逻辑索引映射每核温度，HT/SMT 机器条目不足时保守仅保留 `PackageTempC`）；
+    3. 第三级 PDH `\Thermal Zone Information(*)` 探测（`TempSource = "acpi_zone"`，绝不填入 `CoreSample.TempC` 冒充核温），过滤 `{273.0..273.3K, 300.0K, 301.0K}` 且连续 5 次零波动的静态占位假温；
+    4. 无真实传感器时诚实返回 `PackageTempC = null`、`CoreSample.TempC = null`、`TempSource = "unavailable"`（`CpuTelemetry` 尾参增 `string TempSource = "unavailable"`）。
 
 ## 3. 27 列排序、墙钟稳态器与真·60s 多维环形回放
 
@@ -319,3 +322,14 @@
 ### 连接采集与投递互不反向驱动
 
 连接快照周期由当前页面与真实交互决定：网络页或有效抽屉焦点约 1 秒，总览端口查询约 4 秒，其他场景约 8 秒（暂停等原有抑制条件仍适用）。进入网络页、首次进入端口查询、焦点切换到新实例可请求即刻刷新；同一条件下排序、翻行或重建投影不应持续打破周期。构建快照不能写回焦点或搜索状态。挂起或最小化时清除需求，恢复时仅重建仍对应当前实例与实时页面的需求。
+
+## 2.2 多线程收敛与 Layer-3 传感器合并调度
+
+- **Layer-3 统一合并调度**：冷启动预热、时钟到期与主循环后调度三处入口统一经 `TriggerSensorRefreshesLocked` 协调，并复用既有单飞标志（`_adapterRefreshRunning`、`_fastPdhRefreshRunning`、`_diskRefreshRunning`）杜绝 Tier-0 与 Tier-1 并发重叠：
+  - **Tier-0 托盘空载**：全部到期传感器（`Adapters -> FastPdh -> Disk`）合并为单个后台任务依次执行，`NextDelay` 在合并批次活跃期间抑制过期网卡/磁盘唤醒以防空转自旋。
+  - **Tier-1 前台交互**：`Adapters + FastPdh` 合并为单个任务，`Disk` 独立运行以避免 `Perfdisk.dll` 几何重扫拖慢快速指标刷新。
+  - 同一批次内的多个预热源先逐一调用 `Prime*()`，再共享**单次** 150 ms 等待；各源独立捕获异常并即时释放各自单飞标志，批次结束若存在新到期源则唤醒采样循环。
+- **`ProcessMetadataCache` 惰性按需工作线程**：不再常驻 2 条空闲后台线程；仅在入队时按需拉起（空载 0 线程、轻载 1 线程，当活跃工作线程均处于阻塞解析或队列积压 `> 16` 时扩容至最多 2 线程）。队列清空满 5 秒后在锁内双检无新项即自行退出；`Dispose()` 与启动共享锁完成并发排空。提供无锁只读 `TryGetCached(pid, createTime)`，供 Tier-0 后台治理扫描在不触发 PE 版本信息 I/O 的前提下复用已缓存元数据。
+- **`SystemResponsivenessProbe` 按需启停**：仅在「主控台活跃且未暂停」或「治理启用且 `ProBalance` 启用」时启动消息队列探测线程；纯静态规则治理驻留托盘时停止该线程。
+- **`PdhTelemetryCollector` 解析缓存与缓冲复用**：`TryParsePhysicalDiskInstance` 维护上限 64 条的有界缓存（含 `"_Total"` 等无效名负缓存）；`RefreshDiskBatch()` 在 `_diskLock` 下清空并复用逻辑盘/物理盘临时字典并原地排序，减少每秒 regex 与 LINQ 分配；`CollectFast()` 按上次核数预分配 `corePerf` 字典。
+- **`NetworkTelemetryCollector` `GetIfEntry2` 快速路径**：首次枚举、`resetRates`、每 15 秒拓扑重扫或打开主控台时走 `GetIfTable2` 维护非过滤活跃网卡与全部物理网卡的 LUID 列表；稳定期仅调用 `GetIfEntry2` 逐条读取已跟踪 LUID（避免重复扫描数十个 WFP/QoS 过滤接口），任意单条读取失败时零副作用回退至 `GetIfTable2`。

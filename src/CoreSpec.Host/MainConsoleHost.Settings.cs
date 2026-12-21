@@ -58,6 +58,8 @@ public sealed partial class MainConsoleHost
                     current.L2IdleDisposeSec = id.GetInt32();
                 if (payload.TryGetProperty("hardwareGpuAccel", out var ga) && (ga.ValueKind == JsonValueKind.True || ga.ValueKind == JsonValueKind.False))
                     current.HardwareGpuAccel = ga.GetBoolean();
+                if (payload.TryGetProperty("preferEfficiencyCores", out var pec) && (pec.ValueKind == JsonValueKind.True || pec.ValueKind == JsonValueKind.False))
+                    current.PreferEfficiencyCores = pec.GetBoolean();
                 if (payload.TryGetProperty("minimizeToTrayOnClose", out var mt) && (mt.ValueKind == JsonValueKind.True || mt.ValueKind == JsonValueKind.False))
                     current.MinimizeToTrayOnClose = mt.GetBoolean();
                 if (payload.TryGetProperty("netTraceMode", out var ntm) && ntm.ValueKind == JsonValueKind.String)
@@ -97,6 +99,7 @@ public sealed partial class MainConsoleHost
             return;
         }
         bool revealedSlimCol = false;
+        bool revealedRuleBadge = false;
         if (saved.TablePrefs.TryGetValue("process", out var savedProcPref) &&
             savedProcPref.Columns.Count > 0)
         {
@@ -109,6 +112,7 @@ public sealed partial class MainConsoleHost
                     _filterRevision++;
                 _viewFilter.IncludeCpuHist = sparkVisible;
                 revealedSlimCol = IsAnySlimmedColumnRevealed(_visibleProcessCols, nextCols);
+                revealedRuleBadge = !_visibleProcessCols.Contains("ruleBadge") && nextCols.Contains("ruleBadge");
                 _visibleProcessCols = nextCols;
             }
         }
@@ -118,6 +122,8 @@ public sealed partial class MainConsoleHost
             Interlocked.Exchange(ref _lastPushedTimelineVersion, -1);
             PushCurrentSnapshotImmediate();
         }
+        if ((revealedSlimCol || revealedRuleBadge) && IsGovernanceViewVisibleEvenIfNotLive)
+            NotifyGovernanceObservationChanged(force: true);
     }
 
     private sealed class PendingWorkspacePatch
@@ -127,6 +133,7 @@ public sealed partial class MainConsoleHost
         public bool HasActiveView; public string? ActiveView;
         public string? GovernanceSubTab;
         public bool HasHardwareSubTab; public string? HardwareSubTab;
+        public bool HasDiskViewMode; public string? DiskViewMode;
         public bool HasRailCollapsed; public bool? RailCollapsed;
         public bool HasClusterFilter; public string? ClusterFilter;
         public bool HasCoreFilterIndex; public int? CoreFilterIndex;
@@ -151,6 +158,7 @@ public sealed partial class MainConsoleHost
             if (src.HasActiveView) { HasActiveView = true; ActiveView = src.ActiveView; }
             GovernanceSubTab = src.GovernanceSubTab ?? GovernanceSubTab;
             if (src.HasHardwareSubTab) { HasHardwareSubTab = true; HardwareSubTab = src.HardwareSubTab; }
+            if (src.HasDiskViewMode) { HasDiskViewMode = true; DiskViewMode = src.DiskViewMode; }
             if (src.HasRailCollapsed) { HasRailCollapsed = true; RailCollapsed = src.RailCollapsed; }
             if (src.HasClusterFilter) { HasClusterFilter = true; ClusterFilter = src.ClusterFilter; }
             if (src.HasCoreFilterIndex) { HasCoreFilterIndex = true; CoreFilterIndex = src.CoreFilterIndex; }
@@ -207,6 +215,12 @@ public sealed partial class MainConsoleHost
             string val = (hst.GetString() ?? "").Trim().ToLowerInvariant();
             p.HasHardwareSubTab = true;
             p.HardwareSubTab = val is "all" or "cpu" or "memory" or "gpu" or "disk" ? val : "all";
+        }
+        if (obj.TryGetProperty("diskViewMode", out var dvm) && dvm.ValueKind == JsonValueKind.String)
+        {
+            string val = (dvm.GetString() ?? "").Trim().ToLowerInvariant();
+            p.HasDiskViewMode = true;
+            p.DiskViewMode = val == "logical" ? "logical" : "physical";
         }
         if (obj.TryGetProperty("railCollapsed", out var rc))
         {
@@ -304,6 +318,7 @@ public sealed partial class MainConsoleHost
         if (src.HasActiveView && src.ActiveView != null) target.ActiveView = src.ActiveView;
         if (src.GovernanceSubTab != null) target.GovernanceSubTab = src.GovernanceSubTab;
         if (src.HasHardwareSubTab && src.HardwareSubTab != null) target.HardwareSubTab = src.HardwareSubTab;
+        if (src.HasDiskViewMode && src.DiskViewMode != null) target.DiskViewMode = src.DiskViewMode;
         if (src.HasRailCollapsed) target.RailCollapsed = src.RailCollapsed;
         if (src.HasClusterFilter) target.ClusterFilter = src.ClusterFilter ?? "all";
         if (src.HasCoreFilterIndex) target.CoreFilterIndex = src.CoreFilterIndex;

@@ -60,7 +60,7 @@ const { chromium } = require('playwright');
           draw({compressedGb:null},{updateText:false});
           check(labels.some(([s])=>s.includes('压缩 —')), 'unavailable compression');
           draw({compressedGb:0},{updateText:false});
-          check(labels.some(([s])=>s.includes('压缩 0.0G')), 'true zero compression');
+          check(labels.some(([s])=>/压缩 0\.0( GiB|G)/.test(s)), 'true zero compression');
           draw({}, {sync:true});
           document.documentElement.dataset.theme = rails ? 'light' : 'dark';
           CoreSpecViz.invalidatePaletteCache();

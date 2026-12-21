@@ -95,9 +95,9 @@ internal sealed class NetworkFocusHistory
         // Layer 1 harvests on the independent 1 Hz history deadline even
         // when UI pushes are five seconds apart. Don't bridge sleep/stalls.
         bool split = _interrupted || _last == null || timestampMs - _last.T > 1500;
-        _last = new NetworkRatePoint(timestampMs, Math.Round(reading.Value.PhysDownBytesSec, 1),
-            Math.Round(reading.Value.PhysUpBytesSec, 1), split);
-        _loopback = Math.Round(reading.Value.LoopbackBytesSec, 1);
+        _last = new NetworkRatePoint(timestampMs, Math.Round(reading.Value.PhysDownBytesSec, 1, MidpointRounding.AwayFromZero),
+            Math.Round(reading.Value.PhysUpBytesSec, 1, MidpointRounding.AwayFromZero), split);
+        _loopback = Math.Round(reading.Value.LoopbackBytesSec, 1, MidpointRounding.AwayFromZero);
         if (_points.Count == MaxPoints) _points.Dequeue();
         _points.Enqueue(_last);
         _snapshot = null;

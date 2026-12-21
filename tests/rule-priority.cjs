@@ -28,15 +28,28 @@ const { chromium } = require('playwright');
 
     assert.deepEqual(await names(), ['a.exe','b.exe','c.exe']);
     assert.deepEqual(await ranks(), ['1','2','3']);
-    assert.equal(await body.locator('tr[draggable=true]').count(), 3, 'rows draggable with default order and no filter');
+    assert.equal(await body.locator('tr[data-reorderable=true]').count(), 3, 'rows reorderable with default order and no filter');
 
-    await body.locator('tr').nth(2).dragTo(body.locator('tr').nth(0), {targetPosition:{x:20,y:2}});
+    // Pointer-based direct manipulation: verify custom theme SVG grabbing cursor stays active while dragging!
+    const srcBox = await body.locator('tr').nth(2).boundingBox();
+    const dstBox = await body.locator('tr').nth(0).boundingBox();
+    await page.mouse.move(srcBox.x + 20, srcBox.y + srcBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(dstBox.x + 20, dstBox.y + 2, { steps: 6 });
+    const dragCursor = await page.evaluate(() => ({
+      active: document.body.classList.contains('is-reordering-gov-rules'),
+      cursor: getComputedStyle(document.body).cursor
+    }));
+    assert.equal(dragCursor.active, true, 'body must enter reordering state during drag');
+    assert.match(dragCursor.cursor, /data:image\/svg\+xml|grabbing/, `expected custom SVG grabbing cursor during drag, got ${dragCursor.cursor}`);
+    await page.mouse.up();
     await page.waitForFunction(() => sent.some(e => e.cmd === 'governance.reorderRules'));
     assert.deepEqual(await lastReorder(), {ids:['c','a','b']});
+    await page.waitForFunction(() => document.querySelector('#govRulesBody td.gov-rank')?.nextElementSibling?.textContent === 'c.exe');
     assert.deepEqual(await names(), ['c.exe','a.exe','b.exe']);
 
-    // regression: rows must stay draggable after a write ack re-rendered the table
-    assert.equal(await body.locator('tr[draggable=true]').count(), 3, 'draggable again after reorder');
+    // regression: rows must stay reorderable after a write ack re-rendered the table
+    assert.equal(await body.locator('tr[data-reorderable=true]').count(), 3, 'reorderable again after reorder');
     assert.match(await body.locator('td.gov-rank').first().textContent(), /⠿/);
 
     // move buttons: first row has no "up", last row no "down"
@@ -49,7 +62,7 @@ const { chromium } = require('playwright');
 
     // filtering disables dragging; the number still reflects real priority
     await page.fill('#govRuleSearch', 'b.exe');
-    assert.equal(await body.locator('tr[draggable=true]').count(), 0);
+    assert.equal(await body.locator('tr[data-reorderable=true]').count(), 0);
     assert.deepEqual(await ranks(), ['3']);
     assert.deepEqual(errors, []);
     console.log('Rule priority: rank column, drag reorder, move buttons and filter lock passed');

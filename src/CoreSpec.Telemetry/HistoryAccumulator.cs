@@ -93,9 +93,9 @@ internal sealed class HistoryAccumulator
             var hp = _slice[i];
             var nr = hp.Pid != 0 && hp.CreateTime > 0 && rates.TryGetValue(hp.Pid, out var rate)
                 ? rate : default;
-            double down = Math.Round(nr.PhysDownBytesSec, 1);
-            double up = Math.Round(nr.PhysUpBytesSec, 1);
-            double loop = Math.Round(nr.LoopbackBytesSec, 1);
+            double down = Math.Round(nr.PhysDownBytesSec, 1, MidpointRounding.AwayFromZero);
+            double up = Math.Round(nr.PhysUpBytesSec, 1, MidpointRounding.AwayFromZero);
+            double loop = Math.Round(nr.LoopbackBytesSec, 1, MidpointRounding.AwayFromZero);
             rows[i] = hp.NetDownBytesSec == down && hp.NetUpBytesSec == up && hp.NetLoopbackBytesSec == loop
                 ? hp : hp with { NetDownBytesSec = down, NetUpBytesSec = up, NetLoopbackBytesSec = loop };
         }

@@ -53,9 +53,25 @@
     return cut === 2 && /^[a-z]:/i.test(s) ? s.slice(0, 3) : s.slice(0, cut);
   }
   const isCatchAllWildcard = pattern => /^[*]+(?:\.[*]+)?$/.test(String(pattern || '').trim());
+  function allMatchers(rule) {
+    if (OBS?.getAllRuleMatches) return OBS.getAllRuleMatches(rule);
+    if (!rule) return [];
+    const out = [];
+    const pat = String(rule.pattern || '').trim();
+    if (pat) out.push({ matchMode: rule.matchMode || 'name', pattern: pat });
+    if (Array.isArray(rule.extraMatches)) {
+      for (const m of rule.extraMatches) {
+        if (!m) continue;
+        const ep = String(m.pattern || '').trim();
+        if (ep) out.push({ matchMode: m.matchMode || 'name', pattern: ep });
+      }
+    }
+    return out;
+  }
+
   function isCatchAllRule(rule) {
     if (OBS?.isCatchAllRule) return OBS.isCatchAllRule(rule);
-    return (rule?.matchMode || 'name') === 'wildcard' && isCatchAllWildcard(rule?.pattern);
+    return allMatchers(rule).some(m => (m.matchMode || 'name') === 'wildcard' && isCatchAllWildcard(m.pattern));
   }
   function normalizePathForMatch(raw) {
     if (OBS?.normalizePathForMatch) return OBS.normalizePathForMatch(raw);
@@ -108,11 +124,9 @@
   }
   const wildcardToRegex = pat => new RegExp(`^${String(pat || '').replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, 'i');
 
-  function matchProcessWithSpan(rule, proc) {
-    if (!rule || !proc) return { matched: false, matchSpan: null, normalizedPath: '' };
-    const pat = String(rule.pattern || '').trim();
-    if (!pat) return { matched: false, matchSpan: null, normalizedPath: '' };
-    const mode = rule.matchMode || 'name';
+  function matchConditionWithSpan(mode, rawPat, proc) {
+    const pat = String(rawPat || '').trim();
+    if (!pat || !proc) return { matched: false, matchSpan: null, normalizedPath: '' };
     const name = String(proc.name || '');
     const rawPath = String(proc.exePath || proc.path || '');
     const normPath = normalizePathForMatch(rawPath);
@@ -138,56 +152,75 @@
     return { matched: ok, matchSpan: null, normalizedPath: normPath };
   }
 
+  function matchProcessWithSpan(rule, proc) {
+    if (!rule || !proc) return { matched: false, matchSpan: null, normalizedPath: '' };
+    const matchers = allMatchers(rule);
+    if (!matchers.length) return { matched: false, matchSpan: null, normalizedPath: '' };
+    let fallbackNorm = '';
+    for (const m of matchers) {
+      const res = matchConditionWithSpan(m.matchMode || 'name', m.pattern, proc);
+      if (!fallbackNorm && res.normalizedPath) fallbackNorm = res.normalizedPath;
+      if (res.matched) return res;
+    }
+    return { matched: false, matchSpan: null, normalizedPath: fallbackNorm };
+  }
+
   function matchProcess(rule, proc) {
     return matchProcessWithSpan(rule, proc).matched;
   }
 
+  function conditionCovers(rMode, rPat, candMode, candPat) {
+    if (isCatchAllRule({ matchMode: rMode, pattern: rPat })) return true;
+    if (rMode === candMode) {
+      if (rMode === 'dir') return isPathUnderDir(ensureDirBoundary(candPat), rPat);
+      if (rMode === 'path' || rMode === 'path_glob') {
+        return normalizePathForMatch(rPat).toLowerCase() === normalizePathForMatch(candPat).toLowerCase();
+      }
+      return rPat.toLowerCase() === candPat.toLowerCase();
+    }
+    if (rMode === 'dir' && candMode === 'path') return isPathUnderDir(candPat, rPat);
+    if (rMode === 'path_glob' && candMode === 'path') return matchPathGlob(rPat, candPat).matched;
+    if (rMode === 'name' && candMode === 'path') {
+      const cn = normName(candPat), rn = normName(rPat);
+      return Boolean(cn) && cn === rn;
+    }
+    if (rMode === 'wildcard' && (candMode === 'name' || candMode === 'path')) {
+      const cn = normName(candPat);
+      return Boolean(cn) && wildcardToRegex(rPat).test(cn);
+    }
+    return false;
+  }
+
   function findShadowingRules(rules, candidate, candidateIndex = -1) {
     if (!Array.isArray(rules) || !candidate) return [];
-    const candPat = String(candidate.pattern || '').trim();
-    if (!candPat) return [];
-    const candMode = candidate.matchMode || 'name';
+    const candMatchers = allMatchers(candidate);
+    if (!candMatchers.length) return [];
     const limit = candidateIndex >= 0 ? Math.min(candidateIndex, rules.length) : rules.length;
     const hits = [];
     for (let i = 0; i < limit; i++) {
       const r = rules[i];
       if (!r || !r.enabled || r.isQuarantined) continue;
       if (candidate.id != null && r.id != null && r.id === candidate.id) continue;
-      const rPat = String(r.pattern || '').trim();
-      if (!rPat) continue;
-      const rMode = r.matchMode || 'name';
+      const rMatchers = allMatchers(r);
+      if (!rMatchers.length) continue;
       let covers = false;
-      if (isCatchAllRule(r)) {
-        covers = true;
-      } else if (rMode === candMode) {
-        if (rMode === 'dir') {
-          covers = isPathUnderDir(ensureDirBoundary(candPat), rPat);
-        } else if (rMode === 'path') {
-          covers = normalizePathForMatch(rPat).toLowerCase() === normalizePathForMatch(candPat).toLowerCase();
-        } else if (rMode === 'path_glob') {
-          covers = normalizePathForMatch(rPat).toLowerCase() === normalizePathForMatch(candPat).toLowerCase();
-        } else {
-          covers = rPat.toLowerCase() === candPat.toLowerCase();
+      for (const rm of rMatchers) {
+        for (const cm of candMatchers) {
+          if (conditionCovers(rm.matchMode || 'name', rm.pattern, cm.matchMode || 'name', cm.pattern)) {
+            covers = true;
+            break;
+          }
         }
-      } else if (rMode === 'dir' && candMode === 'path') {
-        covers = isPathUnderDir(candPat, rPat);
-      } else if (rMode === 'path_glob' && candMode === 'path') {
-        covers = matchPathGlob(rPat, candPat).matched;
-      } else if (rMode === 'name' && candMode === 'path') {
-        const cn = normName(candPat), rn = normName(rPat);
-        covers = Boolean(cn) && cn === rn;
-      } else if (rMode === 'wildcard' && (candMode === 'name' || candMode === 'path')) {
-        const cn = normName(candPat);
-        covers = Boolean(cn) && wildcardToRegex(rPat).test(cn);
+        if (covers) break;
       }
-      if (covers) hits.push({ index: i, rank: i + 1, rule: r, passThrough: Boolean(r.passThrough) });
+      if (covers) hits.push({ index: i, rank: i + 1, rule: r });
     }
     return hits;
   }
 
   // GovernanceStore checks the literal filename for name/path/literal wildcard only.
   // dir / path_glob / regex / real wildcards are checked per-instance at runtime.
-  function ruleProtectionReason({ pattern, matchMode }, forGpu = false) {
+  function singleConditionProtectionReason(pattern, matchMode, forGpu = false) {
     if (!pattern || matchMode === 'dir' || matchMode === 'path_glob' || matchMode === 'regex' ||
         (matchMode === 'wildcard' && /[*?]/.test(pattern))) return '';
     const name = normName(pattern);
@@ -195,6 +228,17 @@
     if (isProtectedName(name)) return name + ' 受保护，不能对其设置自动治理规则。';
     return forGpu && isProtectedName(name, true)
       ? name + ' 的 GPU 优先级受保护。请选择「不修改」以保存其他设置。' : '';
+  }
+
+  function ruleProtectionReason(rule, forGpu = false) {
+    if (!rule) return '';
+    const matchers = allMatchers(rule);
+    if (!matchers.length) return '';
+    for (const m of matchers) {
+      const reason = singleConditionProtectionReason(m.pattern, m.matchMode || 'name', forGpu);
+      if (reason) return reason;
+    }
+    return '';
   }
 
   function protectedGroupReason(p) {
@@ -288,6 +332,7 @@
     let source = opts.source, sourcePath = source?.exePath || '';
     let loading = Boolean(opts.pending), unavailable = false;
     let processes = opts.processes || [], history = opts.history || [], pattern = String(opts.value || '');
+    let extraMatches = Array.isArray(opts.extraMatches) ? opts.extraMatches.filter(m => m && String(m.pattern || '').trim()) : [];
     let matchMode = opts.matchMode || (/[*?]/.test(pattern) ? 'wildcard' : (/^[a-z]:\\/i.test(pattern) ? 'path' : 'name'));
     const originalMode = matchMode, originalPattern = pattern.trim();
     let forGpu = Boolean(opts.forGpu);
@@ -633,7 +678,7 @@
       if (!lines.length) { renderSandboxResults([]); return; }
       const results = lines.map(line => {
         const fname = normName(line);
-        const m = matchProcessWithSpan({ pattern, matchMode }, { name: fname, exePath: line });
+        const m = matchProcessWithSpan({ pattern, matchMode, extraMatches }, { name: fname, exePath: line });
         const prot = isProtectedName(fname) ? `${fname} 受保护` : (forGpu && isProtectedName(fname, true) ? '仅跳过 GPU 优先级' : null);
         return { input: line, normalized: m.normalizedPath || normalizePathForMatch(line), matched: m.matched, matchSpan: m.matchSpan, timedOut: false, protectedReason: m.matched ? prot : null };
       });
@@ -708,10 +753,11 @@
     function scheduleBackendTest(immediate = false) {
       if (testTimer) { clearTimeout(testTimer); testTimer = null; }
       const samples = parseSampleLines();
+      const extraHasRegex = extraMatches.some(m => m.matchMode === 'regex');
       const needsBackend = Boolean(testPatternFn) && Boolean(pattern.trim()) &&
-        (matchMode === 'regex' || matchMode === 'path_glob' || samples.length > 0);
+        (matchMode === 'regex' || matchMode === 'path_glob' || extraHasRegex || samples.length > 0);
       if (!needsBackend) {
-        if (samples.length && matchMode !== 'regex') runLocalSandbox();
+        if (samples.length && matchMode !== 'regex' && !extraHasRegex) runLocalSandbox();
         return;
       }
       const run = async () => {
@@ -720,16 +766,17 @@
           matchMode, pattern: pattern.trim(), forGpu,
           includeLive: true, samplePaths: samples
         };
+        if (extraMatches.length) req.extraMatches = extraMatches;
         try {
           const res = await testPatternFn(req);
           if (destroyed || seq !== testSeq) return;
           if (res?.ok && res.data) {
             applyBackendTestResult(res.data);
-          } else if (samples.length && matchMode !== 'regex') {
+          } else if (samples.length && matchMode !== 'regex' && !extraHasRegex) {
             runLocalSandbox();
           }
         } catch {
-          if (!destroyed && seq === testSeq && samples.length && matchMode !== 'regex') runLocalSandbox();
+          if (!destroyed && seq === testSeq && samples.length && matchMode !== 'regex' && !extraHasRegex) runLocalSandbox();
         }
       };
       if (immediate) run();
@@ -749,7 +796,7 @@
     function renderPreview() {
       // Exact targets can be validated without a sample, even while the
       // candidate list is loading or the host cannot supply one.
-      const reason = ruleProtectionReason({ pattern, matchMode }, forGpu);
+      const reason = ruleProtectionReason({ pattern, matchMode, extraMatches }, forGpu);
       opts.onProtectionChange?.(reason);
       if (reason) {
         onPatternError('');
@@ -823,7 +870,7 @@
         scheduleBackendTest(false);
         return;
       }
-      const st = previewMatches({ pattern, matchMode }, processes, { forGpu });
+      const st = previewMatches({ pattern, matchMode, extraMatches }, processes, { forGpu });
       if (st.gpuOnlyCount) {
         preview.dataset.tone = 'warning';
         preview.textContent = '当前命中 ' + st.matchedCount + ' 个' +
@@ -845,6 +892,10 @@
       setForGpu(value) {
         if (forGpu === Boolean(value)) return;
         forGpu = Boolean(value);
+        renderPreview();
+      },
+      setExtraMatches(list) {
+        extraMatches = Array.isArray(list) ? list.filter(m => m && String(m.pattern || '').trim()) : [];
         renderPreview();
       },
       updateProcesses(list, hist) {

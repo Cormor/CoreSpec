@@ -1341,4 +1341,64 @@ public sealed class PerfOptimizationS2Tests
         Assert.True(Program.HasExactSwitchToken(swArgs, "--disable-gpu"));
         Assert.True(Program.HasExactSwitchToken(swArgs, "--disable-gpu-compositing"));
     }
+
+    [Fact]
+    public void SystemTelemetryEngine_GovernanceActive_TrimsUiBuffersAndAllowsBrowserBurstCompaction()
+    {
+        using var engine = new SystemTelemetryEngine();
+        engine.SetGovernanceActive(active: true, needsResponsivenessProbe: false, scanIntervalMs: 3000);
+        Assert.False(engine.GovernanceNeedsProbeForTest);
+        Assert.Equal(3000, engine.GovernanceScanIntervalMsForTest);
+
+        engine.SetTier1Active(true);
+        var f1 = engine.SampleOnce(forceProcessScan: true);
+        Assert.True(f1.AllProcesses.Count > 0);
+        Assert.True(engine.HasNtProcessBufferForTest);
+
+        engine.SetTier1Active(false);
+        long nowTick = Environment.TickCount64;
+        engine.SetTier0IdleSinceTickForTest(nowTick - 25_000);
+        engine.RunTier0TickForTest(nowTick);
+
+        Assert.True(engine.IsUiBuffersTrimmedForTest);
+        Assert.True(engine.HasNtProcessBufferForTest); // kept alive for continuous governance
+        Assert.True(engine.CanReclaimBrowserBurstForTest);
+        Assert.Empty(engine.GetLatestRawFrame()?.AllProcesses ?? Array.Empty<ProcessEntry>());
+
+        // Updating probe/interval while active stays true must take effect immediately.
+        engine.SetGovernanceActive(active: true, needsResponsivenessProbe: true, scanIntervalMs: 2000);
+        Assert.True(engine.GovernanceNeedsProbeForTest);
+        Assert.Equal(2000, engine.GovernanceScanIntervalMsForTest);
+    }
+
+    [Fact]
+    public void PdhTelemetryCollector_CachesInvalidPhysicalDiskInstanceNames()
+    {
+        Assert.False(PdhTelemetryCollector.TryParsePhysicalDiskInstance("_Total", out _, out _));
+        int countAfterFirst = PdhTelemetryCollector.PhysicalDiskParseCacheCountForTest;
+        Assert.True(countAfterFirst >= 1);
+        Assert.False(PdhTelemetryCollector.TryParsePhysicalDiskInstance("_Total", out _, out _));
+        Assert.Equal(countAfterFirst, PdhTelemetryCollector.PhysicalDiskParseCacheCountForTest);
+    }
+
+    [Fact]
+    public void NetworkTelemetryCollector_UsesFastGetIfEntry2Path_AndRescansOnInvalidate()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var collector = new NetworkTelemetryCollector();
+        var first = collector.CollectAdapters(1.0);
+        Assert.False(collector.UsedFastAdapterPathForTest);
+        Assert.True(collector.TrackedAdapterCountForTest > 0);
+        Assert.True(first.Adapters.Count > 0);
+
+        var second = collector.CollectAdapters(0.5);
+        Assert.True(collector.UsedFastAdapterPathForTest);
+        Assert.Equal(first.Adapters.Count, second.Adapters.Count);
+        Assert.NotNull(second.LoopbackDownMbps);
+
+        collector.InvalidateAdapterTopology();
+        var third = collector.CollectAdapters(0.5);
+        Assert.False(collector.UsedFastAdapterPathForTest);
+        Assert.True(third.Adapters.Count > 0);
+    }
 }

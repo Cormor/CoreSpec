@@ -298,9 +298,17 @@
 
     if (forceMeasure || !tracker || !tracker.ready || w <= 0 || h <= 0) {
       const rect = canvas.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) {
+        if (tracker) {
+          tracker.w = 0;
+          tracker.h = 0;
+          tracker.ready = false;
+        }
+        return null;
+      }
       w = Math.max(20, Math.floor(rect.width));
       h = Math.max(20, Math.floor(rect.height));
-      if (tracker && rect.width > 0 && rect.height > 0) {
+      if (tracker) {
         tracker.w = w;
         tracker.h = h;
         tracker.ready = true;
@@ -893,7 +901,9 @@
       const updateText = opts.updateText !== false;
       const sampleIntervalMs = clamp(Number(opts.sampleIntervalMs) || 1000, 100, 5000);
 
-      const { ctx, w, h } = setupCanvas(this.canvas, this._sizeTracker, isSync);
+      const surface = setupCanvas(this.canvas, this._sizeTracker, isSync || Boolean(opts.forceMeasure));
+      if (!surface) return false;
+      const { ctx, w, h } = surface;
       ctx.fillStyle = pal.canvas;
       ctx.fillRect(0, 0, w, h);
       if (!cores || cores.length === 0) {
@@ -922,6 +932,15 @@
       // inside its 450ms hold. Otherwise an invisible peak needn't keep us awake.
       const peakThreshold = sampleIntervalMs < 500 ? .1 : peakVisibleGap;
       const use2D = this.compactMode || Boolean(opts.compact) || h < 130 || w < 220;
+      const prevMode = this.canvas?.dataset.renderMode || '';
+      const nextMode = use2D ? '2d' : '3d';
+      if (this.canvas && prevMode !== nextMode) {
+        this.canvas.dataset.renderMode = nextMode;
+        if (!this.dragging) {
+          this.canvas.style.cursor = this.hoverCore !== null ? 'pointer' : (use2D ? 'default' : 'grab');
+        }
+        if (this.cb.onModeChange) this.cb.onModeChange(nextMode);
+      }
       if (use2D) {
         return this._render2DCompact(ctx, w, h, cores, pal, coreAlpha, safeDt, snapImmediate, updateText, peakThreshold);
       }
@@ -1227,7 +1246,7 @@
           floatingBadge = {
             x: topCenter[0],
             y: topCenter[1],
-            text: `${c.label} ${Math.round(sc.displayTotal)}% (用${Math.round(sc.displayUser)} 核${Math.round(sc.displayKernel)})`
+            text: `${c.label} ${sc.displayTotal.toFixed(1)}% (用${sc.displayUser.toFixed(1)} 核${sc.displayKernel.toFixed(1)})`
           };
         }
       }
@@ -1254,14 +1273,15 @@
         const pillX = w - 6 - totalW - pillPadX * 2;
         const pillY = 3;
         const pillW = totalW + pillPadX * 2;
-        const labelWidth = (pillX - 8) / plates.length - 6;
+        const labelWidth = (pillX - 8) / plates.length - 12;
         ctx.font = '700 10.5px "Cascadia Code", Consolas, monospace';
         let labelX = 7;
-        for (const pl of plates) {
+        for (let pi = 0; pi < plates.length; pi++) {
+          const pl = plates[pi];
           const label = w < 280 ? pl.label.replace('核 · ', ' ') : pl.label;
           ctx.fillStyle = pal[pl.accentKey] || pal.accent;
           ctx.fillText(label, labelX, 14, labelWidth);
-          labelX += Math.min(labelWidth, ctx.measureText(label).width) + 6;
+          labelX += Math.min(labelWidth, ctx.measureText(label).width) + 14;
         }
         ctx.font = '600 9.5px "Segoe UI", "Microsoft YaHei UI", sans-serif';
         const pillH = 16;
@@ -1356,12 +1376,12 @@
         ? m.kernelPagedGb + m.kernelNonPagedGb : null;
     }
 
-    _amount(gb) {
-      return gb == null ? '—' : gb.toFixed(1) + 'G';
+    _amount(gb, compact = true) {
+      return gb == null ? '—' : gb.toFixed(1) + (compact ? 'G' : ' GiB');
     }
 
-    _compressionLabel(m) {
-      return '压缩 ' + this._amount(m.compressedGb);
+    _compressionLabel(m, compact = true) {
+      return '压缩 ' + this._amount(m.compressedGb, compact);
     }
 
     _inversionLabel(ctx, m, room) {
@@ -1387,13 +1407,16 @@
       const total = m.physicalTotalGb;
       if (!(total > 0) || m.physicalUsedGb == null) return [];
       const active = m.workingActiveGb ?? Math.max(0, m.physicalUsedGb - (m.compressedGb ?? 0) - (m.modifiedGb ?? 0));
+      const standbyColor = p.forcedColors
+        ? p.surface
+        : rgba(p.isColorVision ? p.cpuE : p.memPhys, p.isLight ? .22 : .28, p);
+      const freeColor = p.forcedColors ? p.dataTrack : rgba(p.textMuted, .07, p);
       return [
         [active / total, p.memPhys],
         [(m.compressedGb || 0) / total, p.warning],
         [(m.modifiedGb ?? 0) / total, p.cpuKernel],
-        [(m.standbyGb ?? 0) / total, rgba(p.isColorVision ? p.cpuE : p.info, p.isLight ? .24 : .29, p),
-          p.forcedColors ? p.text : p.isColorVision ? p.cpuE : p.info],
-        [(m.freeGb ?? 0) / total, rgba(p.textMuted, .12, p)]
+        [(m.standbyGb ?? 0) / total, standbyColor, p.forcedColors ? p.text : null],
+        [(m.freeGb ?? 0) / total, freeColor]
       ];
     }
 
@@ -1401,9 +1424,9 @@
       const pad = w < 190 ? 7 : 10;
       const width = w - pad * 2;
       const row = (h - (h >= 117 ? 20 : 0)) / 2;
-      const thickness = clamp(Math.floor(row * .21), 5, 12);
+      const thickness = clamp(Math.floor(row * .17), 5, 7);
       const draw = (i, name, used, total, ink, bands) => {
-        const y = Math.min(Math.round((i + .63) * row), h - thickness - 6);
+        const y = Math.min(Math.round((i + (i ? .58 : .62)) * row), h - thickness - 6);
         ctx.font = `600 ${w < 178 ? 10 : 11}px "Segoe UI", "Microsoft YaHei UI", sans-serif`;
         const reading = total > 0 ? `${name} ${this._capacity(used, total, true)}` : `${name} —`;
         const detailRoom = Math.max(width * .43, width - ctx.measureText(reading).width - 7);
@@ -1422,14 +1445,23 @@
         ctx.fillStyle = p.dataTrack;
         ctx.fillRect(pad, y, width, thickness);
         let offset = pad;
-        for (const [fraction, color, standby] of bands) {
+        for (let bi = 0; bi < bands.length; bi++) {
+          const [fraction, color, fcStandby] = bands[bi];
           const size = fraction * width;
           if (!(size > 0)) continue;
+          // Clean 1px canvas micro-gap between filled composition segments (no harsh midlines).
+          if (bi > 0 && bi < 4 && offset > pad + 0.5 && size >= 1.5) {
+            ctx.fillStyle = p.canvas;
+            ctx.fillRect(Math.round(offset) - 0.5, y, 1, thickness);
+          }
           ctx.fillStyle = color;
           ctx.fillRect(offset, y, size, thickness);
-          if (standby) {
-            ctx.fillStyle = standby;
-            ctx.fillRect(offset, y + Math.floor((thickness - 1) / 2), size, 1.5);
+          if (fcStandby) {
+            ctx.fillStyle = fcStandby;
+            ctx.fillRect(offset, y + (thickness - 1.5) / 2, size, 1.5);
+            ctx.strokeStyle = fcStandby;
+            ctx.lineWidth = 1;
+            ctx.strokeRect(offset + 0.5, y + 0.5, Math.max(0, size - 1), Math.max(0, thickness - 1));
           }
           offset += size;
         }
@@ -1438,22 +1470,18 @@
           ctx.fillRect(pad, y, width, 1);
           ctx.fillRect(pad, y + thickness - 1, width, 1);
         }
-        ctx.fillStyle = rgba(p.canvas, .66, p);
-        for (let k = 1; k < 10; ++k) {
-          ctx.fillRect(Math.round(pad + width * k / 10), y, 1, k === 5 ? thickness : 2);
-        }
         ctx.restore();
         if (i && m.physicalTotalGb > 0 && m.commitLimitGb >= m.physicalTotalGb) {
           const x = Math.round(pad + width * m.physicalTotalGb / m.commitLimitGb);
           ctx.fillStyle = p.canvas;
-          ctx.fillRect(x - 2, y, 4, thickness);
+          ctx.fillRect(x - 1.5, y, 3, thickness);
           ctx.fillStyle = p.warning;
-          ctx.fillRect(x - 1, y - 1, 2, thickness + 1);
+          ctx.fillRect(x - 0.75, y - 1, 1.5, thickness + 1);
           const tip = y + thickness;
           ctx.beginPath();
           ctx.moveTo(x, tip);
-          ctx.lineTo(x - 4, tip + 5);
-          ctx.lineTo(x + 4, tip + 5);
+          ctx.lineTo(x - 3.5, tip + 4.5);
+          ctx.lineTo(x + 3.5, tip + 4.5);
           ctx.closePath();
           ctx.fill();
         }
@@ -1474,9 +1502,14 @@
 
     _dials(ctx, w, h, m, label, p, bands) {
       const col = w / 2;
-      const r = Math.min((col - 36) / 2, (h - 60) / 1.92);
-      const band = clamp(r * .168, 6, 11);
-      const cy = (h - 48 - 1.62 * r) / 2 + r + 4;
+      const availTop = 8;
+      const availBottom = h - 46;
+      const availH = Math.max(40, availBottom - availTop);
+      const r = clamp(Math.min((col - 30) / 2, availH / 1.78), 22, 110);
+      const band = clamp(r * .145, 5.5, 9.5);
+      const topExt = r + band * .5 + 7;
+      const botExt = topExt * .613;
+      const cy = availTop + (availH - (topExt + botExt)) / 2 + topExt;
       const start = .79 * Math.PI, sweep = 1.42 * Math.PI;
       const at = fraction => start + sweep * clamp(fraction, 0, 1);
       const arc = (cx, radius, a, b, thickness, color) => {
@@ -1492,11 +1525,11 @@
         ctx.moveTo(cx + u * from, cy + v * from);
         ctx.lineTo(cx + u * to, cy + v * to);
       };
-      const pointer = (cx, fraction, color) => {
+      const marker = (cx, fraction, color, thick = 1.5, padEdge = 0.5) => {
         ctx.beginPath();
-        radial(cx, fraction, r - band * .5 - 1, r + band * .5 + 1);
-        ctx.strokeStyle = p.canvas; ctx.lineWidth = 4; ctx.stroke();
-        ctx.strokeStyle = color; ctx.lineWidth = 1.75; ctx.stroke();
+        radial(cx, fraction, r - band * .5 - padEdge, r + band * .5 + padEdge);
+        ctx.strokeStyle = p.canvas; ctx.lineWidth = thick + 1.8; ctx.stroke();
+        ctx.strokeStyle = color; ctx.lineWidth = thick; ctx.stroke();
       };
       const draw = (cx, physical) => {
         const total = physical ? m.physicalTotalGb : m.commitLimitGb;
@@ -1504,58 +1537,72 @@
         const fraction = total > 0 ? clamp(amount / total, 0, 1) : 0;
         const color = physical ? p.memPhys : label.commitPct >= 82 ? p.danger : p.memCommit;
         const pct = physical ? label.physicalUsedPct : label.commitPct;
-        // A dark backing, graduated rim and a single bright leading edge.
-        // No blur or continuously running shimmer on software compositors.
         ctx.lineCap = 'butt';
-        arc(cx, r, 0, 1, band + 1, p.dataTrack);
+        // Clean flat backing track
+        arc(cx, r, 0, 1, band, p.dataTrack);
+        const gapFrac = 1 / Math.max(40, r * sweep);
         if (physical) {
           let cursor = 0;
-          for (const [size, ink, standby] of bands) {
+          for (let bi = 0; bi < bands.length; bi++) {
+            const [size, ink, fcStandby] = bands[bi];
             if (size <= 0) continue;
-            arc(cx, r, cursor, cursor + size, band, ink);
-            if (standby) arc(cx, r, cursor, cursor + size, 1.5, standby);
-            cursor += size;
+            const segStart = bi > 0 && bi < 4 && cursor > 0 && size > gapFrac * 2 ? cursor + gapFrac * 0.5 : cursor;
+            const segEnd = cursor + size;
+            if (bi > 0 && bi < 4 && cursor > 0 && size > gapFrac * 2) {
+              arc(cx, r, cursor - gapFrac * 0.5, segStart, band, p.canvas);
+            }
+            arc(cx, r, segStart, segEnd, band, ink);
+            if (fcStandby) {
+              arc(cx, r, segStart, segEnd, 1.5, fcStandby);
+              ctx.beginPath();
+              radial(cx, segStart, r - band * .5, r + band * .5);
+              radial(cx, segEnd, r - band * .5, r + band * .5);
+              ctx.lineWidth = 1;
+              ctx.strokeStyle = fcStandby;
+              ctx.stroke();
+            }
+            cursor = segEnd;
           }
         } else {
           arc(cx, r, 0, fraction, band, color);
         }
         if (p.forcedColors) {
-          // Some contrast themes have just two inks. Reserve a hollow
-          // contour for capacity, a fine spine for standby, solid for use.
           arc(cx, r - band * .5, 0, 1, 1, p.text);
           arc(cx, r + band * .5, 0, 1, 1, p.text);
-        } else if (fraction > 0) {
-          // Shade the moving band, not a full-size translucent layer.
-          const enamel = ctx.createLinearGradient(0, cy - r, 0, cy + r * .7);
-          enamel.addColorStop(0, rgba('#FFFFFF', p.isLight ? .06 : .18, p));
-          enamel.addColorStop(.46, 'transparent');
-          enamel.addColorStop(1, rgba('#000000', p.isLight ? .12 : .22, p));
-          arc(cx, r, 0, fraction, band, enamel);
-          arc(cx, r + band * .5 - 1, 0, fraction, 1, rgba('#FFFFFF', .36, p));
         }
-        if (!p.forcedColors) arc(cx, r - band * .5 - 3, 0, 1, 1, rgba(p.textMuted, .25, p));
+        // Subtle 21-tick outer micro-scale (5 major at 25% steps, 16 quiet minor)
         for (let major = 0; major < 2; major++) {
           ctx.beginPath();
-          for (let i = 0; i <= 40; i++) {
-            if (Number(i % 4 === 0) !== major) continue;
-            radial(cx, i / 40, r + band / 2 + 3, r + band / 2 + (major ? 8 : 5));
+          for (let i = 0; i <= 20; i++) {
+            if (Number(i % 5 === 0) !== major) continue;
+            radial(cx, i / 20, r + band / 2 + 2.5, r + band / 2 + (major ? 6.5 : 4.5));
           }
-          ctx.lineWidth = major ? 1.25 : 1;
-          ctx.strokeStyle = p.forcedColors ? p.text : rgba(p.textMuted, major ? .9 : .68, p);
+          ctx.lineWidth = major ? 1.15 : 0.9;
+          ctx.strokeStyle = p.forcedColors ? p.text : rgba(p.textMuted, major ? .44 : .20, p);
           ctx.stroke();
         }
-        if (fraction > 0 && fraction < 1) pointer(cx, fraction, p.text);
+        // Flush radial leading hairline aligned to actual drawn used-band end
+        const leadFraction = physical && bands.length >= 3
+          ? clamp((bands[0][0] || 0) + (bands[1][0] || 0) + (bands[2][0] || 0), 0, 1)
+          : fraction;
+        if (leadFraction > 0 && leadFraction < 1) {
+          ctx.beginPath();
+          radial(cx, leadFraction, r - band * .5, r + band * .5);
+          ctx.strokeStyle = p.forcedColors ? p.text : rgba(p.text, p.isLight ? .82 : .90, p);
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+        }
         if (!physical && m.physicalTotalGb > 0 && total >= m.physicalTotalGb) {
           const cap = m.physicalTotalGb / total, angle = at(cap);
-          pointer(cx, cap, p.warning);
+          marker(cx, cap, p.warning, 1.5, 0.5);
           ctx.save();
           ctx.translate(cx, cy);
           ctx.rotate(angle);
-          const x = r + band / 2 + 2;
+          const x = r + band / 2 + 1.5;
           ctx.beginPath();
           ctx.moveTo(x, 0);
-          ctx.lineTo(x + 6, -4);
-          ctx.lineTo(x + 6, 4);
+          ctx.lineTo(x + 5, -3.5);
+          ctx.lineTo(x + 5, 3.5);
           ctx.closePath();
           ctx.fillStyle = p.warning;
           ctx.fill();
@@ -1563,30 +1610,39 @@
         }
         const inner = (r - band / 2 - 6) * 1.87;
         ctx.textAlign = 'center';
-        ctx.font = `600 ${clamp(r * .23, 10, 12)}px "Segoe UI", "Microsoft YaHei UI", sans-serif`;
+        ctx.font = `600 ${clamp(r * .22, 10, 12)}px "Segoe UI", "Microsoft YaHei UI", sans-serif`;
         ctx.fillStyle = color;
-        ctx.fillText(physical ? '物理内存' : '虚拟提交', cx, cy - r * .16, inner);
-        ctx.font = `700 ${clamp(r * .39, 14, 25)}px "Segoe UI", "Microsoft YaHei UI", sans-serif`;
+        ctx.fillText(physical ? '物理内存' : '虚拟提交', cx, cy - r * .20, inner);
+        ctx.font = `700 ${clamp(r * .38, 14, 24)}px "Segoe UI", "Microsoft YaHei UI", sans-serif`;
         ctx.fillStyle = !physical && label.commitPct >= 82 ? p.danger : p.text;
-        ctx.fillText(total > 0 && Number.isFinite(pct) ? pct.toFixed(1) + '%' : '—', cx, cy + r * .29, inner);
+        ctx.fillText(total > 0 && Number.isFinite(pct) ? pct.toFixed(1) + '%' : '—', cx, cy + r * .24, inner);
         ctx.font = `600 ${col < 139 ? 11 : 12}px "Cascadia Code", Consolas, monospace`;
         ctx.fillStyle = p.text;
         const capacity = this._capacity(physical ? label.physicalUsedGb : label.commitChargeGb,
           physical ? label.physicalTotalGb : label.commitLimitGb, false);
-        ctx.fillText(total > 0 ? capacity : physical ? '物理 —' : '提交 —', cx, h - 34, col - 16);
+        ctx.fillText(total > 0 ? capacity : physical ? '物理 —' : '提交 —', cx, h - 33, col - 16);
       };
-      ctx.fillStyle = rgba(p.borderControl, .3, p);
+      ctx.fillStyle = p.forcedColors ? p.text : rgba(p.border, .75, p);
       ctx.fillRect(10, h - 24, w - 20, 1);
       draw(col * .5, true);
       draw(col * 1.5, false);
       ctx.font = '600 11px "Segoe UI", "Microsoft YaHei UI", sans-serif';
-      const left = this._compressionLabel(label);
-      const right = this._inversionLabel(ctx, label, w - ctx.measureText(left).width - 28);
-      const room = w - 30 - ctx.measureText(right).width;
-      const full = left + '  ·  内核 ' + this._amount(label.kernelPoolGb);
+      const leftGib = this._compressionLabel(label, false);
+      const rightGib = this._inversionLabel(ctx, label, w - ctx.measureText(leftGib).width - 24);
+      const roomGib = w - 24 - ctx.measureText(rightGib).width;
+      const fullGib = leftGib + ' · 内核 ' + this._amount(label.kernelPoolGb, false);
+      const leftCompact = this._compressionLabel(label, true);
+      const rightCompact = this._inversionLabel(ctx, label, w - ctx.measureText(leftCompact).width - 24);
+      const roomCompact = w - 24 - ctx.measureText(rightCompact).width;
+      const fullCompact = leftCompact + ' · 内核 ' + this._amount(label.kernelPoolGb, true);
+      const useFullGib = ctx.measureText(fullGib).width <= roomGib;
+      const left = useFullGib ? leftGib : leftCompact;
+      const right = useFullGib ? rightGib : rightCompact;
+      const room = useFullGib ? roomGib : roomCompact;
+      const bottomText = useFullGib ? fullGib : (ctx.measureText(fullCompact).width <= roomCompact ? fullCompact : leftCompact);
       ctx.fillStyle = p.textMuted;
       ctx.textAlign = 'left';
-      ctx.fillText(ctx.measureText(full).width <= room ? full : left, 10, h - 8, room);
+      ctx.fillText(bottomText, 10, h - 8, room);
       ctx.fillStyle = label.inversionCount > 0 ? p.warning : p.textMuted;
       ctx.textAlign = 'right';
       ctx.fillText(right, w - 10, h - 8, w - 30 - ctx.measureText(left).width);
@@ -1621,7 +1677,9 @@
       const target = copyFields(mem);
       // Unknown compression is already included in active memory. Never tween
       // a partition across a change of accounting basis.
-      const { ctx, w, h, dpr, resized } = setupCanvas(this.canvas, this._sizeTracker, Boolean(opts.sync));
+      const tlSurface = setupCanvas(this.canvas, this._sizeTracker, Boolean(opts.sync || opts.forceMeasure));
+      if (!tlSurface) return false;
+      const { ctx, w, h, dpr, resized } = tlSurface;
       const basisChanged = previous && (
         (target.compressedGb == null) !== (previous.compressedGb == null) ||
         (target.modifiedGb == null) !== (previous.modifiedGb == null) ||
@@ -1990,7 +2048,9 @@
         this._returning = true;
       }
       const tick = this._collect(opts, replay, projection, newer);
-      const { ctx, w, h } = setupCanvas(this.canvas, this._sizeTracker, Boolean(opts.sync));
+      const scopeSurface = setupCanvas(this.canvas, this._sizeTracker, Boolean(opts.sync || opts.forceMeasure));
+      if (!scopeSurface) return false;
+      const { ctx, w, h } = scopeSurface;
       ctx.fillStyle = pal.canvas;
       ctx.fillRect(0, 0, w, h);
       ctx.textAlign = 'left';
@@ -2329,7 +2389,9 @@
         else this._diskPeakEnv = scale;
       }
 
-      const { ctx, w, h, dpr, resized } = setupCanvas(this.canvas, this._sizeTracker, Boolean(opts.sync));
+      const tlSurface = setupCanvas(this.canvas, this._sizeTracker, Boolean(opts.sync || opts.forceMeasure));
+      if (!tlSurface) return false;
+      const { ctx, w, h, dpr, resized } = tlSurface;
       const replay = opts.replay || this.replayOffsetSec > 0;
       const baseSig = this.getStateSignature(this.timeline, this.replayOffsetSec, metric, pal, replay);
       const envSig = metric === 'net'
@@ -2427,6 +2489,12 @@
 
         plotAreaAndLine(rateA, this._netPeakEnv, pal.netDown, 0.24, 1.6);
         plotAreaAndLine(rateB, this._netPeakEnv, pal.netUp, 0, 1.5, 2);
+        const domNet = Number.isFinite(rateA[activeIdx]) && Number.isFinite(rateB[activeIdx])
+          ? Math.max(rateA[activeIdx], rateB[activeIdx])
+          : (Number.isFinite(rateB[activeIdx]) ? rateB[activeIdx] : rateA[activeIdx]);
+        markerY = Number.isFinite(domNet)
+          ? baseY - clamp(domNet / Math.max(1e-6, this._netPeakEnv), 0, 1) * plotH
+          : null;
       } else if (metric === 'mem') {
         const physVals = this.timeline.map(t => t.physicalUsedPct);
         const commitVals = this.timeline.map(t => t.commitPct);
@@ -2437,6 +2505,12 @@
       } else if (metric === 'disk') {
         plotAreaAndLine(rateA, this._diskPeakEnv, pal.diskRead, 0.22, 1.6);
         plotAreaAndLine(rateB, this._diskPeakEnv, pal.diskWrite, 0, 1.5, 2);
+        const domDisk = Number.isFinite(rateA[activeIdx]) && Number.isFinite(rateB[activeIdx])
+          ? Math.max(rateA[activeIdx], rateB[activeIdx])
+          : (Number.isFinite(rateB[activeIdx]) ? rateB[activeIdx] : rateA[activeIdx]);
+        markerY = Number.isFinite(domDisk)
+          ? baseY - clamp(domDisk / Math.max(1e-6, this._diskPeakEnv), 0, 1) * plotH
+          : null;
       } else {
         const memVals = this.timeline.map(t => t.physicalUsedPct);
         const cpuVals = this.timeline.map(t => t.cpuTimePct);

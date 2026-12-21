@@ -203,6 +203,28 @@ const { chromium } = require('playwright');
           && [summary,el,el.querySelector('[data-lx-part=value]')].every(e => e.clientWidth >= e.scrollWidth);
       }), 'summary and long select label fit at ' + width);
     }
+    // Verify preferEfficiencyCores toggle & rollback on hybrid CPU.
+    const eff = narrow.locator('#btnTogglePreferEfficiencyCores');
+    const effLabel = () => narrow.locator('#preferEfficiencyCoresStateLabel').innerText();
+    assert.equal(await eff.getAttribute('aria-checked'), 'true');
+    assert.equal(await effLabel(), '已开启');
+    await narrow.evaluate(() => {
+      window.effQueue = [];
+      const orig = chrome.webview.postMessage;
+      chrome.webview.postMessage = m => {
+        if (m.cmd === 'settings.save' && 'preferEfficiencyCores' in m.payload) window.effQueue.push(m);
+        else orig(m);
+      };
+    });
+    await eff.click();
+    assert.equal(await effLabel(), '保存中');
+    await narrow.evaluate(() => {
+      const m = window.effQueue[0];
+      pushMessage({type:'reply', reqId:m.reqId, ok:false, errorCode:'SETTINGS_WRITE_FAILED', message:'磁盘未写入', data:m.payload});
+    });
+    assert.equal(await eff.getAttribute('aria-checked'), 'true');
+    assert.equal(await effLabel(), '已开启');
+
     assert.deepEqual(errors, []);
     console.log('Preferences: rollback, reversed acks, normalization, session-only, external changes, interval drafts, drag and tray policy passed');
   } finally { await browser.close(); }

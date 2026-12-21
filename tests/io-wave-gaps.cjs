@@ -101,7 +101,14 @@ const { chromium } = require('playwright');
         check(paths() === 'mml/mll' && !arcs.length, 'timeline skipped a gap or invented marker');
         clear();
         timeline.render(ticks,2,null,{metric,sync:true});
-        check(arcs.length === 1 && arcs[0][1] === 96, 'zero marker missing');
+        // Dominant active direction (write/up = 4 vs read/down = 0) lifts marker above baseline (96).
+        check(arcs.length === 1 && arcs[0][1] < 96, 'dominant direction marker missing');
+        const zeroTicks = ticks.map((t, idx) => idx === 2
+          ? {...t, diskReadMbSec:0, diskWriteMbSec:0, netDownMbps:0, netUpMbps:0, rateSamples:[]}
+          : t);
+        clear();
+        timeline.render(zeroTicks,2,null,{metric,sync:true});
+        check(arcs.length === 1 && arcs[0][1] === 96, 'true-both-zero marker missing');
         const pair = [ticks[2],{...ticks[2], timestampMs:4000, rateSamples:[{
           timestampMs:3500, diskReadMbSec:null, netDownMbps:null, diskWriteMbSec:2, netUpMbps:2
         }]}];

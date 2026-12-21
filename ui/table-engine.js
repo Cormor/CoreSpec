@@ -776,7 +776,7 @@
         if (item.disabled) {
           btn.disabled = true;
           btn.style.opacity = '0.5';
-          btn.style.cursor = 'not-allowed';
+          btn.style.cursor = 'var(--lx-cursor-not-allowed, not-allowed)';
         }
 
         const leftSpan = document.createElement('span');
