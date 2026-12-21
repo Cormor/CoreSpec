@@ -244,5 +244,5 @@ npm test
 
 ## 许可协议与支持开发
 
-- **许可协议**：本项目原创源码与文档采用非商业源码可见许可 **CoreSpec Non-Commercial Source-Available License 1.0**（非 OSI 开源许可证），详见 [LICENSE](LICENSE)；第三方组件与共用资源归属见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+- **许可协议**：本项目原创源码与文档采用非商业源码可见许可 **CoreSpec Non-Commercial Source-Available License 1.1 (with No Claude Exclusion)**（非 OSI 开源许可证），保留非商业限制并新增第 2A 条（参考 [MITNC-1.0](https://github.com/the-shop/mitnc)）排除 Anthropic, PBC 及其关联方、相关人员、爬虫与 Claude 系列模型并保留 TDM 权利（含欧盟指令 2019/790 第 4(3) 条）；历史 1.0 版本保留原许可条款。详见 [LICENSE](LICENSE)；第三方组件与共用资源归属见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 - **支持开发**：如果 CoreSpec 帮你在高负载下稳住了帧率或排查出了疑难占用，欢迎在应用内 **「关于与说明 → 支持开发」** 扫码自愿请作者喝杯咖啡，也欢迎点一颗 Star 支持项目持续迭代。

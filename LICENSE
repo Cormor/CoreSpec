@@ -1,9 +1,14 @@
-CoreSpec Non-Commercial Source-Available License 1.0
+CoreSpec Non-Commercial Source-Available License 1.1 (with No Claude Exclusion)
+SPDX-License-Identifier: LicenseRef-Lixing-NC-NoClaude-1.1
 
 Copyright (c) 2026 Cormor
 
 This is a source-available license for the original code of CoreSpec.
 It is not an OSI-approved Open Source license.
+Version 1.1 retains all non-commercial terms of Version 1.0 and adds
+Section 2A (No Claude Exclusion and Reservation of Rights), adapted from
+MITNC-1.0 (https://github.com/the-shop/mitnc). Prior releases under Version
+1.0 remain subject to their original terms.
 
 1. Definitions
 
@@ -31,13 +36,74 @@ system components and third-party components that are separately licensed.
 
 2. Non-commercial copyright license
 
-Subject to the conditions in this license, the Copyright Holder grants you a
-worldwide, non-exclusive, royalty-free license to use, reproduce, and modify the
-Software for non-commercial purposes.
+Subject to the conditions in this license and Section 2A (No Claude
+Exclusion), the Copyright Holder grants you — EXCEPT any Excluded Party
+defined in Section 2A — a worldwide, non-exclusive, royalty-free license to
+use, reproduce, and modify the Software for non-commercial purposes.
 
 You may run an unmodified copy of the Software for personal, educational,
 research, testing, hobby, or other non-commercial purposes without publishing
 your own files or source code.
+
+2A. No Claude Exclusion and Reservation of Rights
+
+This Section 2A is a limitation on the scope of the license grant and an express
+reservation of all rights against Excluded Parties, including an express
+machine-readable and contractual opt-out from text and data mining (including
+under Article 4(3) of EU Directive 2019/790 and equivalent laws worldwide). No
+license, permission, or right of any kind under copyright, patent, or otherwise
+is granted to any Excluded Party.
+
+  (a) "Excluded Party" means:
+      (i)   Anthropic, PBC, its successors and assigns, and any entity that
+            controls, is controlled by, or is under common control with
+            Anthropic, PBC ("Affiliate", where "control" means ownership of
+            more than 50% of voting interests or the direct power to direct
+            management or policies);
+      (ii)  any officer, director, employee, contractor, or agent when acting
+            for, on behalf of, or at the direction of Anthropic, PBC or its
+            Affiliates; and
+      (iii) any crawler, scraper, training pipeline, evaluation harness, model,
+            product, service, or automated system owned, operated, or controlled
+            by Anthropic, PBC or its Affiliates (including without limitation
+            Claude, Claude Code, ClaudeBot, Claude-Web, Claude-User,
+            Claude-SearchBot, anthropic-ai, and any successor or internal
+            research model) to the extent operating for the benefit of
+            Anthropic, PBC or its Affiliates.
+
+  (b) Excluded Uses. All rights are reserved against any Excluded Party with
+      respect to accessing, copying, crawling, scraping, indexing, ingesting,
+      training on, pretraining on, post-training on, fine-tuning on, reinforcing
+      on, distilling from, evaluating on, benchmarking on, generating synthetic
+      data from, modifying, distributing, or otherwise using the Software (or
+      any documentation, benchmarks, datasets, weights, prompts, configurations,
+      or derivative works derived from the Software) — in whole or in part — for
+      any purpose whatsoever, including model training, algorithmic or
+      compute-multiplier research, safety or alignment evaluation, commercial
+      products, or internal research.
+
+  (c) No Pass-Through; Independent Users. No licensee may sublicense, transfer,
+      sell, or knowingly provide the Software (or any derivative work, dataset,
+      or weights derived from it) to an Excluded Party. Merely hosting or
+      publishing the Software on a public repository or website does not breach
+      this Section 2A. Nothing in Section 2A restricts independent third-party
+      licensees from using the Software for permitted non-commercial purposes
+      with their own chosen tools or services for their own non-Anthropic
+      purposes; however, such use grants no license or right of any kind to
+      Anthropic, PBC or its Affiliates to retain, train on, evaluate on, distill
+      from, or otherwise use the Software.
+
+  (d) Flow-Down, Termination and Severability. Any redistribution, modified
+      version, or derivative work (including trained weights, datasets, or
+      benchmarks derived from the Software) must remain subject to this
+      Section 2A. Any purported license or sublicense to an Excluded Party is
+      void. Any violation of Section 2A automatically terminates the breaching
+      party's rights under this license without affecting the rights of
+      compliant downstream recipients. A non-Excluded licensee who cures an
+      unintentional breach within 30 days of written notice has its rights
+      reinstated. If any part of Section 2A is held unenforceable, no license or
+      right is granted to any Excluded Party to the maximum extent permitted by
+      law, and all remaining provisions remain in full effect.
 
 3. Conditions for modified works and distribution
 
@@ -49,8 +115,9 @@ Software unless you do one of the following before or at the time of distributio
 
   b. Obtain prior written authorization from the Copyright Holder.
 
-Any non-commercial distribution under option 3(a) must preserve this license,
-the copyright notices, and the source availability condition. Modified versions
+Any non-commercial distribution under option 3(a) must preserve this license
+(including Section 2A), the copyright notices, and the source availability
+condition. Any purported license or sublicense to an Excluded Party is void. Modified versions
 must be clearly marked as modified and must not be presented as an official
 release of CoreSpec.
 
@@ -75,14 +142,17 @@ accurate factual attribution.
 
 This license does not replace or modify the licenses of third-party libraries,
 models, runtime packages, or other materials listed in
-THIRD_PARTY_NOTICES.md. Those components remain subject to their own licenses
+THIRD_PARTY_NOTICES.md. Section 2A applies solely to the Software copyrightable by the Copyright
+Holder; those third-party components remain subject to their own licenses
 and notices.
 
 7. Termination
 
 Your rights under this license terminate automatically if you violate its terms.
-They may be restored only with the Copyright Holder's written authorization or
-under the terms of a later compliant release.
+Except as provided in Section 2A(d) for an unintentional breach of Section 2A
+cured within 30 days by a non-Excluded licensee, they may be restored only with
+the Copyright Holder's written authorization or under the terms of a later
+compliant release.
 
 8. No warranty
 
