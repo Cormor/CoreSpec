@@ -285,6 +285,13 @@ internal static partial class Program
         var engine = new SystemTelemetryEngine(_nvml.Open);
         var processCtrl = new ProcessController(ledger, logger, engine.GetOwnedProcessIds);
 
+        // Apply self hard affinity BEFORE engine.Start() so the initial synchronous SampleOnce()
+        // captures the real pinned affinity mask rather than a transient pre-pin full mask.
+        var schedulerSettings = settingsStore.Load();
+        var schedulerPolicy = new SelfSchedulerPolicy(engine.Topology, schedulerSettings.PreferEfficiencyCores, logger);
+        schedulerPolicy.ApplyInitialSelfPolicy();
+        _nvml.SetChildAffinityApplier(schedulerPolicy.ApplyToNewChildHandle);
+
         bool effectiveStartMinimized;
         if (elevatedHandoff)
         {
@@ -306,14 +313,28 @@ internal static partial class Program
         engine.Start();
         logger.Info("App", $"CoreSpec started pid={Environment.ProcessId} elevated={engine.IsElevated} handoff={elevatedHandoff} surface={handoffSnapshot?.Surface ?? (effectiveStartMinimized ? "tray" : "console")} view={initialView ?? "overview"} sort={initialSortBy ?? "cpu"} desc={initialSortDesc ?? true} minimized={effectiveStartMinimized} assets={assets.AssetCount}");
 
-        using var ctx = new TrayApplicationContext(
-            engine, processCtrl, startupMgr, serviceMgr, autoStart,
-            settingsStore, assets, logger, primaryGuard, effectiveStartMinimized,
-            initialView, initialSortBy, initialSortDesc,
-            handoffSnapshot, takeoverSnapshot, autoElevateDeclined,
-            registerChildCpuSetsProvider: _nvml.SetPreferredCpuSetIdsProvider);
-
-        Application.Run(ctx);
+        TrayApplicationContext ctx;
+        try
+        {
+            ctx = new TrayApplicationContext(
+                engine, processCtrl, startupMgr, serviceMgr, autoStart,
+                settingsStore, assets, logger, primaryGuard, effectiveStartMinimized,
+                initialView, initialSortBy, initialSortDesc,
+                handoffSnapshot, takeoverSnapshot, autoElevateDeclined,
+                governanceEngine: null,
+                registerChildCpuSetsProvider: null,
+                registerChildAffinityApplier: _nvml.SetChildAffinityApplier,
+                preInitializedSchedulerPolicy: schedulerPolicy);
+        }
+        catch
+        {
+            schedulerPolicy.Dispose();
+            throw;
+        }
+        using (ctx)
+        {
+            Application.Run(ctx);
+        }
         return 0;
     }
 

@@ -262,13 +262,46 @@ public sealed class TrayApplicationContext : ApplicationContext
         bool autoElevateDeclined = false,
         ProcessGovernanceEngine? governanceEngine = null,
         Action<Func<uint[]?>>? registerChildCpuSetsProvider = null)
+        : this(
+            engine, processCtrl, startupMgr, serviceMgr, autoStartMgr,
+            settingsStore, assets, logger, singleInstance, startMinimized,
+            initialView, initialSortBy, initialSortDesc,
+            handoffSnapshot, takeoverSnapshot, autoElevateDeclined,
+            governanceEngine, registerChildCpuSetsProvider,
+            registerChildAffinityApplier: null,
+            preInitializedSchedulerPolicy: null)
+    {
+    }
+
+    internal TrayApplicationContext(
+        SystemTelemetryEngine engine,
+        ProcessController processCtrl,
+        StartupManager startupMgr,
+        ServiceManager serviceMgr,
+        AutoStartManager autoStartMgr,
+        SettingsStore settingsStore,
+        EmbeddedAssetStore assets,
+        BoundedLogger logger,
+        SingleInstanceManager singleInstance,
+        bool startMinimized,
+        string? initialView,
+        string? initialSortBy,
+        bool? initialSortDesc,
+        ElevatedHandoffSnapshot? handoffSnapshot,
+        AutostartTakeoverSnapshot? takeoverSnapshot,
+        bool autoElevateDeclined,
+        ProcessGovernanceEngine? governanceEngine,
+        Action<Func<uint[]?>>? registerChildCpuSetsProvider,
+        Action<Action<IntPtr>?>? registerChildAffinityApplier,
+        SelfSchedulerPolicy? preInitializedSchedulerPolicy)
     {
         _engine = engine;
         _processCtrl = processCtrl;
         _settingsStore = settingsStore;
         _settings = _settingsStore.Load();
-        _schedulerPolicy = new SelfSchedulerPolicy(engine.Topology, _settings.PreferEfficiencyCores, logger);
+        _schedulerPolicy = preInitializedSchedulerPolicy ?? new SelfSchedulerPolicy(engine.Topology, _settings.PreferEfficiencyCores, logger);
         registerChildCpuSetsProvider?.Invoke(_schedulerPolicy.GetActiveChildCpuSetIds);
+        registerChildAffinityApplier?.Invoke(_schedulerPolicy.ApplyToNewChildHandle);
         _schedulerPolicy.AttachEngine(engine);
         _governance = governanceEngine == null ? new GovernanceSession(engine, processCtrl)
             : GovernanceSession.ForInjectedEngine(engine, processCtrl, governanceEngine, settingsStore);

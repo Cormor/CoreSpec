@@ -1,5 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using CoreSpec.Control;
 using CoreSpec.Native;
@@ -316,6 +318,48 @@ public sealed partial class MainConsoleHost
             if (OpenReleaseUrlLauncherForTest != null)
             {
                 return OpenReleaseUrlLauncherForTest(validUrl);
+            }
+            if (!validUrl.Any(c => char.IsWhiteSpace(c) || c == '"' || char.IsControl(c)))
+            {
+                string explorerExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+                if (File.Exists(explorerExe))
+                {
+                    var si = new STARTUPINFOW { cb = (uint)Marshal.SizeOf<STARTUPINFOW>() };
+                    var cmdLine = new StringBuilder($"\"{explorerExe}\" \"{validUrl}\"");
+                    if (Kernel32Api.CreateProcessW(
+                            explorerExe,
+                            cmdLine,
+                            IntPtr.Zero,
+                            IntPtr.Zero,
+                            false,
+                            NativeConstants.CREATE_SUSPENDED,
+                            IntPtr.Zero,
+                            Path.GetDirectoryName(explorerExe),
+                            ref si,
+                            out var pi))
+                    {
+                        bool resumed = false;
+                        try
+                        {
+                            ProcessController.ResetProcessAffinityToSystemMask(pi.hProcess);
+                            if (Kernel32Api.ResumeThread(pi.hThread) != uint.MaxValue)
+                            {
+                                resumed = true;
+                            }
+                            else
+                            {
+                                Kernel32Api.TerminateProcess(pi.hProcess, 1);
+                            }
+                        }
+                        finally
+                        {
+                            if (pi.hThread != IntPtr.Zero) Kernel32Api.CloseHandle(pi.hThread);
+                            if (pi.hProcess != IntPtr.Zero) Kernel32Api.CloseHandle(pi.hProcess);
+                        }
+                        if (resumed)
+                            return ControlActionResult.Success("已在浏览器中打开官方发布页面。", new { url = validUrl });
+                    }
+                }
             }
             Process.Start(new ProcessStartInfo(validUrl) { UseShellExecute = true });
             return ControlActionResult.Success("已在浏览器中打开官方发布页面。", new { url = validUrl });

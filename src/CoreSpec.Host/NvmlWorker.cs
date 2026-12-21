@@ -21,6 +21,7 @@ internal sealed class NvmlSession
     private readonly byte[]? _initialHash;
     private readonly bool _measure;
     private Func<uint[]?>? _childCpuSetsProvider;
+    private Action<IntPtr>? _childAffinityApplier;
     internal string Mode { get; private set; } = "unused";
     internal bool Exited { get; private set; } = true;
     internal int Replies { get; private set; }
@@ -35,6 +36,9 @@ internal sealed class NvmlSession
 
     internal void SetPreferredCpuSetIdsProvider(Func<uint[]?>? provider) =>
         Volatile.Write(ref _childCpuSetsProvider, provider);
+
+    internal void SetChildAffinityApplier(Action<IntPtr>? applier) =>
+        Volatile.Write(ref _childAffinityApplier, applier);
 
     private static (string?, byte[]?) CaptureWorkerIdentity()
     {
@@ -65,17 +69,18 @@ internal sealed class NvmlSession
                 using var file = File.OpenRead(_image);
                 if (CryptographicOperations.FixedTimeEquals(_initialHash, Fingerprint(file)))
                 {
-                    uint[]? cpuSets = Volatile.Read(ref _childCpuSetsProvider)?.Invoke();
+                    Action<IntPtr>? applier = Volatile.Read(ref _childAffinityApplier);
+                    uint[]? cpuSets = applier == null ? Volatile.Read(ref _childCpuSetsProvider)?.Invoke() : null;
                     bool standard = IsStandardProcess();
                     child = new Worker(this, cancellation);
                     if (standard)
                     {
-                        child.StartStandard(_image, cpuSets);
+                        child.StartStandard(_image, applier, cpuSets);
                         Mode = "worker";
                     }
                     else
                     {
-                        child.StartRestrictedDeElevated(_image, cpuSets);
+                        child.StartRestrictedDeElevated(_image, applier, cpuSets);
                         Mode = "worker-restricted";
                     }
                     return child;
@@ -285,7 +290,7 @@ internal sealed class NvmlSession
                 throw new InvalidOperationException();
         }
 
-        internal void StartStandard(string image, uint[]? preferredCpuSets)
+        internal void StartStandard(string image, Action<IntPtr>? affinityApplier, uint[]? preferredCpuSets)
         {
             InitKillJob();
             _cancellation.ThrowIfCancellationRequested();
@@ -303,13 +308,15 @@ internal sealed class NvmlSession
             if (!Kernel32Api.AssignProcessToJobObject(_job.DangerousGetHandle(), _process.Handle) ||
                 !Kernel32Api.GetProcessTimes(_process.Handle, out var creation, out _, out _, out _) || creation.ToInt64() <= 0)
                 throw new InvalidOperationException();
-            if (preferredCpuSets is { Length: > 0 })
+            if (affinityApplier != null)
+                affinityApplier(_process.Handle);
+            else if (preferredCpuSets is { Length: > 0 })
                 SelfSchedulerPolicy.ApplyCpuSetsToHandle(_process.Handle, preferredCpuSets);
             _identity = new((uint)_process.Id, creation.ToInt64());
             if (Request(Hello, _replies.ReadByte) != Hello) throw new InvalidDataException();
         }
 
-        internal unsafe void StartRestrictedDeElevated(string image, uint[]? preferredCpuSets)
+        internal unsafe void StartRestrictedDeElevated(string image, Action<IntPtr>? affinityApplier, uint[]? preferredCpuSets)
         {
             InitKillJob();
             _cancellation.ThrowIfCancellationRequested();
@@ -436,7 +443,9 @@ internal sealed class NvmlSession
                     creation.ToInt64() <= 0)
                     throw new InvalidOperationException("Failed to attach job or read creation time for restricted worker.");
 
-                if (preferredCpuSets is { Length: > 0 })
+                if (affinityApplier != null)
+                    affinityApplier(_processHandle.DangerousGetHandle());
+                else if (preferredCpuSets is { Length: > 0 })
                     SelfSchedulerPolicy.ApplyCpuSetsToHandle(_processHandle.DangerousGetHandle(), preferredCpuSets);
 
                 _identity = new(pi.dwProcessId, creation.ToInt64());

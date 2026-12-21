@@ -975,11 +975,11 @@
               </span>
             </button>
 
-            <!-- C19 LixingSwitch: 优先运行在能效核（E 核） -->
+            <!-- C19 LixingSwitch: 锁定运行在能效核（E 核） -->
             <button type="button" role="switch" class="lx-button lx-switch setting-switch-row" id="btnTogglePreferEfficiencyCores" aria-checked="true" data-lx-component="C19">
               <span class="setting-switch-copy">
-                <span class="setting-title">优先运行在能效核（E 核）</span>
-                <span class="setting-desc" id="preferEfficiencyCoresDesc">混合架构 CPU 上默认将核鉴及子进程调度至 E 核，避免占用性能核（P 核）。</span>
+                <span class="setting-title">锁定运行在能效核（E 核）</span>
+                <span class="setting-desc" id="preferEfficiencyCoresDesc">混合架构 CPU 上默认以硬亲和性将核鉴及子进程锁定在 E 核，避免占用性能核（P 核）。</span>
               </span>
               <span class="setting-switch-ctrl">
                 <span class="setting-switch-state" id="preferEfficiencyCoresStateLabel">已开启</span>

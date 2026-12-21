@@ -795,6 +795,32 @@ public sealed class SystemTelemetryEngine : IDisposable
         }
     }
 
+    public void UpdateCachedProcessAffinity(uint pid, long createTime, ulong affinityMask)
+    {
+        if (pid <= 4 || createTime <= 0 || affinityMask == 0) return;
+        _meta.UpdateCachedAffinityMask(pid, createTime, affinityMask);
+        lock (_stateLock)
+        {
+            if (_latestFrame == null || _latestFrame.AllProcesses.Count == 0) return;
+            var list = _latestFrame.AllProcesses;
+            List<ProcessEntry>? updated = null;
+            for (int i = 0; i < list.Count; i++)
+            {
+                var p = list[i];
+                if (p.Pid == pid && p.CreateTime == createTime && p.AffinityMask != affinityMask)
+                {
+                    updated ??= new List<ProcessEntry>(list);
+                    updated[i] = p with { AffinityMask = affinityMask };
+                }
+            }
+            if (updated != null)
+            {
+                _latestFrame = _latestFrame with { AllProcesses = updated };
+                _latestAllProcesses = updated;
+            }
+        }
+    }
+
     public void SetActiveView(string activeView)
     {
         string next = string.IsNullOrWhiteSpace(activeView) ? "overview" : activeView.Trim();

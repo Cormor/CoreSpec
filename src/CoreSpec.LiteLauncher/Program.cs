@@ -14,8 +14,8 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("Lixing 砺行")]
 [assembly: AssemblyProduct("CoreSpec 核鉴系统资源与进程监视器")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 Cormor")]
-[assembly: AssemblyVersion("2.7.0.0")]
-[assembly: AssemblyFileVersion("2.7.0.0")]
+[assembly: AssemblyVersion("2.7.1.0")]
+[assembly: AssemblyFileVersion("2.7.1.0")]
 
 namespace CoreSpec.LiteLauncher
 {

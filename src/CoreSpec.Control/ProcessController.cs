@@ -373,14 +373,36 @@ public sealed partial class ProcessController
                 string explorerExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
                 if (!isElevated)
                 {
+                    var si = new STARTUPINFOW { cb = (uint)Marshal.SizeOf<STARTUPINFOW>() };
+                    if (!Kernel32Api.CreateProcessW(
+                            explorerExe,
+                            null,
+                            IntPtr.Zero,
+                            IntPtr.Zero,
+                            false,
+                            NativeConstants.CREATE_SUSPENDED,
+                            IntPtr.Zero,
+                            Path.GetDirectoryName(explorerExe),
+                            ref si,
+                            out var pi))
+                    {
+                        int launchErr = Marshal.GetLastWin32Error();
+                        return ControlActionResult.Fail("RESTART_LAUNCH_FAILED", launchErr, $"重启桌面资源管理器失败（Win32 {launchErr}）。");
+                    }
                     try
                     {
-                        var psi = new ProcessStartInfo(explorerExe) { UseShellExecute = true };
-                        Process.Start(psi);
+                        ResetProcessAffinityToSystemMask(pi.hProcess);
+                        if (Kernel32Api.ResumeThread(pi.hThread) == uint.MaxValue)
+                        {
+                            int resumeErr = Marshal.GetLastWin32Error();
+                            Kernel32Api.TerminateProcess(pi.hProcess, 1);
+                            return ControlActionResult.Fail("RESTART_LAUNCH_FAILED", resumeErr, $"恢复桌面资源管理器失败（Win32 {resumeErr}）。");
+                        }
                     }
-                    catch (Exception ex)
+                    finally
                     {
-                        return ControlActionResult.Fail("RESTART_LAUNCH_FAILED", 0, $"重启桌面资源管理器失败：{ex.Message}");
+                        if (pi.hThread != IntPtr.Zero) Kernel32Api.CloseHandle(pi.hThread);
+                        if (pi.hProcess != IntPtr.Zero) Kernel32Api.CloseHandle(pi.hProcess);
                     }
                 }
                 else
@@ -426,6 +448,19 @@ public sealed partial class ProcessController
             if (hMediumPrimary != IntPtr.Zero)
                 Kernel32Api.CloseHandle(hMediumPrimary);
         }
+    }
+
+    public static bool ResetProcessAffinityToSystemMask(IntPtr hProcess)
+    {
+        if (hProcess == IntPtr.Zero || !OperatingSystem.IsWindows()) return false;
+        ushort groupCount = 16;
+        ushort[] groups = new ushort[16];
+        if (!Kernel32Api.GetProcessGroupAffinity(hProcess, ref groupCount, groups) || groupCount != 1)
+            return false;
+        if (!Kernel32Api.GetProcessAffinityMask(hProcess, out nuint procMask, out nuint sysMask) || sysMask == 0)
+            return false;
+        if (procMask == sysMask) return true;
+        return Kernel32Api.SetProcessAffinityMask(hProcess, sysMask);
     }
 
     public ControlActionResult SetAffinity(uint pid, long expectedCreateTime, ulong requestedMask, string? hintName = null,
@@ -1229,7 +1264,7 @@ public sealed partial class ProcessController
                         IntPtr.Zero,
                         IntPtr.Zero,
                         false,
-                        0x08000000u, // CREATE_NO_WINDOW
+                        NativeConstants.CREATE_NO_WINDOW | NativeConstants.CREATE_SUSPENDED,
                         IntPtr.Zero,
                         directory,
                         ref si,
@@ -1239,9 +1274,23 @@ public sealed partial class ProcessController
                     failReason = "标准权限无焦点启动失败。";
                     return false;
                 }
-                newPid = pi.dwProcessId;
-                if (pi.hThread != IntPtr.Zero) Kernel32Api.CloseHandle(pi.hThread);
-                if (pi.hProcess != IntPtr.Zero) Kernel32Api.CloseHandle(pi.hProcess);
+                try
+                {
+                    ResetProcessAffinityToSystemMask(pi.hProcess);
+                    if (Kernel32Api.ResumeThread(pi.hThread) == uint.MaxValue)
+                    {
+                        win32Error = Marshal.GetLastWin32Error();
+                        Kernel32Api.TerminateProcess(pi.hProcess, 1);
+                        failReason = "恢复标准权限进程失败。";
+                        return false;
+                    }
+                    newPid = pi.dwProcessId;
+                }
+                finally
+                {
+                    if (pi.hThread != IntPtr.Zero) Kernel32Api.CloseHandle(pi.hThread);
+                    if (pi.hProcess != IntPtr.Zero) Kernel32Api.CloseHandle(pi.hProcess);
+                }
                 if (newPid == 0)
                 {
                     failReason = "未取得新进程号。";

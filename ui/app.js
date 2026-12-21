@@ -1592,6 +1592,21 @@
       ? `进程网速：${settingWrites.busy('netTraceMode') ? '保存中 · ' : ''}${policy}模式（需管理员权限和可用通道）` : '');
   }
 
+  function hasEfficiencyCores() {
+    const isHetero = state.topology?.isHeterogeneous ?? state.snapshot?.cpu?.isHeterogeneous;
+    if (!isHetero) return false;
+    const eCount = state.topology?.eCoreCount ?? state.snapshot?.cpu?.eCoreCount;
+    const pCount = state.topology?.pCoreCount ?? state.snapshot?.cpu?.pCoreCount;
+    if ((eCount != null && eCount <= 0) || (pCount != null && pCount <= 0)) return false;
+    const cores = state.topology?.cores;
+    if (Array.isArray(cores) && cores.length > 0) {
+      const hasVerifiedECore = cores.some(c =>
+        (c.cluster === 'E' || c.cluster === 2) && Number(c.cpuSetId || 0) > 0);
+      if (!hasVerifiedECore) return false;
+    }
+    return true;
+  }
+
   function syncSettingsControls() {
     const stdUser = state.elevationCapability === 'standard_user_no_auto_elevate';
     const elevSupported = !stdUser && state.autoStart?.elevatedSupported !== false;
@@ -1719,13 +1734,14 @@
       : state.browserHardwareAccel === null ? (gpuOn ? '设为开启' : '设为关闭')
       : gpuOn === state.browserHardwareAccel ? (gpuOn ? '已开启' : '已关闭') : (gpuOn ? '下次开启' : '下次关闭'));
 
-    // C19 LixingSwitch: 优先运行在能效核（E 核）
+    // C19 LixingSwitch: 锁定运行在能效核（E 核）
     const btnEffCores = document.getElementById('btnTogglePreferEfficiencyCores');
     const descEffCores = document.getElementById('preferEfficiencyCoresDesc');
-    const isHybridCpu = Boolean(state.topology?.isHeterogeneous ?? state.snapshot?.cpu?.isHeterogeneous);
+    const isHybridCpu = hasEfficiencyCores();
     const effOn = state.settings.preferEfficiencyCores !== false;
-    if (switchInstances.preferEfficiencyCores) switchInstances.preferEfficiencyCores.setChecked(effOn);
-    else if (btnEffCores) btnEffCores.setAttribute('aria-checked', String(effOn));
+    const displayEffChecked = isHybridCpu ? effOn : false;
+    if (switchInstances.preferEfficiencyCores) switchInstances.preferEfficiencyCores.setChecked(displayEffChecked);
+    else if (btnEffCores) btnEffCores.setAttribute('aria-checked', String(displayEffChecked));
     if (btnEffCores) {
       btnEffCores.disabled = !isHybridCpu;
       btnEffCores.setAttribute('aria-disabled', String(!isHybridCpu));
@@ -1734,9 +1750,11 @@
       : settingWrites.busy('preferEfficiencyCores') ? '保存中'
       : effOn ? '已开启' : '已关闭');
     if (descEffCores) {
-      descEffCores.textContent = isHybridCpu
-        ? '混合架构 CPU 上默认将核鉴及子进程调度至 E 核，避免占用性能核（P 核）。'
-        : '当前处理器非混合大小核架构，无需单独调度至 E 核。';
+      descEffCores.textContent = !isHybridCpu
+        ? '当前处理器无 P/E 混合大小核，已自动跳过 E 核硬亲和绑定（保持系统默认全核调度）。'
+        : state.topology?.clusterFilterSupported === false
+          ? '混合架构多处理器组 CPU 上默认通过 CPU Sets 将核鉴及子进程调度至 E 核，避免占用性能核（P 核）。'
+          : '混合架构 CPU 上默认以硬亲和性将核鉴及子进程锁定在 E 核，避免占用性能核（P 核）。';
     }
 
     const followUpOn = state.settings.trayFollowUp !== false;
@@ -13843,10 +13861,9 @@
       switchInstances.preferEfficiencyCores = new SwitchCtor(elEffCores, {
         checked: state.settings.preferEfficiencyCores !== false,
         onChange: (checked) => {
-          const isHybridCpu = Boolean(state.topology?.isHeterogeneous ?? state.snapshot?.cpu?.isHeterogeneous);
-          if (!isHybridCpu) return;
+          if (!hasEfficiencyCores()) return;
           saveSettingsPatch({ preferEfficiencyCores: checked }, {
-            success: checked ? '已将核鉴及子进程优先调度至 E 核。' : '已解除 E 核约束，允许系统调度至全部核心。'
+            success: checked ? '已通过硬亲和将核鉴及子进程锁定在 E 核。' : '已解除 E 核硬亲和限制，恢复全部可用核心调度。'
           });
         }
       });

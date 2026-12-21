@@ -225,6 +225,74 @@ const { chromium } = require('playwright');
     assert.equal(await eff.getAttribute('aria-checked'), 'true');
     assert.equal(await effLabel(), '已开启');
 
+    // Verify non-hybrid (no P/E cores) CPU disables the switch cleanly without writing settings.save.
+    const uniformPage = await browser.newPage({viewport:{width:1060, height:700}});
+    uniformPage.setDefaultTimeout(3500);
+    uniformPage.on('pageerror', e => errors.push(e.stack));
+    await require('./ui-fixture.cjs')(uniformPage, false, true, false, {
+      sample: {
+        cpu: {
+          timePct: 25, utilityPct: 25, equivCores: 1, userPct: 20, kernelPurePct: 4, dpcPct: 1, isrPct: 0,
+          currentFreqGhz: 3.8, baseClockGhz: 3.6, logicalCores: 4, isHeterogeneous: false, pCoreCount: 0, eCoreCount: 0,
+          cores: [20, 30, 25, 25].map((totalPct, index) => ({
+            index, totalPct, label: 'C' + index, cluster: 'U', userPct: totalPct - 5, kernelPurePct: 4, dpcPct: 1, isrPct: 0, freqGhz: 3.8
+          }))
+        }
+      },
+      ready: { browserHardwareAccel: false }
+    });
+    await uniformPage.locator('.nav-item[data-view=settings]').click();
+    const uEff = uniformPage.locator('#btnTogglePreferEfficiencyCores');
+    assert.equal(await uEff.isDisabled(), true);
+    assert.equal(await uEff.getAttribute('aria-disabled'), 'true');
+    assert.equal(await uEff.getAttribute('aria-checked'), 'false');
+    assert.equal(await uniformPage.locator('#preferEfficiencyCoresStateLabel').innerText(), '不适用');
+    assert.match(await uniformPage.locator('#preferEfficiencyCoresDesc').innerText(), /无 P\/E/);
+    const savesBefore = await uniformPage.evaluate(() => window.sent.filter(m => m.cmd === 'settings.save').length);
+    await uEff.click({ force: true });
+    const savesAfter = await uniformPage.evaluate(() => window.sent.filter(m => m.cmd === 'settings.save').length);
+    assert.equal(savesAfter, savesBefore);
+    await uniformPage.close();
+
+    // Verify degraded hybrid topology (all cpuSetId == 0) also disables the switch cleanly.
+    const degradedPage = await browser.newPage({viewport:{width:1060, height:700}});
+    degradedPage.setDefaultTimeout(3500);
+    degradedPage.on('pageerror', e => errors.push(e.stack));
+    await degradedPage.addInitScript(() => {
+      const c = {};
+      let wv;
+      Object.defineProperty(c, 'webview', {
+        configurable: true, enumerable: true,
+        get: () => wv,
+        set: (v) => {
+          if (v && typeof v.addEventListener === 'function') {
+            const origAdd = v.addEventListener.bind(v);
+            v.addEventListener = (type, listener) => origAdd(type, evt => {
+              const d = evt?.data;
+              if (d?.type === 'reply' && d?.data?.topology?.cores) {
+                d.data.topology = {
+                  ...d.data.topology,
+                  isHeterogeneous: true, pCoreCount: 2, eCoreCount: 2, clusterFilterSupported: false,
+                  cores: d.data.topology.cores.map(c => ({ ...c, cpuSetId: 0 }))
+                };
+              }
+              listener(evt);
+            });
+          }
+          wv = v;
+        }
+      });
+      window.chrome = c;
+    });
+    await require('./ui-fixture.cjs')(degradedPage, false, true, false, { sample: {}, ready: { browserHardwareAccel: false } });
+    await degradedPage.locator('.nav-item[data-view=settings]').click();
+    const dEff = degradedPage.locator('#btnTogglePreferEfficiencyCores');
+    assert.equal(await dEff.isDisabled(), true);
+    assert.equal(await dEff.getAttribute('aria-disabled'), 'true');
+    assert.equal(await dEff.getAttribute('aria-checked'), 'false');
+    assert.equal(await degradedPage.locator('#preferEfficiencyCoresStateLabel').innerText(), '不适用');
+    await degradedPage.close();
+
     assert.deepEqual(errors, []);
     console.log('Preferences: rollback, reversed acks, normalization, session-only, external changes, interval drafts, drag and tray policy passed');
   } finally { await browser.close(); }
