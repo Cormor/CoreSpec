@@ -28,11 +28,22 @@ public sealed unsafe class StorageTemperatureReader
     public const uint StorageAdapterTemperatureProperty = NativeConstants.StorageAdapterTemperatureProperty;
     public const uint StorageDeviceTemperatureProperty = NativeConstants.StorageDeviceTemperatureProperty;
     public const long DefaultThrottleMs = 5000;
+    private const long ElevationCooldownMs = 300_000; // 5 minutes
+    private static readonly long[] FailureBackoffMs = { 5_000, 30_000, 120_000, 300_000 };
 
     private static readonly IntPtr InvalidHandleValue = new(-1);
 
+    private readonly record struct FailureBackoffEntry(
+        int Attempts,
+        long NextRetryTickMs,
+        string Status,
+        uint? PhysicalDiskIndex = null,
+        string PhysicalModel = "");
+
     private readonly object _lock = new();
     private readonly HashSet<uint> _unsupportedDiskNumbers = new();
+    private readonly Dictionary<uint, FailureBackoffEntry> _diskBackoff = new();
+    private readonly Dictionary<string, FailureBackoffEntry> _driveBackoff = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<uint, string> _diskModels = new();
     private readonly Dictionary<string, StorageDriveTempReading> _cachedByDrive = new(StringComparer.OrdinalIgnoreCase);
     private long _lastSampleTickMs;
@@ -61,7 +72,7 @@ public sealed unsafe class StorageTemperatureReader
                 if (string.IsNullOrEmpty(drive))
                     continue;
 
-                var reading = ReadSingleDriveLocked(drive, diskCache);
+                var reading = ReadSingleDriveLocked(drive, now, diskCache);
                 nextMap[drive] = reading;
             }
 
@@ -80,6 +91,8 @@ public sealed unsafe class StorageTemperatureReader
         {
             _cachedByDrive.Clear();
             _unsupportedDiskNumbers.Clear();
+            _diskBackoff.Clear();
+            _driveBackoff.Clear();
             _diskModels.Clear();
             _lastSampleTickMs = 0;
         }
@@ -105,22 +118,45 @@ public sealed unsafe class StorageTemperatureReader
         return "";
     }
 
+    private static long ComputeCooldownMs(string status, int prevAttempts, out int nextAttempts)
+    {
+        nextAttempts = prevAttempts < int.MaxValue ? prevAttempts + 1 : prevAttempts;
+        if (string.Equals(status, "elevation_required", StringComparison.Ordinal))
+            return ElevationCooldownMs;
+        int idx = Math.Clamp(prevAttempts, 0, FailureBackoffMs.Length - 1);
+        return FailureBackoffMs[idx];
+    }
+
     private StorageDriveTempReading ReadSingleDriveLocked(
         string drive,
+        long now,
         Dictionary<uint, (double? TempC, string Status, double? WarnC, double? CritC)> diskCache)
     {
-        if (!TryGetPhysicalDiskNumber(drive, out uint diskNumber, out bool accessDenied))
+        if (_driveBackoff.TryGetValue(drive, out var driveFail) && (now - driveFail.NextRetryTickMs) < 0)
         {
             return new StorageDriveTempReading(
-                drive,
-                null,
-                accessDenied ? "elevation_required" : "unsupported");
+                drive, null, driveFail.Status,
+                PhysicalDiskIndex: driveFail.PhysicalDiskIndex,
+                PhysicalModel: driveFail.PhysicalModel);
+        }
+
+        if (!TryGetPhysicalDiskNumber(drive, out uint diskNumber, out bool accessDenied))
+        {
+            string status = accessDenied ? "elevation_required" : "unsupported";
+            int prevAttempts = _driveBackoff.TryGetValue(drive, out var existing) ? existing.Attempts : 0;
+            long cooldownMs = ComputeCooldownMs(status, prevAttempts, out int nextAttempts);
+            _driveBackoff[drive] = new FailureBackoffEntry(nextAttempts, now + cooldownMs, status);
+            return new StorageDriveTempReading(drive, null, status);
         }
 
         string model = GetOrQueryPhysicalDiskModelLocked(diskNumber);
 
         if (diskCache.TryGetValue(diskNumber, out var cachedDisk))
         {
+            if (cachedDisk.Status == "ok")
+                _driveBackoff.Remove(drive);
+            else if (_diskBackoff.TryGetValue(diskNumber, out var sharedBackoff))
+                _driveBackoff[drive] = sharedBackoff with { PhysicalDiskIndex = diskNumber, PhysicalModel = model };
             return new StorageDriveTempReading(
                 drive, cachedDisk.TempC, cachedDisk.Status, cachedDisk.WarnC, cachedDisk.CritC,
                 PhysicalDiskIndex: diskNumber, PhysicalModel: model);
@@ -128,19 +164,45 @@ public sealed unsafe class StorageTemperatureReader
 
         if (_unsupportedDiskNumbers.Contains(diskNumber))
         {
+            _driveBackoff.Remove(drive);
             diskCache[diskNumber] = (null, "unsupported", null, null);
             return new StorageDriveTempReading(
                 drive, null, "unsupported",
                 PhysicalDiskIndex: diskNumber, PhysicalModel: model);
         }
 
-        var queried = QueryPhysicalDriveTemperature(diskNumber);
-        if (queried.Status == "unsupported")
+        if (_diskBackoff.TryGetValue(diskNumber, out var diskFail) && (now - diskFail.NextRetryTickMs) < 0)
         {
-            _unsupportedDiskNumbers.Add(diskNumber);
+            _driveBackoff[drive] = diskFail with { PhysicalDiskIndex = diskNumber, PhysicalModel = model };
+            diskCache[diskNumber] = (null, diskFail.Status, null, null);
+            return new StorageDriveTempReading(
+                drive, null, diskFail.Status,
+                PhysicalDiskIndex: diskNumber, PhysicalModel: model);
         }
 
-        diskCache[diskNumber] = queried;
+        var queried = QueryPhysicalDriveTemperature(diskNumber);
+        if (queried.Status == "ok")
+        {
+            _diskBackoff.Remove(diskNumber);
+            _driveBackoff.Remove(drive);
+        }
+        else if (queried.IsPermanentUnsupported)
+        {
+            _diskBackoff.Remove(diskNumber);
+            _driveBackoff.Remove(drive);
+            _unsupportedDiskNumbers.Add(diskNumber);
+        }
+        else
+        {
+            int prevAttempts = _diskBackoff.TryGetValue(diskNumber, out var existing) ? existing.Attempts : 0;
+            long cooldownMs = ComputeCooldownMs(queried.Status, prevAttempts, out int nextAttempts);
+            var entry = new FailureBackoffEntry(nextAttempts, now + cooldownMs, queried.Status, diskNumber, model);
+            _diskBackoff[diskNumber] = entry;
+            _driveBackoff[drive] = entry;
+        }
+
+        var result = (queried.TempC, queried.Status, queried.WarnC, queried.CritC);
+        diskCache[diskNumber] = result;
         return new StorageDriveTempReading(
             drive, queried.TempC, queried.Status, queried.WarnC, queried.CritC,
             PhysicalDiskIndex: diskNumber, PhysicalModel: model);
@@ -354,7 +416,7 @@ public sealed unsafe class StorageTemperatureReader
         }
     }
 
-    private static (double? TempC, string Status, double? WarnC, double? CritC) QueryPhysicalDriveTemperature(uint diskNumber)
+    private static (double? TempC, string Status, double? WarnC, double? CritC, bool IsPermanentUnsupported) QueryPhysicalDriveTemperature(uint diskNumber)
     {
         string physPath = $@"\\.\PhysicalDrive{diskNumber}";
 
@@ -363,13 +425,13 @@ public sealed unsafe class StorageTemperatureReader
         if (firstAttempt.ShouldRetryWithGenericRead)
         {
             var retryAttempt = QueryPhysicalDriveWithAccess(physPath, NativeConstants.GENERIC_READ);
-            return (retryAttempt.TempC, retryAttempt.Status, retryAttempt.WarnC, retryAttempt.CritC);
+            return (retryAttempt.TempC, retryAttempt.Status, retryAttempt.WarnC, retryAttempt.CritC, retryAttempt.IsPermanentUnsupported);
         }
 
-        return (firstAttempt.TempC, firstAttempt.Status, firstAttempt.WarnC, firstAttempt.CritC);
+        return (firstAttempt.TempC, firstAttempt.Status, firstAttempt.WarnC, firstAttempt.CritC, firstAttempt.IsPermanentUnsupported);
     }
 
-    private static (double? TempC, string Status, double? WarnC, double? CritC, bool ShouldRetryWithGenericRead)
+    private static (double? TempC, string Status, double? WarnC, double? CritC, bool ShouldRetryWithGenericRead, bool IsPermanentUnsupported)
         QueryPhysicalDriveWithAccess(string physPath, uint desiredAccess)
     {
         IntPtr hDisk = Kernel32Api.CreateFileW(
@@ -386,9 +448,12 @@ public sealed unsafe class StorageTemperatureReader
             int openErr = Marshal.GetLastWin32Error();
             if (openErr == NativeConstants.ERROR_ACCESS_DENIED)
             {
-                return (null, "elevation_required", null, null, desiredAccess == 0);
+                return (null, "elevation_required", null, null, desiredAccess == 0, false);
             }
-            return (null, "unsupported", null, null, false);
+            bool permanentOpen = openErr == NativeConstants.ERROR_NOT_SUPPORTED ||
+                                 openErr == NativeConstants.ERROR_INVALID_FUNCTION ||
+                                 openErr == NativeConstants.ERROR_INVALID_PARAMETER;
+            return (null, "unsupported", null, null, false, permanentOpen);
         }
 
         try
@@ -397,12 +462,12 @@ public sealed unsafe class StorageTemperatureReader
             var devRes = QueryStorageTemperatureProperty(hDisk, StorageDeviceTemperatureProperty);
             if (devRes.Ok)
             {
-                return (devRes.TempC, "ok", devRes.WarnC, devRes.CritC, false);
+                return (devRes.TempC, "ok", devRes.WarnC, devRes.CritC, false, false);
             }
 
             if (devRes.AccessDenied)
             {
-                return (null, "elevation_required", null, null, desiredAccess == 0);
+                return (null, "elevation_required", null, null, desiredAccess == 0, false);
             }
 
             if (devRes.UnsupportedOrEmpty)
@@ -410,15 +475,16 @@ public sealed unsafe class StorageTemperatureReader
                 var adapterRes = QueryStorageTemperatureProperty(hDisk, StorageAdapterTemperatureProperty);
                 if (adapterRes.Ok)
                 {
-                    return (adapterRes.TempC, "ok", adapterRes.WarnC, adapterRes.CritC, false);
+                    return (adapterRes.TempC, "ok", adapterRes.WarnC, adapterRes.CritC, false, false);
                 }
                 if (adapterRes.AccessDenied)
                 {
-                    return (null, "elevation_required", null, null, desiredAccess == 0);
+                    return (null, "elevation_required", null, null, desiredAccess == 0, false);
                 }
+                return (null, "unsupported", null, null, false, adapterRes.UnsupportedOrEmpty);
             }
 
-            return (null, "unsupported", null, null, false);
+            return (null, "unsupported", null, null, false, false);
         }
         finally
         {

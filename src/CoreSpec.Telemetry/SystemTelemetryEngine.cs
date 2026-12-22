@@ -600,8 +600,15 @@ public sealed class SystemTelemetryEngine : IDisposable
     {
         int epoch = _gpuView.Epoch;
         if (_disposed || !_hardwareViewActive) return;
-        lock (_hwSyncLock)
+        bool hwLockTaken = false;
+        try
         {
+            Monitor.TryEnter(_hwSyncLock, 5500, ref hwLockTaken);
+            if (!hwLockTaken)
+            {
+                Trace.TraceWarning("TelemetryEngine.EnsureHardwareSensorsSampledNow: timed out waiting for _hwSyncLock (5500ms); skipping preview.");
+                return;
+            }
             lock (_stateLock)
             {
                 if (_disposed || !_gpuView.BeginPreview(_gpuSampler, epoch)) return;
@@ -638,6 +645,10 @@ public sealed class SystemTelemetryEngine : IDisposable
                 }
             }
         }
+        finally
+        {
+            if (hwLockTaken) Monitor.Exit(_hwSyncLock);
+        }
         SampleDiskDetails(epoch, preview: true);
     }
 
@@ -649,8 +660,15 @@ public sealed class SystemTelemetryEngine : IDisposable
         if (!Current()) return;
         var capacity = _driveCapacity.Read(Environment.TickCount64);
         if (!Current()) return;
-        lock (_hwSyncLock)
+        bool hwLockTaken = false;
+        try
         {
+            Monitor.TryEnter(_hwSyncLock, 1500, ref hwLockTaken);
+            if (!hwLockTaken)
+            {
+                Trace.TraceWarning("TelemetryEngine.SampleDiskDetails: timed out waiting for _hwSyncLock (1500ms); skipping disk temp refresh.");
+                return;
+            }
             if (!Current()) return;
             var temps = _storageTemp.ReadDrives(capacity.Names, forceRefresh: preview);
             lock (_stateLock)
@@ -664,6 +682,10 @@ public sealed class SystemTelemetryEngine : IDisposable
                         _latestFrame = _latestFrame with { Disk = _diskDetails.Apply(_latestFrame.Disk) };
                 }
             }
+        }
+        finally
+        {
+            if (hwLockTaken) Monitor.Exit(_hwSyncLock);
         }
     }
 
@@ -4296,12 +4318,25 @@ public sealed class SystemTelemetryEngine : IDisposable
         _etw.Dispose();
         _meta.Dispose();
         _net.Dispose();
-        lock (_hwSyncLock)
+        bool hwLockTaken = false;
+        try
         {
-            _cpuThermal.Dispose();
-            _storageTemp.ClearCache();
-            _pdh.Dispose();
+            Monitor.TryEnter(_hwSyncLock, 1500, ref hwLockTaken);
+            if (hwLockTaken)
+            {
+                _cpuThermal.Dispose();
+                _storageTemp.ClearCache();
+            }
+            else
+            {
+                Trace.TraceWarning("TelemetryEngine.Dispose: timed out waiting for _hwSyncLock (1500ms); skipping _cpuThermal/_storageTemp cleanup to avoid exit deadlock.");
+            }
         }
+        finally
+        {
+            if (hwLockTaken) Monitor.Exit(_hwSyncLock);
+        }
+        _pdh.Dispose();
         _ntReader.Dispose();
     }
 

@@ -1369,6 +1369,9 @@
     return themeArg === 'light' ? 'light' : 'dark';
   }
 
+  let hasAppliedThemeOnce = false;
+  let themeSwitchSeq = 0;
+
   function applyTheme(palette, theme, a11y, reducedMotion, opts = {}) {
     let p = palette || 'telemetry';
     let t = resolveEffectiveTheme(theme || 'dark');
@@ -1385,6 +1388,21 @@
     }
 
     const root = document.documentElement;
+    const effReduced = Boolean(reducedMotion || (rmMediaQuery && rmMediaQuery.matches));
+    if (
+      hasAppliedThemeOnce &&
+      !opts.force &&
+      root.getAttribute('data-palette') === p &&
+      root.getAttribute('data-theme') === t &&
+      root.getAttribute('data-a11y') === a &&
+      state.reducedMotion === effReduced &&
+      !root.style.background &&
+      !(opts.sync && root.classList.contains('theme-switching'))
+    ) {
+      return;
+    }
+
+    hasAppliedThemeOnce = true;
     if (root.style.background) root.style.background = '';
     if (!opts.sync) {
       root.classList.add('theme-switching');
@@ -1392,7 +1410,6 @@
     root.setAttribute('data-palette', p);
     root.setAttribute('data-theme', t);
     root.setAttribute('data-a11y', a);
-    const effReduced = Boolean(reducedMotion || (rmMediaQuery && rmMediaQuery.matches));
     state.reducedMotion = effReduced;
     if (effReduced || contrast?.matches) {
       streamFeedback?.cancel();
@@ -1403,6 +1420,7 @@
     window.LixingComponents?.setReducedMotion?.(effReduced, document);
     updateMeterTransitionMs();
 
+    const seq = ++themeSwitchSeq;
     if (opts.sync) {
       root.classList.remove('theme-switching');
       markAllCanvasesDirty();
@@ -1410,7 +1428,9 @@
       wake3D({ sync: true, forceText: true });
     } else {
       requestAnimationFrame(() => {
+        if (seq !== themeSwitchSeq) return;
         requestAnimationFrame(() => {
+          if (seq !== themeSwitchSeq) return;
           root.classList.remove('theme-switching');
           markAllCanvasesDirty();
           markOffscreenProcRowsDirtyAndFlushVisible(true);
@@ -14834,7 +14854,7 @@
     if (window.matchMedia) {
       const mql = window.matchMedia('(prefers-color-scheme: light)');
       const refreshContrast = () => applyTheme(state.settings.palette, state.settings.theme,
-        state.settings.a11y, state.settings.reducedMotion, { sync: true });
+        state.settings.a11y, state.settings.reducedMotion, { sync: true, force: true });
       const onMediaTheme = () => {
         if (state.settings.themeFollowMode === 'system') {
           state.effectiveTheme = mql.matches ? 'light' : 'dark';
@@ -14847,7 +14867,7 @@
 
       if (rmMediaQuery) {
         const onMediaRm = () => {
-          applyTheme(state.settings.palette, state.settings.theme, state.settings.a11y, state.settings.reducedMotion, { sync: true });
+          applyTheme(state.settings.palette, state.settings.theme, state.settings.a11y, state.settings.reducedMotion, { sync: true, force: true });
           updateMeterTransitionMs();
         };
         if (typeof rmMediaQuery.addEventListener === 'function') rmMediaQuery.addEventListener('change', onMediaRm);
@@ -15018,7 +15038,7 @@
             || prevRm !== state.settings.reducedMotion
             || prevFollow !== state.settings.themeFollowMode;
           if (visualChanged) {
-            applyTheme(state.settings.palette, state.settings.theme, state.settings.a11y, state.settings.reducedMotion, { sync: true });
+            applyTheme(state.settings.palette, state.settings.theme, state.settings.a11y, state.settings.reducedMotion, { sync: true, force: true });
           }
           if (Object.prototype.hasOwnProperty.call(patch, 'overviewHeaderMode') || Object.prototype.hasOwnProperty.call(patch, 'overviewHeaderHeightPx')) {
             applyOverviewHeaderMode({ sync: true });
@@ -15375,7 +15395,7 @@
         }
       }
 
-      applyTheme(state.settings.palette, state.settings.theme, state.settings.a11y, state.settings.reducedMotion, { sync: true });
+      applyTheme(state.settings.palette, state.settings.theme, state.settings.a11y, state.settings.reducedMotion, { sync: true, force: true });
       applyOverviewHeaderMode({ sync: true });
       syncSettingsControls();
       updateStreamBadge();

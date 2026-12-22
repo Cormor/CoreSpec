@@ -453,6 +453,10 @@ public sealed partial class ProcessController
     public static bool ResetProcessAffinityToSystemMask(IntPtr hProcess)
     {
         if (hProcess == IntPtr.Zero || !OperatingSystem.IsWindows()) return false;
+        // Best-effort clear any inherited soft CPU Sets (e.g. CpuSetsFallback mode).
+        try { Kernel32Api.SetProcessDefaultCpuSets(hProcess, null, 0); }
+        catch (EntryPointNotFoundException) { }
+
         ushort groupCount = 16;
         ushort[] groups = new ushort[16];
         if (!Kernel32Api.GetProcessGroupAffinity(hProcess, ref groupCount, groups) || groupCount != 1)
@@ -461,6 +465,88 @@ public sealed partial class ProcessController
             return false;
         if (procMask == sysMask) return true;
         return Kernel32Api.SetProcessAffinityMask(hProcess, sysMask);
+    }
+
+    internal static string QuoteWin32Argument(string value)
+    {
+        int trailingBackslashes = 0;
+        for (int i = value.Length - 1; i >= 0 && value[i] == '\\'; i--)
+            trailingBackslashes++;
+        return trailingBackslashes == 0
+            ? $"\"{value}\""
+            : $"\"{value}{new string('\\', trailingBackslashes)}\"";
+    }
+
+    public static bool StartExplorerWithFullAffinity(string targetPath, bool selectFile, out int win32Error)
+    {
+        win32Error = 0;
+        if (string.IsNullOrWhiteSpace(targetPath) ||
+            targetPath.Contains('"') ||
+            targetPath.Any(char.IsControl))
+        {
+            win32Error = 87; // ERROR_INVALID_PARAMETER
+            return false;
+        }
+
+        string explorerExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+        string quoted = QuoteWin32Argument(targetPath);
+        string arguments = selectFile ? $"/select,{quoted}" : quoted;
+        return StartProcessWithFullAffinity(explorerExe, arguments, createNoWindow: true, out win32Error);
+    }
+
+    public static bool StartProcessWithFullAffinity(
+        string applicationPath,
+        string? arguments,
+        bool createNoWindow,
+        out int win32Error)
+    {
+        win32Error = 0;
+        if (!OperatingSystem.IsWindows() || string.IsNullOrWhiteSpace(applicationPath))
+        {
+            win32Error = 87;
+            return false;
+        }
+
+        uint flags = NativeConstants.CREATE_SUSPENDED | (createNoWindow ? NativeConstants.CREATE_NO_WINDOW : 0u);
+        var si = new STARTUPINFOW { cb = (uint)Marshal.SizeOf<STARTUPINFOW>() };
+        System.Text.StringBuilder? cmdLine = string.IsNullOrEmpty(arguments)
+            ? null
+            : new System.Text.StringBuilder($"\"{applicationPath}\" {arguments}");
+        string? workDir = Path.GetDirectoryName(applicationPath);
+        if (string.IsNullOrEmpty(workDir)) workDir = null;
+
+        if (!Kernel32Api.CreateProcessW(
+                applicationPath,
+                cmdLine,
+                IntPtr.Zero,
+                IntPtr.Zero,
+                false,
+                flags,
+                IntPtr.Zero,
+                workDir,
+                ref si,
+                out var pi))
+        {
+            win32Error = Marshal.GetLastWin32Error();
+            return false;
+        }
+
+        try
+        {
+            ResetProcessAffinityToSystemMask(pi.hProcess);
+            if (Kernel32Api.ResumeThread(pi.hThread) == uint.MaxValue)
+            {
+                win32Error = Marshal.GetLastWin32Error();
+                Kernel32Api.TerminateProcess(pi.hProcess, 1);
+                return false;
+            }
+            return true;
+        }
+        finally
+        {
+            if (pi.hThread != IntPtr.Zero) Kernel32Api.CloseHandle(pi.hThread);
+            if (pi.hProcess != IntPtr.Zero) Kernel32Api.CloseHandle(pi.hProcess);
+        }
     }
 
     public ControlActionResult SetAffinity(uint pid, long expectedCreateTime, ulong requestedMask, string? hintName = null,
@@ -985,12 +1071,8 @@ public sealed partial class ProcessController
 
         try
         {
-            var psi = new ProcessStartInfo("explorer.exe")
-            {
-                UseShellExecute = false,
-                Arguments = $"/select,\"{exePath}\""
-            };
-            Process.Start(psi);
+            if (!StartExplorerWithFullAffinity(exePath, selectFile: true, out int err))
+                return ControlActionResult.Fail("LAUNCH_FAILED", err, $"打开文件位置失败（Win32 {err}）。");
             return ControlActionResult.Success("已在资源管理器中定位目标文件。", new { exePath });
         }
         catch (Exception ex)
@@ -1320,15 +1402,29 @@ public sealed partial class ProcessController
                     wShowWindow = (ushort)NativeConstants.SW_SHOWNOACTIVATE
                 };
                 if (!Advapi32Api.CreateProcessWithTokenW(token, NativeConstants.LOGON_WITH_PROFILE, exePath,
-                        null, NativeConstants.CREATE_NO_WINDOW, IntPtr.Zero, directory, ref si, out var pi))
+                        null, NativeConstants.CREATE_NO_WINDOW | NativeConstants.CREATE_SUSPENDED, IntPtr.Zero, directory, ref si, out var pi))
                 {
                     win32Error = Marshal.GetLastWin32Error();
                     failReason = $"标准权限启动失败（Win32 {win32Error}）。";
                     return false;
                 }
-                newPid = pi.dwProcessId;
-                Kernel32Api.CloseHandle(pi.hThread);
-                Kernel32Api.CloseHandle(pi.hProcess);
+                try
+                {
+                    ResetProcessAffinityToSystemMask(pi.hProcess);
+                    if (Kernel32Api.ResumeThread(pi.hThread) == uint.MaxValue)
+                    {
+                        win32Error = Marshal.GetLastWin32Error();
+                        Kernel32Api.TerminateProcess(pi.hProcess, 1);
+                        failReason = "恢复标准权限进程失败。";
+                        return false;
+                    }
+                    newPid = pi.dwProcessId;
+                }
+                finally
+                {
+                    if (pi.hThread != IntPtr.Zero) Kernel32Api.CloseHandle(pi.hThread);
+                    if (pi.hProcess != IntPtr.Zero) Kernel32Api.CloseHandle(pi.hProcess);
+                }
             }
             failReason = newPid == 0 ? "未取得新进程号。" : "";
             return newPid != 0;
@@ -1392,7 +1488,7 @@ public sealed partial class ProcessController
                 NativeConstants.LOGON_WITH_PROFILE,
                 exePath,
                 null,
-                0,
+                NativeConstants.CREATE_SUSPENDED,
                 IntPtr.Zero,
                 null,
                 ref si,
@@ -1402,10 +1498,23 @@ public sealed partial class ProcessController
             return false;
         }
 
-        win32Error = 0;
-        if (pi.hThread != IntPtr.Zero) Kernel32Api.CloseHandle(pi.hThread);
-        if (pi.hProcess != IntPtr.Zero) Kernel32Api.CloseHandle(pi.hProcess);
-        return true;
+        try
+        {
+            ResetProcessAffinityToSystemMask(pi.hProcess);
+            if (Kernel32Api.ResumeThread(pi.hThread) == uint.MaxValue)
+            {
+                win32Error = Marshal.GetLastWin32Error();
+                Kernel32Api.TerminateProcess(pi.hProcess, 1);
+                return false;
+            }
+            win32Error = 0;
+            return true;
+        }
+        finally
+        {
+            if (pi.hThread != IntPtr.Zero) Kernel32Api.CloseHandle(pi.hThread);
+            if (pi.hProcess != IntPtr.Zero) Kernel32Api.CloseHandle(pi.hProcess);
+        }
     }
 
     private static uint WaitForExplorerRespawn(uint excludedPid, int maxWaitMs)

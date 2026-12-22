@@ -2376,8 +2376,8 @@ public sealed class FlyoutHudForm : Form
             StopTrailingRepaintTimer();
             _trailingRepaintTimer?.Dispose();
             _trailingRepaintTimer = null;
+            UninstallDismissHooks();
         }
-        UninstallDismissHooks();
         base.Dispose(disposing);
     }
 }

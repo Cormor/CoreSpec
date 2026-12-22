@@ -22,7 +22,7 @@ public sealed partial class MainConsoleHost
 {
     public const string VirtualHost = "corespec.localhost";
     public const string VirtualOrigin = "https://corespec.localhost";
-    public const string AppVersion = "2.7.1";
+    public const string AppVersion = "2.7.2";
     private const string StrictCsp =
         "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; frame-ancestors 'none'";
 
@@ -64,6 +64,7 @@ public sealed partial class MainConsoleHost
     private volatile BrowserGeneration _generation = new();
 
     private ConsoleWindowForm? _form;
+    private Icon? _formIcon;
     private WebView2? _webView;
     private ConsoleLoadingOverlayForm? _loadingOverlay;
     private Form? _loadingOverlayHost;
@@ -106,6 +107,8 @@ public sealed partial class MainConsoleHost
     private System.Windows.Forms.Timer? _workspaceDebounceTimer;
     private Rectangle _lastValidNormalBounds;
     private bool _lastWindowMaximized;
+    private Color? _lastWebViewBackColor;
+    private Color? _pendingWebViewBackColor;
 
     // Strictly in-memory session drawer restore for same-process L2 unload -> reopen (never saved to disk)
     private uint _sessionSelectedPid;
@@ -352,26 +355,60 @@ public sealed partial class MainConsoleHost
         _form.ClientSize = new Size(clientW, clientH);
     }
 
-    public void ApplyThemePalette(NativeThemePalette pal, string effectiveTheme)
+    public void ApplyThemePalette(NativeThemePalette pal, string effectiveTheme, bool followSystem = false)
     {
         _uiSync.Post(_ =>
         {
+            bool canvasChanged = false;
             try
             {
-                if (_form != null && !_form.IsDisposed)
+                if (_form != null && !_form.IsDisposed && _form.BackColor != pal.Canvas)
                     _form.BackColor = pal.Canvas;
-                if (_webView != null && !_webView.IsDisposed)
-                    _webView.DefaultBackgroundColor = pal.Canvas;
+                if (_state == L2LifecycleState.Active && !_windowMinimized && _webView != null && !_webView.IsDisposed)
+                {
+                    if (_lastWebViewBackColor != pal.Canvas)
+                    {
+                        _webView.DefaultBackgroundColor = pal.Canvas;
+                        _lastWebViewBackColor = pal.Canvas;
+                        canvasChanged = true;
+                    }
+                    _pendingWebViewBackColor = null;
+                }
+                else
+                {
+                    _pendingWebViewBackColor = pal.Canvas;
+                }
                 _loadingOverlay?.ApplyPalette(pal);
             }
             catch
             {
             }
-            if (_state == L2LifecycleState.Active && _webViewReady)
+            _logger.Info("Theme",
+                $"ApplyThemePalette effective={effectiveTheme} followSystem={followSystem} canvasChanged={canvasChanged} state={_state} minimized={_windowMinimized}");
+            if (followSystem && _state == L2LifecycleState.Active && _webViewReady)
             {
                 PostJsonToUi(new { type = "systemThemeChanged", effectiveTheme });
             }
         }, null);
+    }
+
+    private void FlushPendingWebViewBackColor()
+    {
+        if (!_pendingWebViewBackColor.HasValue) return;
+        Color pending = _pendingWebViewBackColor.Value;
+        if (_state != L2LifecycleState.Active || _windowMinimized || _webView == null || _webView.IsDisposed) return;
+        try
+        {
+            if (_lastWebViewBackColor != pending)
+            {
+                _webView.DefaultBackgroundColor = pending;
+                _lastWebViewBackColor = pending;
+            }
+            _pendingWebViewBackColor = null;
+        }
+        catch
+        {
+        }
     }
 
     internal ConsoleOpenFeedback? OpenFeedback { get; init; }
@@ -447,6 +484,7 @@ public sealed partial class MainConsoleHost
                 ShowFormRespectingMode();
                 _windowMinimized = false;
                 _state = L2LifecycleState.Active;
+                FlushPendingWebViewBackColor();
                 if (_webView != null) _webViewReady = true;
                 Interlocked.Exchange(ref _lastPushedTimelineVersion, -1);
                 string activeViewSnap;
@@ -946,6 +984,8 @@ public sealed partial class MainConsoleHost
             return;
 
         _state = L2LifecycleState.Disposing;
+        _lastWebViewBackColor = null;
+        _pendingWebViewBackColor = null;
         uint pidToWait = _browserPid;
         var exitTcs = _browserExitTcs;
 
@@ -969,6 +1009,7 @@ public sealed partial class MainConsoleHost
             catch { }
             _form = null;
         }
+        DisposeFormIcon();
 
         _state = L2LifecycleState.WaitingBrowserExit;
 
@@ -1027,6 +1068,8 @@ public sealed partial class MainConsoleHost
         var generation = _generation = new BrowserGeneration();
         _webViewReady = false;
         _windowMinimized = false;
+        _lastWebViewBackColor = null;
+        _pendingWebViewBackColor = null;
         // A new renderer starts live. Only resume of the same DOM keeps its cursor.
         lock (_filterLock)
         {
@@ -1103,8 +1146,9 @@ public sealed partial class MainConsoleHost
 
             try
             {
-                var exeIcon = Icon.ExtractAssociatedIcon(Environment.ProcessPath ?? "");
-                if (exeIcon != null) _form.Icon = exeIcon;
+                DisposeFormIcon();
+                _formIcon = Icon.ExtractAssociatedIcon(Environment.ProcessPath ?? "");
+                if (_formIcon != null) _form.Icon = _formIcon;
             }
             catch
             {
@@ -1148,6 +1192,7 @@ public sealed partial class MainConsoleHost
                 Dock = DockStyle.Fill,
                 DefaultBackgroundColor = pal.Canvas
             };
+            _lastWebViewBackColor = pal.Canvas;
             _form.Controls.Add(_webView);
             _loadingOverlay?.SyncToHost(_form);
 
@@ -1210,6 +1255,7 @@ public sealed partial class MainConsoleHost
             };
 
             _state = L2LifecycleState.Active;
+            FlushPendingWebViewBackColor();
             _webViewReady = _webView != null && !_webView.IsDisposed && _webView.CoreWebView2 != null;
             string activeViewSnap;
             lock (_filterLock) activeViewSnap = _activeView;
@@ -1239,12 +1285,15 @@ public sealed partial class MainConsoleHost
                 try { if (!_form.IsDisposed) _form.Dispose(); } catch { }
                 _form = null;
             }
+            DisposeFormIcon();
             if (_env != null)
             {
                 _env.BrowserProcessExited -= OnBrowserProcessExited;
                 _env = null;
             }
             _browserPid = 0;
+            _lastWebViewBackColor = null;
+            _pendingWebViewBackColor = null;
             _engine.SetOwnedWebViewBrowserPid(0);
             _state = L2LifecycleState.Unloaded;
             throw;
@@ -1311,7 +1360,7 @@ public sealed partial class MainConsoleHost
             ? "color-vision" : "standard";
         string rmAttr = settings?.ReducedMotion == true ? " data-lx-reduced-motion=\"1\"" : "";
         string bgHex = $"#{canvasColor.R:X2}{canvasColor.G:X2}{canvasColor.B:X2}";
-        string replacement = $"<html lang=\"zh-CN\" data-palette=\"{palette}\" data-theme=\"{theme}\" data-a11y=\"{a11y}\"{rmAttr} style=\"background:{bgHex}\">";
+        string replacement = $"<html lang=\"zh-CN\" data-palette=\"{palette}\" data-theme=\"{theme}\" data-a11y=\"{a11y}\" data-lx-custom-cursors=\"off\"{rmAttr} style=\"background:{bgHex}\">";
         int start = html.IndexOf("<html", StringComparison.OrdinalIgnoreCase);
         if (start < 0) return html;
         int end = html.IndexOf('>', start);
@@ -1872,14 +1921,8 @@ public sealed partial class MainConsoleHost
                 return OpenLogDirLauncherForTest(logsDir);
             }
 
-            string explorerExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
-            var psi = new ProcessStartInfo(explorerExe)
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true
-            };
-            psi.ArgumentList.Add(logsDir);
-            Process.Start(psi);
+            if (!ProcessController.StartExplorerWithFullAffinity(logsDir, selectFile: false, out int err))
+                return ControlActionResult.Fail("OPEN_LOG_DIR_FAILED", err, $"打开日志目录失败（Win32 {err}）。");
             return ControlActionResult.Success("已在资源管理器中打开运行日志目录。", new { path = logsDir });
         }
         catch (Exception ex)
@@ -2031,6 +2074,7 @@ public sealed partial class MainConsoleHost
             SetWindowMinimized(false);
             if (_state == L2LifecycleState.Active)
             {
+                FlushPendingWebViewBackColor();
                 SetMemoryTarget(_webView, CoreWebView2MemoryUsageTargetLevel.Normal);
                 string activeViewSnap;
                 lock (_filterLock) activeViewSnap = _activeView;
@@ -2235,6 +2279,8 @@ public sealed partial class MainConsoleHost
                     try { _webView.Dispose(); } catch { }
                     _webView = null;
                 }
+                _lastWebViewBackColor = null;
+                _pendingWebViewBackColor = null;
                 Task Reopen() => OpenConsoleAsync(null, 0, generation);
                 AttachRetryButton(form, () => OpenFeedback?.ObserveAsync(Reopen) ?? Reopen(),
                     ex => _logger.Warn("WebView2", $"Reopen failed: {ex.Message}"));
@@ -2296,6 +2342,8 @@ public sealed partial class MainConsoleHost
         if (_state == L2LifecycleState.Unloaded) return;
 
         _state = L2LifecycleState.Disposing;
+        _lastWebViewBackColor = null;
+        _pendingWebViewBackColor = null;
         _engine.SetTier1Active(false);
         _engine.SetNetworkFocus(null, 0);
         SetHardwareViewState(false);
@@ -2322,6 +2370,7 @@ public sealed partial class MainConsoleHost
             catch { }
             _form = null;
         }
+        DisposeFormIcon();
 
         _state = L2LifecycleState.WaitingBrowserExit;
         await WaitForBrowserExitLockedAsync(pidToWait);
@@ -2340,9 +2389,17 @@ public sealed partial class MainConsoleHost
         _logger.Info("WebView2", $"Released controller for browserPid={pidToWait}; host state=Unloaded.");
     }
 
+    private void DisposeFormIcon()
+    {
+        if (_formIcon == null) return;
+        try { _formIcon.Dispose(); } catch { }
+        _formIcon = null;
+    }
+
     private void ScheduleHeapCompaction(bool force)
     {
         if (_forceClosing) return;
+        if (!force && _state == L2LifecycleState.Active) return;
         long now = Environment.TickCount64;
         long last = Volatile.Read(ref _lastHeapCompactTickMs);
         long minInterval = force ? 15_000 : HeapCompactCooldownMs;
@@ -2357,13 +2414,14 @@ public sealed partial class MainConsoleHost
         if (Interlocked.CompareExchange(ref _heapCompactInFlight, 1, 0) != 0) return;
         Volatile.Write(ref _lastHeapCompactTickMs, now);
 
+        var mode = force ? GCCollectionMode.Forced : GCCollectionMode.Optimized;
         _ = Task.Run(() =>
         {
             try
             {
-                System.Runtime.GCSettings.LargeObjectHeapCompactionMode =
-                    System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
-                GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+                // Keep blocking: false so managed threads (including STA hosting WH_MOUSE_LL) never hit a forced STW pause.
+                // Do not latch LargeObjectHeapCompactionMode.CompactOnce before a non-blocking collect.
+                GC.Collect(2, mode, blocking: false, compacting: true);
             }
             catch
             {

@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using CoreSpec.Control;
 using CoreSpec.Native;
 using Microsoft.Win32.SafeHandles;
 
@@ -20,6 +21,7 @@ internal sealed class NvmlSession
     private readonly string? _image;
     private readonly byte[]? _initialHash;
     private readonly bool _measure;
+    private readonly BoundedLogger _log = new();
     private Func<uint[]?>? _childCpuSetsProvider;
     private Action<IntPtr>? _childAffinityApplier;
     internal string Mode { get; private set; } = "unused";
@@ -59,6 +61,11 @@ internal sealed class NvmlSession
     {
         if (cancellation.IsCancellationRequested) return null;
         Mode = "in-process";
+#if CORESPEC_SINGLE_FILE
+        string fallbackReason = "worker-image-unavailable";
+#else
+        string fallbackReason = "non-single-file-build";
+#endif
         if (_image != null && _initialHash != null)
         {
             Worker? child = null;
@@ -86,15 +93,20 @@ internal sealed class NvmlSession
                     return child;
                 }
                 Mode = "image-changed";
+                fallbackReason = "image-changed";
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
                 child?.Dispose();
                 Mode = cancellation.IsCancellationRequested ? "cancelled" : "launch-unavailable";
+                fallbackReason = Mode;
                 if (!Exited || cancellation.IsCancellationRequested) return null;
             }
         }
-        return cancellation.IsCancellationRequested ? null : NvmlReader.Open();
+        if (cancellation.IsCancellationRequested) return null;
+        _log.Warn("NVML", $"Falling back to in-process NvmlReader.Open() (reason={fallbackReason}, mode={Mode}).");
+        Trace.TraceWarning("NVML falling back to in-process NvmlReader.Open() (reason={0}, mode={1}).", fallbackReason, Mode);
+        return NvmlReader.Open();
     }
 
     internal static byte[] Fingerprint(Stream stream)
@@ -294,26 +306,50 @@ internal sealed class NvmlSession
         {
             InitKillJob();
             _cancellation.ThrowIfCancellationRequested();
-            _process = Process.Start(new ProcessStartInfo(image, Argument)
+            bool childAssignedAndVerified = false;
+            try
             {
-                WorkingDirectory = Path.GetDirectoryName(image)!,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardInput = true,
-                RedirectStandardOutput = true
-            }) ?? throw new InvalidOperationException();
-            _session.Exited = false;
-            _requests = _process.StandardInput.BaseStream;
-            _replies = new BinaryReader(_process.StandardOutput.BaseStream);
-            if (!Kernel32Api.AssignProcessToJobObject(_job.DangerousGetHandle(), _process.Handle) ||
-                !Kernel32Api.GetProcessTimes(_process.Handle, out var creation, out _, out _, out _) || creation.ToInt64() <= 0)
-                throw new InvalidOperationException();
-            if (affinityApplier != null)
-                affinityApplier(_process.Handle);
-            else if (preferredCpuSets is { Length: > 0 })
-                SelfSchedulerPolicy.ApplyCpuSetsToHandle(_process.Handle, preferredCpuSets);
-            _identity = new((uint)_process.Id, creation.ToInt64());
-            if (Request(Hello, _replies.ReadByte) != Hello) throw new InvalidDataException();
+                _process = Process.Start(new ProcessStartInfo(image, Argument)
+                {
+                    WorkingDirectory = Path.GetDirectoryName(image)!,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardInput = true,
+                    RedirectStandardOutput = true
+                }) ?? throw new InvalidOperationException();
+                _session.Exited = false;
+                _requests = _process.StandardInput.BaseStream;
+                _replies = new BinaryReader(_process.StandardOutput.BaseStream);
+                if (!Kernel32Api.AssignProcessToJobObject(_job.DangerousGetHandle(), _process.Handle) ||
+                    !Kernel32Api.GetProcessTimes(_process.Handle, out var creation, out _, out _, out _) || creation.ToInt64() <= 0)
+                    throw new InvalidOperationException("Failed to attach job or read creation time for standard worker.");
+                childAssignedAndVerified = true;
+                if (affinityApplier != null)
+                    affinityApplier(_process.Handle);
+                else if (preferredCpuSets is { Length: > 0 })
+                    SelfSchedulerPolicy.ApplyCpuSetsToHandle(_process.Handle, preferredCpuSets);
+                _identity = new((uint)_process.Id, creation.ToInt64());
+                if (Request(Hello, _replies.ReadByte) != Hello) throw new InvalidDataException();
+            }
+            finally
+            {
+                if (!childAssignedAndVerified && _process != null)
+                {
+                    try
+                    {
+                        Kernel32Api.TerminateProcess(_process.Handle, 1);
+                        uint wait = Kernel32Api.WaitForSingleObject(_process.Handle, 1000);
+                        _session.Exited = _exited = wait == NativeConstants.WAIT_OBJECT_0;
+                    }
+                    catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+                    {
+                        try { _session.Exited = _exited = _process.HasExited; } catch { }
+                    }
+                    _requests?.Dispose(); _requests = null;
+                    _replies?.Dispose(); _replies = null;
+                    _process.Dispose(); _process = null;
+                }
+            }
         }
 
         internal unsafe void StartRestrictedDeElevated(string image, Action<IntPtr>? affinityApplier, uint[]? preferredCpuSets)

@@ -1,5 +1,7 @@
+using System.Collections.Concurrent;
 using System.Drawing;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -154,6 +156,8 @@ public static class DesignTokenPaletteLoader
         @"^rgba?\(\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)(?:\s*,\s*([0-9.]+))?\s*\)$",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
+    private static readonly ConditionalWeakTable<EmbeddedAssetStore, ConcurrentDictionary<string, NativeThemePalette>> PaletteCache = new();
+
     public static NativeThemePalette Load(EmbeddedAssetStore assets, string palette, string theme, string a11y)
     {
         bool isLight = string.Equals(theme, "light", StringComparison.OrdinalIgnoreCase);
@@ -164,6 +168,24 @@ public static class DesignTokenPaletteLoader
             normPalette = "telemetry";
         bool isCv = string.Equals(a11y, "color-vision", StringComparison.OrdinalIgnoreCase);
         string normA11y = isCv ? "color-vision" : "standard";
+
+        var storeCache = PaletteCache.GetValue(assets, static _ => new ConcurrentDictionary<string, NativeThemePalette>(StringComparer.Ordinal));
+        string cacheKey = $"{normPalette}|{normTheme}|{normA11y}";
+        if (storeCache.TryGetValue(cacheKey, out var cached))
+            return cached;
+
+        var loaded = LoadUncached(assets, normPalette, normTheme, isLight, normA11y, isCv);
+        return storeCache.GetOrAdd(cacheKey, loaded);
+    }
+
+    private static NativeThemePalette LoadUncached(
+        EmbeddedAssetStore assets,
+        string normPalette,
+        string normTheme,
+        bool isLight,
+        string normA11y,
+        bool isCv)
+    {
 
         var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 

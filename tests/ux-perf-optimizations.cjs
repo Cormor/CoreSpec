@@ -12,28 +12,23 @@ const loadUI = require('./ui-fixture.cjs');
 
     await loadUI(page, true, true, false);
 
-    // 1. Verify LixingComponents 0.3.5 theme-aware SVG cursors (default untouched!)
+    // 1. Verify CoreSpec disables dynamic SVG cursors (data-lx-custom-cursors="off") for theme-switch responsiveness
     const cursorInfo = await page.evaluate(() => {
-      const C = window.LixingComponents?.Cursors;
       const cs = getComputedStyle(document.documentElement);
       const btn = document.querySelector('button:not(:disabled)');
       return {
         version: window.LixingComponents?.version,
         attr: document.documentElement.dataset.lxCustomCursors,
         pointerVar: cs.getPropertyValue('--lx-cursor-pointer'),
-        nResizeVar: cs.getPropertyValue('--lx-cursor-n-resize'),
-        sResizeVar: cs.getPropertyValue('--lx-cursor-s-resize'),
         defaultCursor: cs.cursor,
         btnCursor: btn ? getComputedStyle(btn).cursor : ''
       };
     });
     assert.equal(cursorInfo.version, '0.3.8');
-    assert.equal(cursorInfo.attr, 'on');
-    assert.match(cursorInfo.pointerVar, /data:image\/svg\+xml/);
-    assert.match(cursorInfo.nResizeVar, /data:image\/svg\+xml/);
-    assert.match(cursorInfo.sResizeVar, /data:image\/svg\+xml/);
+    assert.equal(cursorInfo.attr, 'off');
+    assert.doesNotMatch(cursorInfo.pointerVar, /data:image\/svg\+xml/);
     assert.equal(cursorInfo.defaultCursor, 'auto');
-    assert.match(cursorInfo.btnCursor, /data:image\/svg\+xml/);
+    assert.doesNotMatch(cursorInfo.btnCursor, /data:image\/svg\+xml/);
 
     // 2. Verify [i] info-tip tooltip avoids mouse cursor body (strict vertical stacking)
     const tipCheck = await page.evaluate(async () => {

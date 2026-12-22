@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Diagnostics;
 using CoreSpec.Control;
 using CoreSpec.Host;
@@ -136,19 +137,52 @@ public sealed class SelfSchedulerPolicyTests
         Assert.Equal(0UL, splitPlan.HardMask);
         Assert.Equal(new uint[] { 200, 400 }, splitPlan.CpuSetIds);
 
-        // Multi-group hybrid with ALL E-cores in Group 1 -> HardAffinity on Group 1
+        // Multi-group hybrid with ALL E-cores in Group 1 (>= 4 E-cores) -> HardAffinity on Group 1
         var group1ECores = new[]
         {
             new CoreTopologyInfo(0, 0, 1, CoreClusterType.Performance, "P0", 3500, 100, 0, 0),
             new CoreTopologyInfo(64, 64, 0, CoreClusterType.Efficiency, "E0", 2400, 400, 1, 0),
             new CoreTopologyInfo(65, 65, 0, CoreClusterType.Efficiency, "E1", 2400, 401, 1, 1),
+            new CoreTopologyInfo(66, 66, 0, CoreClusterType.Efficiency, "E2", 2400, 402, 1, 2),
+            new CoreTopologyInfo(67, 67, 0, CoreClusterType.Efficiency, "E3", 2400, 403, 1, 3),
         };
-        var g1Hybrid = new CpuTopology("Group1 E-Cores Hybrid", 3, 3, true, 1, 2, 3.5, group1ECores);
+        var g1Hybrid = new CpuTopology("Group1 E-Cores Hybrid", 5, 5, true, 1, 4, 3.5, group1ECores);
         var g1Plan = SelfSchedulerPolicy.BuildAffinityPlan(g1Hybrid);
         Assert.Equal(SelfSchedulerPolicy.SelfAffinityMode.HardAffinity, g1Plan.Mode);
         Assert.Equal((ushort)1, g1Plan.Group);
-        Assert.Equal(0b11UL, g1Plan.HardMask);
-        Assert.Equal(new uint[] { 400, 401 }, g1Plan.CpuSetIds);
+        Assert.Equal(0b1111UL, g1Plan.HardMask);
+        Assert.Equal(new uint[] { 400, 401, 402, 403 }, g1Plan.CpuSetIds);
+
+        // Small E-core island (< 4 E-cores) -> auto-downgrade to soft CpuSetsFallback (zero hard lock)
+        var tinyECores = new[]
+        {
+            new CoreTopologyInfo(0, 0, 1, CoreClusterType.Performance, "P0", 3500, 100, 0, 0),
+            new CoreTopologyInfo(1, 1, 1, CoreClusterType.Performance, "P1", 3500, 101, 0, 1),
+            new CoreTopologyInfo(2, 2, 0, CoreClusterType.Efficiency, "E0", 2400, 200, 0, 2),
+            new CoreTopologyInfo(3, 3, 0, CoreClusterType.Efficiency, "E1", 2400, 201, 0, 3),
+        };
+        var tinyPlan = SelfSchedulerPolicy.BuildAffinityPlan(new CpuTopology("Tiny E-Core Island", 4, 4, true, 2, 2, 3.5, tinyECores));
+        Assert.Equal(SelfSchedulerPolicy.SelfAffinityMode.CpuSetsFallback, tinyPlan.Mode);
+        Assert.Equal(0UL, tinyPlan.HardMask);
+        Assert.Equal(new uint[] { 200, 201 }, tinyPlan.CpuSetIds);
+
+        // 3-tier hybrid (P + E + LP-E): exclude lowest LP-E tier and keep regular E-cores only
+        var threeTierCores = new[]
+        {
+            new CoreTopologyInfo(0, 0, 2, CoreClusterType.Performance, "P0", 4000, 100, 0, 0),
+            new CoreTopologyInfo(1, 1, 2, CoreClusterType.Performance, "P1", 4000, 101, 0, 1),
+            new CoreTopologyInfo(2, 2, 1, CoreClusterType.Efficiency, "E0", 2800, 200, 0, 2),
+            new CoreTopologyInfo(3, 3, 1, CoreClusterType.Efficiency, "E1", 2800, 201, 0, 3),
+            new CoreTopologyInfo(4, 4, 1, CoreClusterType.Efficiency, "E2", 2800, 202, 0, 4),
+            new CoreTopologyInfo(5, 5, 1, CoreClusterType.Efficiency, "E3", 2800, 203, 0, 5),
+            new CoreTopologyInfo(6, 6, 0, CoreClusterType.Efficiency, "E4", 1500, 300, 0, 6),
+            new CoreTopologyInfo(7, 7, 0, CoreClusterType.Efficiency, "E5", 1500, 301, 0, 7),
+        };
+        var threeTierPlan = SelfSchedulerPolicy.BuildAffinityPlan(new CpuTopology("3-Tier P+E+LPE", 8, 8, true, 2, 6, 4.0, threeTierCores));
+        Assert.Equal(SelfSchedulerPolicy.SelfAffinityMode.HardAffinity, threeTierPlan.Mode);
+        Assert.Equal((ushort)0, threeTierPlan.Group);
+        Assert.Equal(0b111100UL, threeTierPlan.HardMask);
+        Assert.Equal(new uint[] { 200, 201, 202, 203 }, threeTierPlan.CpuSetIds);
 
         // Multi-group hybrid with one invalid CpuSetId == 0 -> None (reject partial set)
         var partialInvalid = new[]
@@ -262,6 +296,23 @@ public sealed class SelfSchedulerPolicyTests
                     Assert.True(ProcessController.ResetProcessAffinityToSystemMask(self));
                     Assert.True(Kernel32Api.GetProcessAffinityMask(self, out nuint afterReset, out _));
                     Assert.Equal((ulong)sysMask, (ulong)afterReset);
+
+                    // 8. ApplySoftPreferenceToHandle (preferECores=true) unlocks inherited E-core hard mask to sysMask
+                    //    and reports EffectiveHardMask for cache sync...
+                    Assert.True(Kernel32Api.SetProcessAffinityMask(self, (nuint)expectedEMask));
+                    var softUnlock = SelfSchedulerPolicy.ApplySoftPreferenceToHandle(self, plan, preferECores: true);
+                    Assert.Equal(SelfSchedulerPolicy.AffinityApplyStatus.Applied, softUnlock.Status);
+                    Assert.Equal((ulong)sysMask, softUnlock.EffectiveHardMask);
+                    Assert.True(Kernel32Api.GetProcessAffinityMask(self, out nuint afterSoftUnlock, out _));
+                    Assert.Equal((ulong)sysMask, (ulong)afterSoftUnlock);
+
+                    // 9. ...and preserves a custom external affinity mask even when preferECores=true.
+                    Assert.True(Kernel32Api.SetProcessAffinityMask(self, (nuint)singleBit));
+                    var softPreserveCustom = SelfSchedulerPolicy.ApplySoftPreferenceToHandle(self, plan, preferECores: true);
+                    Assert.True(softPreserveCustom.IsTerminal);
+                    Assert.Equal(0UL, softPreserveCustom.EffectiveHardMask);
+                    Assert.True(Kernel32Api.GetProcessAffinityMask(self, out nuint afterSoftCustom, out _));
+                    Assert.Equal(singleBit, (ulong)afterSoftCustom);
                 }
             }
         }
@@ -290,5 +341,158 @@ public sealed class SelfSchedulerPolicyTests
         Assert.Null(policy.GetActiveChildCpuSetIds());
         policy.SetPreferEfficiencyCores(true);
         Assert.Equal(new uint[] { 200, 201, 202, 203 }, policy.GetActiveChildCpuSetIds());
+    }
+
+    [Fact]
+    public void BuildAffinityPlan_LunarLakeDisjointLlcDowngradesToCpuSetsFallback_WhileSharedLlcKeepsHardAffinity()
+    {
+        // 2-tier 4P + 4 LP-E sharing NO LLC with P-cores -> CpuSetsFallback
+        var lunarSharedL2 = new[]
+        {
+            new CoreTopologyInfo(0, 0, 1, CoreClusterType.Performance, "P0", 4000, 100, 0, 0, LastLevelCacheIndex: 0),
+            new CoreTopologyInfo(1, 1, 1, CoreClusterType.Performance, "P1", 4000, 101, 0, 1, LastLevelCacheIndex: 0),
+            new CoreTopologyInfo(2, 2, 1, CoreClusterType.Performance, "P2", 4000, 102, 0, 2, LastLevelCacheIndex: 0),
+            new CoreTopologyInfo(3, 3, 1, CoreClusterType.Performance, "P3", 4000, 103, 0, 3, LastLevelCacheIndex: 0),
+            new CoreTopologyInfo(4, 4, 0, CoreClusterType.Efficiency, "E0", 2200, 200, 0, 4, LastLevelCacheIndex: 1),
+            new CoreTopologyInfo(5, 5, 0, CoreClusterType.Efficiency, "E1", 2200, 201, 0, 5, LastLevelCacheIndex: 1),
+            new CoreTopologyInfo(6, 6, 0, CoreClusterType.Efficiency, "E2", 2200, 202, 0, 6, LastLevelCacheIndex: 1),
+            new CoreTopologyInfo(7, 7, 0, CoreClusterType.Efficiency, "E3", 2200, 203, 0, 7, LastLevelCacheIndex: 1),
+        };
+        var lunarPlan = SelfSchedulerPolicy.BuildAffinityPlan(new CpuTopology("Lunar Lake 4P+4LPE", 8, 8, true, 4, 4, 4.0, lunarSharedL2));
+        Assert.Equal(SelfSchedulerPolicy.SelfAffinityMode.CpuSetsFallback, lunarPlan.Mode);
+        Assert.Equal(0UL, lunarPlan.HardMask);
+        Assert.Equal(new uint[] { 200, 201, 202, 203 }, lunarPlan.CpuSetIds);
+
+        // 2-tier 4P + 4 LP-E with per-core disjoint LLC indices -> CpuSetsFallback
+        var lunarPerCoreLlc = lunarSharedL2.Select((c, idx) =>
+            idx < 4 ? c : c with { LastLevelCacheIndex = (byte)(idx - 3) }).ToArray();
+        var lunarPerCorePlan = SelfSchedulerPolicy.BuildAffinityPlan(new CpuTopology("Lunar Lake PerCore LLC", 8, 8, true, 4, 4, 4.0, lunarPerCoreLlc));
+        Assert.Equal(SelfSchedulerPolicy.SelfAffinityMode.CpuSetsFallback, lunarPerCorePlan.Mode);
+        Assert.Equal(0UL, lunarPerCorePlan.HardMask);
+
+        // 2-tier 4P + 4E sharing LLC 0 (Alder/Raptor/Arrow Lake style) -> HardAffinity preserved
+        var sharedLlc = lunarSharedL2.Select(c => c with { LastLevelCacheIndex = 0 }).ToArray();
+        var sharedPlan = SelfSchedulerPolicy.BuildAffinityPlan(new CpuTopology("Shared LLC 4P+4E", 8, 8, true, 4, 4, 4.0, sharedLlc));
+        Assert.Equal(SelfSchedulerPolicy.SelfAffinityMode.HardAffinity, sharedPlan.Mode);
+        Assert.Equal(0b11110000UL, sharedPlan.HardMask);
+    }
+
+    [Fact]
+    public void BuildAffinityPlan_RespectsCpuSetParkedAndRealTimeFlags_WithSafeFallback()
+    {
+        static byte[] MakeCpuSetRecords(params (uint Id, byte EffClass, byte Flags)[] rows)
+        {
+            var buf = new byte[rows.Length * 32];
+            for (int i = 0; i < rows.Length; i++)
+            {
+                var span = buf.AsSpan(i * 32, 32);
+                BinaryPrimitives.WriteUInt32LittleEndian(span, 32);
+                BinaryPrimitives.WriteUInt32LittleEndian(span[8..], rows[i].Id);
+                BinaryPrimitives.WriteUInt16LittleEndian(span[12..], 0);
+                span[14] = (byte)i;
+                span[15] = (byte)i;
+                span[16] = 0;
+                span[18] = rows[i].EffClass;
+                span[19] = rows[i].Flags;
+            }
+            return buf;
+        }
+
+        var plan8 = ProcessorGroupPlan.FromCounts(new[] { 8 }, 8);
+        var partialFlagged = CpuTopologyDetector.Build(
+            "PartialFlagged",
+            plan8,
+            MakeCpuSetRecords(
+                (100, 1, 0x00),
+                (101, 1, 0x00),
+                (200, 0, 0x01), // Parked
+                (201, 0, 0x08), // RealTime
+                (202, 0, 0x00),
+                (203, 0, 0x00),
+                (204, 0, 0x00),
+                (205, 0, 0x00)),
+            Array.Empty<PROCESSOR_POWER_INFORMATION>(),
+            8);
+        var flaggedIds = CpuTopologyDetector.GetUnavailableAffinityCpuSetIds(partialFlagged);
+        Assert.Equal(new uint[] { 200, 201 }, flaggedIds.OrderBy(x => x));
+        Assert.True(partialFlagged.AffinityFilterSupported);
+
+        var partialPlan = SelfSchedulerPolicy.BuildAffinityPlan(partialFlagged);
+        Assert.Equal(SelfSchedulerPolicy.SelfAffinityMode.HardAffinity, partialPlan.Mode);
+        Assert.Equal(new uint[] { 202, 203, 204, 205 }, partialPlan.CpuSetIds);
+        Assert.Equal(0b11110000UL, partialPlan.HardMask);
+
+        // If ALL E-cores are flagged Parked/RealTime, retain all E-cores safely (never empty set).
+        var plan6 = ProcessorGroupPlan.FromCounts(new[] { 6 }, 6);
+        var allFlagged = CpuTopologyDetector.Build(
+            "AllFlagged",
+            plan6,
+            MakeCpuSetRecords(
+                (100, 1, 0x00),
+                (101, 1, 0x00),
+                (200, 0, 0x01),
+                (201, 0, 0x01),
+                (202, 0, 0x08),
+                (203, 0, 0x08)),
+            Array.Empty<PROCESSOR_POWER_INFORMATION>(),
+            6);
+        var fallbackPlan = SelfSchedulerPolicy.BuildAffinityPlan(allFlagged);
+        Assert.Equal(SelfSchedulerPolicy.SelfAffinityMode.HardAffinity, fallbackPlan.Mode);
+        Assert.Equal(new uint[] { 200, 201, 202, 203 }, fallbackPlan.CpuSetIds);
+    }
+
+    [Fact]
+    public void RecordChildOutcome_BoundedRetriesAndUnlockFailureLogging_ConvergeTerminally()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"corespec-sched-test-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var logger = new BoundedLogger(tempDir);
+            using var policy = new SelfSchedulerPolicy(HybridTopology, preferEfficiencyCores: true, logger);
+            var unlockFail = new SelfSchedulerPolicy.AffinityApplyOutcome(
+                SelfSchedulerPolicy.AffinityApplyStatus.Failed,
+                EffectiveHardMask: 0,
+                UsedCpuSetsFallback: true,
+                HardUnlockFailed: true,
+                UnlockWin32Error: 5);
+
+            Assert.False(policy.RecordChildOutcomeForTest(4242, 123456, isNvmlWorker: false, unlockFail));
+            Assert.False(policy.RecordChildOutcomeForTest(4242, 123456, isNvmlWorker: false, unlockFail));
+            Assert.True(policy.RecordChildOutcomeForTest(4242, 123456, isNvmlWorker: false, unlockFail));
+
+            // Subsequent success on a different child converges immediately in 1 step.
+            var success = new SelfSchedulerPolicy.AffinityApplyOutcome(
+                SelfSchedulerPolicy.AffinityApplyStatus.Applied,
+                EffectiveHardMask: 0b111111UL);
+            Assert.True(policy.RecordChildOutcomeForTest(5252, 789012, isNvmlWorker: true, success));
+
+            string logText = string.Join("\n", Directory.GetFiles(tempDir).Select(File.ReadAllText));
+            Assert.Contains("hard-affinity unlock failed", logText);
+            Assert.Contains("win32=5", logText);
+            Assert.Contains("Giving up on child/WebView2 pid=4242", logText);
+            Assert.Contains("Attempt 1/3", logText);
+            Assert.DoesNotContain("Attempt 2/3", logText);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void ExplorerQuoting_EscapesTrailingBackslashesAndRejectsUnsafePaths()
+    {
+        Assert.Equal("\"C:\\\\\"", ProcessController.QuoteWin32Argument(@"C:\"));
+        Assert.Equal("\"C:\\Foo\\\\\"", ProcessController.QuoteWin32Argument(@"C:\Foo\"));
+        Assert.Equal("\"C:\\Foo\\\\\\\\\"", ProcessController.QuoteWin32Argument(@"C:\Foo\\"));
+        Assert.Equal("\"C:\\Program Files\\App\"", ProcessController.QuoteWin32Argument(@"C:\Program Files\App"));
+
+        Assert.False(ProcessController.StartExplorerWithFullAffinity("", false, out int errEmpty));
+        Assert.Equal(87, errEmpty);
+        Assert.False(ProcessController.StartExplorerWithFullAffinity("C:\\Bad\"Path", false, out int errQuote));
+        Assert.Equal(87, errQuote);
+        Assert.False(ProcessController.StartExplorerWithFullAffinity("C:\\Bad\nPath", true, out int errCtrl));
+        Assert.Equal(87, errCtrl);
     }
 }

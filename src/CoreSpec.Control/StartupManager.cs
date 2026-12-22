@@ -388,8 +388,6 @@ public sealed class StartupManager
             return ControlActionResult.Fail("UNSAFE_PATH", 0, "目标路径包含不支持的字符，无法安全打开位置。");
         }
 
-        string explorerExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
-
         if (selectFile)
         {
             bool comSucceeded = false;
@@ -428,13 +426,8 @@ public sealed class StartupManager
 
             try
             {
-                var psi = new ProcessStartInfo(explorerExe)
-                {
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    Arguments = $"/select,\"{targetPath}\""
-                };
-                Process.Start(psi);
+                if (!ProcessController.StartExplorerWithFullAffinity(targetPath, selectFile: true, out int err))
+                    return ControlActionResult.Fail("LAUNCH_FAILED", err, $"打开文件位置失败（Win32 {err}）。");
                 return ControlActionResult.Success("已在资源管理器中定位启动项文件。", new { path = targetPath, selected = true });
             }
             catch (Exception ex)
@@ -445,13 +438,8 @@ public sealed class StartupManager
 
         try
         {
-            var psi = new ProcessStartInfo(explorerExe)
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true
-            };
-            psi.ArgumentList.Add(targetPath);
-            Process.Start(psi);
+            if (!ProcessController.StartExplorerWithFullAffinity(targetPath, selectFile: false, out int err))
+                return ControlActionResult.Fail("LAUNCH_FAILED", err, $"打开目录失败（Win32 {err}）。");
             return ControlActionResult.Success("已在资源管理器中打开所在目录。", new { path = targetPath, selected = false });
         }
         catch (Exception ex)

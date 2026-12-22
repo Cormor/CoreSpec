@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Runtime.CompilerServices;
 using CoreSpec.Native;
 using Microsoft.Win32;
 
@@ -6,6 +7,21 @@ namespace CoreSpec.Telemetry;
 
 public static class CpuTopologyDetector
 {
+    // SYSTEM_CPU_SET_INFORMATION.CpuSet.AllFlags (offset 19):
+    // bit 0 = Parked (0x01), bit 1 = Allocated (0x02),
+    // bit 2 = AllocatedToTargetProcess (0x04), bit 3 = RealTime (0x08).
+    private const byte CpuSetFlagParked = 0x01;
+    private const byte CpuSetFlagRealTime = 0x08;
+    private const byte CpuSetUnavailableForAffinityMask = CpuSetFlagParked | CpuSetFlagRealTime;
+
+    private static readonly ConditionalWeakTable<CpuTopology, IReadOnlySet<uint>> UnavailableAffinityCpuSets = new();
+    private static readonly IReadOnlySet<uint> EmptyCpuSetIds = new HashSet<uint>();
+
+    public static IReadOnlySet<uint> GetUnavailableAffinityCpuSetIds(CpuTopology? topology) =>
+        topology != null && UnavailableAffinityCpuSets.TryGetValue(topology, out var ids)
+            ? ids
+            : EmptyCpuSetIds;
+
     public static CpuTopology Detect() => Detect(out _);
 
     internal static CpuTopology Detect(out ProcessorGroupPlan plan)
@@ -58,11 +74,23 @@ public static class CpuTopologyDetector
 
         int physical = raw[0].CoreIndex < 0 ? 0 : raw.Select(c => (c.Group, c.CoreIndex)).Distinct().Count();
         double baseGhz = nominal.Length == 0 ? 0 : Math.Round(nominal.Max() / 1000.0, 2);
-        return new CpuTopology(brand, cores.Count, physical, mixed, p, e, baseGhz, cores);
+        var topology = new CpuTopology(brand, cores.Count, physical, mixed, p, e, baseGhz, cores);
+        if (verified)
+        {
+            HashSet<uint>? unavailable = null;
+            for (int i = 0; i < raw.Count; i++)
+            {
+                if ((raw[i].AllFlags & CpuSetUnavailableForAffinityMask) != 0)
+                    (unavailable ??= new HashSet<uint>()).Add(raw[i].Id);
+            }
+            if (unavailable is { Count: > 0 })
+                UnavailableAffinityCpuSets.AddOrUpdate(topology, unavailable);
+        }
+        return topology;
     }
 
     private readonly record struct RawCpuSet(uint Id, ushort Group, int Bit, int CoreIndex,
-        byte LastLevelCacheIndex, byte EfficiencyClass)
+        byte LastLevelCacheIndex, byte EfficiencyClass, byte AllFlags = 0)
     {
         internal int LogicalIndex => Group * 64 + Bit;
     }
@@ -83,7 +111,7 @@ public static class CpuTopologyDetector
                 uint id = BinaryPrimitives.ReadUInt32LittleEndian(data[8..]);
                 ushort group = BinaryPrimitives.ReadUInt16LittleEndian(data[12..]);
                 if (id == 0 || !ids.Add(id) || data[14] >= 64 || data[15] >= 64) return new();
-                rows.Add(new RawCpuSet(id, group, data[14], data[15], data[16], data[18]));
+                rows.Add(new RawCpuSet(id, group, data[14], data[15], data[16], data[18], data[19]));
             }
             data = data[(int)size..];
         }

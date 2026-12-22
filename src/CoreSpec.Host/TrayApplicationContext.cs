@@ -65,18 +65,35 @@ internal sealed class ShellEventListenerWindow : NativeWindow, IDisposable
         }
         else if (m.Msg == NativeConstants.WM_SETTINGCHANGE)
         {
-            string? area = m.LParam != IntPtr.Zero ? Marshal.PtrToStringUni(m.LParam) : null;
+            string? area = null;
+            if (m.LParam != IntPtr.Zero)
+            {
+                ulong addr = unchecked((ulong)m.LParam.ToInt64());
+                if (addr < 65536 || addr >= 0x0000_7FFF_FFFF_0000UL)
+                {
+                    base.WndProc(ref m);
+                    return;
+                }
+                area = Marshal.PtrToStringUni(m.LParam);
+            }
+
             if (string.Equals(area, "ImmersiveColorSet", StringComparison.OrdinalIgnoreCase))
             {
                 _onSystemThemeChanged();
             }
-            else
+            else if (IsDisplayRelevantSettingChange(area))
             {
                 _onDisplayChanged();
             }
         }
         base.WndProc(ref m);
     }
+
+    internal static bool IsDisplayRelevantSettingChange(string? area) =>
+        area == null ||
+        string.Equals(area, "TraySettings", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(area, "WindowMetrics", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(area, "WorkArea", StringComparison.OrdinalIgnoreCase);
 
     public void Dispose()
     {
@@ -204,6 +221,9 @@ public sealed class TrayApplicationContext : ApplicationContext
 
     private readonly FlyoutHudForm _flyout;
     private readonly ShellEventListenerWindow _shellListener;
+    private readonly System.Windows.Forms.Timer _themeChangeDebounceTimer;
+    private readonly System.Windows.Forms.Timer _displayChangeDebounceTimer;
+    private const int ShellEventDebounceMs = 150;
     private readonly string? _initialView;
     private readonly string? _initialSortBy;
     private readonly bool? _initialSortDesc;
@@ -502,14 +522,23 @@ public sealed class TrayApplicationContext : ApplicationContext
             if (e.Button == MouseButtons.Left) OpenMainConsole(null, 0);
         };
 
+        _themeChangeDebounceTimer = new System.Windows.Forms.Timer { Interval = ShellEventDebounceMs };
+        _themeChangeDebounceTimer.Tick += (_, _) =>
+        {
+            _themeChangeDebounceTimer.Stop();
+            HandleSystemThemeChanged();
+        };
+        _displayChangeDebounceTimer = new System.Windows.Forms.Timer { Interval = ShellEventDebounceMs };
+        _displayChangeDebounceTimer.Tick += (_, _) =>
+        {
+            _displayChangeDebounceTimer.Stop();
+            HandleDisplayChanged();
+        };
+
         _shellListener = new ShellEventListenerWindow(
             onTaskbarCreated: () => _uiSync.Post(_ => RebuildTrayIconAfterExplorerRestart(), null),
-            onDisplayChanged: () => _uiSync.Post(_ =>
-            {
-                _flyout.RepositionOnDisplayChange();
-                RefreshTrayIcon(_engine.GetLatestRawFrame(), force: true);
-            }, null),
-            onSystemThemeChanged: () => _uiSync.Post(_ => HandleSystemThemeChanged(), null));
+            onDisplayChanged: () => _uiSync.Post(_ => ScheduleDisplayChange(), null),
+            onSystemThemeChanged: () => _uiSync.Post(_ => ScheduleThemeChange(), null));
 
         _engine.FrameCaptured += OnTelemetryFrameCaptured;
         _engine.FastFrameCaptured += OnTelemetryFastFrameCaptured;
@@ -938,12 +967,37 @@ public sealed class TrayApplicationContext : ApplicationContext
         _logger.Info("Shell", $"Rebuilt tray icon after TaskbarCreated taskbarLight={_taskbarLight}.");
     }
 
+    private void ScheduleThemeChange()
+    {
+        if (_exiting) return;
+        _themeChangeDebounceTimer.Stop();
+        _themeChangeDebounceTimer.Start();
+    }
+
+    private void ScheduleDisplayChange()
+    {
+        if (_exiting) return;
+        _displayChangeDebounceTimer.Stop();
+        _displayChangeDebounceTimer.Start();
+    }
+
+    private void HandleDisplayChanged()
+    {
+        if (_exiting) return;
+        _flyout.RepositionOnDisplayChange();
+        RefreshTrayIcon(_engine.GetLatestRawFrame(), force: false);
+    }
+
     private void HandleSystemThemeChanged()
     {
         if (_exiting) return;
 
-        _taskbarLight = SystemThemeHelper.GetTaskbarLightTheme();
+        bool prevTaskbarLight = _taskbarLight;
+        bool nextTaskbarLight = SystemThemeHelper.GetTaskbarLightTheme();
+        bool taskbarChanged = nextTaskbarLight != prevTaskbarLight;
+        _taskbarLight = nextTaskbarLight;
 
+        bool themeChanged = false;
         if (string.Equals(_settings.ThemeFollowMode, "system", StringComparison.OrdinalIgnoreCase))
         {
             string nextTheme = SystemThemeHelper.ResolveEffectiveTheme(_settings);
@@ -952,13 +1006,16 @@ public sealed class TrayApplicationContext : ApplicationContext
                 _effectiveTheme = nextTheme;
                 _palette = DesignTokenPaletteLoader.Load(_assets, _settings.Palette, _effectiveTheme, _settings.A11y);
                 _flyout.UpdateTheme(_palette);
-                _mainConsole?.ApplyThemePalette(_palette, _effectiveTheme);
+                _mainConsole?.ApplyThemePalette(_palette, _effectiveTheme, followSystem: true);
+                themeChanged = true;
                 _logger.Info("Theme", $"Synchronized system theme change -> {_effectiveTheme}");
             }
         }
 
-        // Always refresh tray icon on ImmersiveColorSet regardless of ThemeFollowMode (manual or system)
-        RefreshTrayIcon(_engine.GetLatestRawFrame(), force: true);
+        if (taskbarChanged || themeChanged)
+        {
+            RefreshTrayIcon(_engine.GetLatestRawFrame(), force: taskbarChanged);
+        }
     }
 
     public void ApplySettingsUpdate(AppSettings updated)
@@ -990,7 +1047,8 @@ public sealed class TrayApplicationContext : ApplicationContext
         _palette = DesignTokenPaletteLoader.Load(_assets, _settings.Palette, _effectiveTheme, _settings.A11y);
         _flyout.UpdateTheme(_palette);
         _flyout.SetNetRateUnit(_settings.NetRateUnit);
-        _mainConsole?.ApplyThemePalette(_palette, _effectiveTheme);
+        _mainConsole?.ApplyThemePalette(_palette, _effectiveTheme,
+            string.Equals(_settings.ThemeFollowMode, "system", StringComparison.OrdinalIgnoreCase));
         SyncStyleMenuChecks();
         RefreshTrayIcon(_engine.GetLatestRawFrame(), force: true);
     }
@@ -1094,6 +1152,10 @@ public sealed class TrayApplicationContext : ApplicationContext
         _mainConsole?.FinishDownloadShutdown();
         _flyout.Dispose();
         _shellListener.Dispose();
+        _themeChangeDebounceTimer.Stop();
+        _themeChangeDebounceTimer.Dispose();
+        _displayChangeDebounceTimer.Stop();
+        _displayChangeDebounceTimer.Dispose();
         _notifyIcon.Dispose();
         _trayMenu.Dispose();
         _trayRenderer.Dispose();

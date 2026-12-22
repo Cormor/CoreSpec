@@ -81,6 +81,7 @@ public sealed class ConsoleLoadingOverlayTests
         Assert.Contains($"data-palette=\"{expPalette}\"", patched);
         Assert.Contains($"data-theme=\"{expTheme}\"", patched);
         Assert.Contains($"data-a11y=\"{expA11y}\"", patched);
+        Assert.Contains("data-lx-custom-cursors=\"off\"", patched);
         Assert.Contains($"style=\"background:{hex}\"", patched);
         Assert.Equal(expReduced, patched.Contains("data-lx-reduced-motion=\"1\""));
         Assert.DoesNotContain("<script>", patched);

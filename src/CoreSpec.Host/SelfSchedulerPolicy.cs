@@ -40,7 +40,9 @@ internal sealed class SelfSchedulerPolicy : IDisposable
     internal readonly record struct AffinityApplyOutcome(
         AffinityApplyStatus Status,
         ulong EffectiveHardMask = 0,
-        bool UsedCpuSetsFallback = false)
+        bool UsedCpuSetsFallback = false,
+        bool HardUnlockFailed = false,
+        int UnlockWin32Error = 0)
     {
         internal bool IsTerminal => Status != AffinityApplyStatus.Failed;
     }
@@ -50,18 +52,27 @@ internal sealed class SelfSchedulerPolicy : IDisposable
         uint PriorityClass,
         bool EcoQoS);
 
+    internal const int MinHardAffinityECores = 4;
+    internal const int MaxAffinityRetryAttempts = 3;
+
     private readonly object _policyLock = new();
     private readonly uint _hostPid = (uint)Environment.ProcessId;
     private readonly long _hostCreateTime;
     private readonly SelfAffinityPlan _plan;
+    private readonly int _topologyTierCount;
     private readonly BoundedLogger? _logger;
     private readonly HashSet<(uint Pid, long CreateTime)> _appliedChildren = new();
+    private readonly Dictionary<(uint Pid, long CreateTime), int> _childFailureCounts = new();
 
     private SystemTelemetryEngine? _engine;
     private bool _preferEfficiencyCores;
     private bool? _lastAppliedAffinityMode;
+    private int _selfFailureCount;
+    private bool _selfAffinityTerminalFailed;
     private bool _hasPinnedInSession;
     private bool _loggedUnsupportedOrZeroIntersection;
+    private bool _loggedPlanSummary;
+    private long _browserEpoch;
     private uint _lastAppliedPriority;
     private bool? _lastAppliedEcoQoS;
     private bool _disposed;
@@ -75,8 +86,18 @@ internal sealed class SelfSchedulerPolicy : IDisposable
     {
         _preferEfficiencyCores = preferEfficiencyCores;
         _logger = logger;
+        _topologyTierCount = CountEfficiencyTiers(topology);
         _plan = BuildAffinityPlan(topology);
         _hostCreateTime = CaptureCurrentProcessCreateTime();
+    }
+
+    private static int CountEfficiencyTiers(CpuTopology? topology)
+    {
+        if (topology == null || topology.Cores.Count == 0) return 0;
+        var tiers = new HashSet<byte>();
+        for (int i = 0; i < topology.Cores.Count; i++)
+            tiers.Add(topology.Cores[i].EfficiencyClass);
+        return tiers.Count;
     }
 
     private static long CaptureCurrentProcessCreateTime()
@@ -107,15 +128,55 @@ internal sealed class SelfSchedulerPolicy : IDisposable
         }
 
         bool hasPCore = false;
+        int pCoreCount = 0;
+        var pLlcIndices = new HashSet<byte>();
+        var tiers = new HashSet<byte>();
         var eCores = new List<CoreTopologyInfo>();
         for (int i = 0; i < topology.Cores.Count; i++)
         {
             var c = topology.Cores[i];
-            if (c.Cluster == CoreClusterType.Performance) hasPCore = true;
-            else if (c.Cluster == CoreClusterType.Efficiency) eCores.Add(c);
+            tiers.Add(c.EfficiencyClass);
+            if (c.Cluster == CoreClusterType.Performance)
+            {
+                hasPCore = true;
+                pCoreCount++;
+                pLlcIndices.Add(c.LastLevelCacheIndex);
+            }
+            else if (c.Cluster == CoreClusterType.Efficiency)
+            {
+                eCores.Add(c);
+            }
         }
 
         if (!hasPCore || eCores.Count == 0) return empty;
+
+        // On 3+ tier hybrid CPUs (e.g. Intel P+E+LP-E), exclude the lowest LP-E tier
+        // and keep only regular E-cores so CoreSpec never locks itself onto a tiny island.
+        byte minEClass = eCores[0].EfficiencyClass;
+        byte maxEClass = eCores[0].EfficiencyClass;
+        for (int i = 1; i < eCores.Count; i++)
+        {
+            byte ec = eCores[i].EfficiencyClass;
+            if (ec < minEClass) minEClass = ec;
+            if (ec > maxEClass) maxEClass = ec;
+        }
+        if (maxEClass > minEClass)
+            eCores.RemoveAll(c => c.EfficiencyClass == minEClass);
+
+        // Exclude cores marked Parked or RealTime in SYSTEM_CPU_SET_INFORMATION.AllFlags.
+        // Always keep the unfiltered regular E-core list as a safe fallback if all were flagged.
+        var unavailableIds = CpuTopologyDetector.GetUnavailableAffinityCpuSetIds(topology);
+        if (unavailableIds.Count > 0)
+        {
+            var availableECores = new List<CoreTopologyInfo>(eCores.Count);
+            for (int i = 0; i < eCores.Count; i++)
+            {
+                if (!unavailableIds.Contains(eCores[i].CpuSetId))
+                    availableECores.Add(eCores[i]);
+            }
+            if (availableECores.Count > 0)
+                eCores = availableECores;
+        }
 
         eCores.Sort(static (a, b) => a.LogicalIndex.CompareTo(b.LogicalIndex));
         var cpuSetIds = new uint[eCores.Count];
@@ -124,6 +185,7 @@ internal sealed class SelfSchedulerPolicy : IDisposable
         ulong hardMask = 0;
         bool singleGroupBitsValid = true;
         ushort firstGroup = eCores[0].Group;
+        bool anyECoreSharesPLlc = false;
 
         for (int i = 0; i < eCores.Count; i++)
         {
@@ -132,6 +194,9 @@ internal sealed class SelfSchedulerPolicy : IDisposable
             if (c.CpuSetId == 0 || !seenIds.Add(c.CpuSetId)) return empty;
             if (c.LogicalProcessorIndex is < 0 or >= 64) return empty;
             if (c.LogicalIndex != c.Group * 64 + c.LogicalProcessorIndex) return empty;
+
+            if (pLlcIndices.Contains(c.LastLevelCacheIndex))
+                anyECoreSharesPLlc = true;
 
             cpuSetIds[i] = c.CpuSetId;
             groups.Add(c.Group);
@@ -143,7 +208,16 @@ internal sealed class SelfSchedulerPolicy : IDisposable
             }
         }
 
-        if (groups.Count == 1 && singleGroupBitsValid && hardMask != 0)
+        // On 2-tier hybrid CPUs like Intel Lunar Lake (4P + 4 LP-E, no shared L3 on the LP-E island),
+        // downgrade to soft CPU Sets instead of hard-locking onto an isolated L3-less island.
+        bool isIsolatedFourCoreLpeIsland =
+            tiers.Count == 2 &&
+            pCoreCount >= 4 &&
+            eCores.Count == 4 &&
+            !anyECoreSharesPLlc;
+
+        if (groups.Count == 1 && singleGroupBitsValid && hardMask != 0 &&
+            eCores.Count >= MinHardAffinityECores && !isIsolatedFourCoreLpeIsland)
             return new SelfAffinityPlan(SelfAffinityMode.HardAffinity, firstGroup, hardMask, cpuSetIds);
 
         return new SelfAffinityPlan(SelfAffinityMode.CpuSetsFallback, 0, 0, cpuSetIds);
@@ -174,6 +248,7 @@ internal sealed class SelfSchedulerPolicy : IDisposable
         lock (_policyLock)
         {
             if (_disposed) return;
+            LogPlanSummaryLocked();
             if (!_plan.IsSupported && !_loggedUnsupportedOrZeroIntersection)
             {
                 _loggedUnsupportedOrZeroIntersection = true;
@@ -198,6 +273,7 @@ internal sealed class SelfSchedulerPolicy : IDisposable
             engine.SchedulerActivityChanged += OnEngineActivityChanged;
             engine.ProcessScanCompleted += OnProcessScanCompleted;
             engine.OwnedWebViewBrowserPidChanged += OnWebViewBrowserChanged;
+            LogPlanSummaryLocked();
             if (!_plan.IsSupported && !_loggedUnsupportedOrZeroIntersection)
             {
                 _loggedUnsupportedOrZeroIntersection = true;
@@ -208,6 +284,15 @@ internal sealed class SelfSchedulerPolicy : IDisposable
         }
         if (updatedMask.HasValue && _hostCreateTime > 0)
             engine.UpdateCachedProcessAffinity(_hostPid, _hostCreateTime, updatedMask.Value);
+    }
+
+    private void LogPlanSummaryLocked()
+    {
+        if (_loggedPlanSummary) return;
+        _loggedPlanSummary = true;
+        string webViewMode = _plan.IsSupported ? "SoftCpuSets" : "Default";
+        _logger?.Info("Scheduler",
+            $"Topology tiers={_topologyTierCount} eCores={_plan.CpuSetIds.Length} hostMode={_plan.Mode} webViewMode={webViewMode} group={_plan.Group} mask=0x{_plan.HardMask:X} preferECores={_preferEfficiencyCores}");
     }
 
     internal void SetPreferEfficiencyCores(bool enabled)
@@ -222,6 +307,9 @@ internal sealed class SelfSchedulerPolicy : IDisposable
             if (_preferEfficiencyCores && !enabled) _hasPinnedInSession = true;
             _preferEfficiencyCores = enabled;
             _appliedChildren.Clear();
+            _childFailureCounts.Clear();
+            _selfFailureCount = 0;
+            _selfAffinityTerminalFailed = false;
             RefreshSelfLocked(out updatedSelfMask);
             engine = _engine;
             snapshot = engine?.GetLatestRawFrame()?.AllProcesses;
@@ -243,15 +331,23 @@ internal sealed class SelfSchedulerPolicy : IDisposable
     internal void ApplyToNewChildHandle(IntPtr childHandle)
     {
         if (childHandle == IntPtr.Zero || !OperatingSystem.IsWindows()) return;
+        bool pin;
+        bool onlyUnlockIfMatches;
         lock (_policyLock)
         {
             if (_disposed || !_plan.IsSupported) return;
-            bool pin = _preferEfficiencyCores;
-            bool onlyUnlockIfMatches = !pin && !_hasPinnedInSession;
-            var outcome = ApplyAffinityToHandle(childHandle, _plan, pin, onlyUnlockIfMatches);
+            pin = _preferEfficiencyCores;
+            onlyUnlockIfMatches = !pin && !_hasPinnedInSession;
+        }
+        var outcome = ApplyAffinityToHandle(childHandle, _plan, pin, onlyUnlockIfMatches);
+        lock (_policyLock)
+        {
+            if (_disposed) return;
             if (pin && (outcome.Status == AffinityApplyStatus.Applied || outcome.EffectiveHardMask != 0))
                 _hasPinnedInSession = true;
         }
+        if (!outcome.IsTerminal)
+            _logger?.Warn("Scheduler", $"New child handle affinity apply failed (pin={pin}).");
     }
 
     internal static bool ApplyCpuSetsToHandle(IntPtr processHandle, uint[]? cpuSetIds)
@@ -362,6 +458,75 @@ internal sealed class SelfSchedulerPolicy : IDisposable
             UsedCpuSetsFallback: clearedSets);
     }
 
+    /// <summary>
+    /// Applies soft CPU Sets preference to interactive child processes (msedgewebview2.exe tree).
+    /// Releases hard E-core affinity ONLY when it matches the host-inherited E-core mask,
+    /// preserves any custom external affinity mask, and reports hard-unlock failures distinctly
+    /// so callers can log and converge with bounded retries rather than swallowing them silently.
+    /// </summary>
+    internal static AffinityApplyOutcome ApplySoftPreferenceToHandle(
+        IntPtr processHandle,
+        SelfAffinityPlan plan,
+        bool preferECores,
+        bool onlyUnlockIfMatchesECoreMask = false)
+    {
+        if (processHandle == IntPtr.Zero || !OperatingSystem.IsWindows() || !plan.IsSupported)
+            return new AffinityApplyOutcome(AffinityApplyStatus.NoOpTerminal);
+
+        bool unlockSucceeded = false;
+        bool unlockFailed = false;
+        int unlockWin32Error = 0;
+        ulong unlockedHardMask = 0;
+
+        if (plan.Mode == SelfAffinityMode.HardAffinity &&
+            TryGetSingleGroupAffinity(processHandle, out ushort group) &&
+            group == plan.Group &&
+            Kernel32Api.GetProcessAffinityMask(processHandle, out nuint currentMask, out nuint sysMask) &&
+            sysMask != 0)
+        {
+            ulong eMaskInSys = ResolveEffectiveHardMask(plan.HardMask, (ulong)sysMask);
+            bool matchesInheritedECores = eMaskInSys != 0 && (ulong)currentMask == eMaskInSys;
+            bool shouldUnlock = preferECores
+                ? matchesInheritedECores
+                : (!onlyUnlockIfMatchesECoreMask || matchesInheritedECores);
+
+            if (shouldUnlock && (ulong)currentMask != (ulong)sysMask)
+            {
+                if (Kernel32Api.SetProcessAffinityMask(processHandle, sysMask))
+                {
+                    bool readbackOk = Kernel32Api.GetProcessAffinityMask(processHandle, out nuint actualMask, out _);
+                    unlockedHardMask = readbackOk ? (ulong)actualMask : (ulong)sysMask;
+                    unlockSucceeded = true;
+                }
+                else
+                {
+                    unlockFailed = true;
+                    unlockWin32Error = Marshal.GetLastWin32Error();
+                }
+            }
+        }
+
+        bool setsOk = ApplyCpuSetsToHandle(processHandle, preferECores ? plan.CpuSetIds : null);
+
+        if (unlockFailed)
+        {
+            return new AffinityApplyOutcome(
+                AffinityApplyStatus.Failed,
+                EffectiveHardMask: 0,
+                UsedCpuSetsFallback: setsOk,
+                HardUnlockFailed: true,
+                UnlockWin32Error: unlockWin32Error);
+        }
+
+        if (unlockSucceeded)
+            return new AffinityApplyOutcome(AffinityApplyStatus.Applied, EffectiveHardMask: unlockedHardMask, UsedCpuSetsFallback: setsOk);
+
+        if (setsOk)
+            return new AffinityApplyOutcome(AffinityApplyStatus.Applied, UsedCpuSetsFallback: true);
+
+        return new AffinityApplyOutcome(AffinityApplyStatus.NoOpTerminal);
+    }
+
     private static bool TryGetSingleGroupAffinity(IntPtr processHandle, out ushort group)
     {
         group = 0;
@@ -396,12 +561,14 @@ internal sealed class SelfSchedulerPolicy : IDisposable
         if (!OperatingSystem.IsWindows()) return;
 
         IntPtr self = Kernel32Api.GetCurrentProcess();
-        if (HasEfficiencyCores && _lastAppliedAffinityMode != target.ApplyEfficiencyAffinity)
+        if (HasEfficiencyCores && !_selfAffinityTerminalFailed && _lastAppliedAffinityMode != target.ApplyEfficiencyAffinity)
         {
             bool onlyUnlockIfMatches = !target.ApplyEfficiencyAffinity && !_hasPinnedInSession;
             var outcome = ApplyAffinityToHandle(self, _plan, target.ApplyEfficiencyAffinity, onlyUnlockIfMatches);
             if (outcome.IsTerminal)
             {
+                _selfFailureCount = 0;
+                _selfAffinityTerminalFailed = false;
                 _lastAppliedAffinityMode = target.ApplyEfficiencyAffinity;
                 if (target.ApplyEfficiencyAffinity &&
                     (outcome.Status == AffinityApplyStatus.Applied || outcome.EffectiveHardMask != 0))
@@ -428,6 +595,22 @@ internal sealed class SelfSchedulerPolicy : IDisposable
                     _logger?.Info("Scheduler", outcome.UsedCpuSetsFallback
                         ? "Self E-core CPU Sets cleared (all cores allowed)."
                         : $"Self hard affinity restored to 0x{outcome.EffectiveHardMask:X} (all available cores).");
+                }
+            }
+            else
+            {
+                _selfFailureCount++;
+                if (_selfFailureCount == 1)
+                {
+                    _logger?.Warn("Scheduler",
+                        $"Self affinity apply attempt {_selfFailureCount}/{MaxAffinityRetryAttempts} failed (targetPreferECores={target.ApplyEfficiencyAffinity}).");
+                }
+                if (_selfFailureCount >= MaxAffinityRetryAttempts)
+                {
+                    _selfAffinityTerminalFailed = true;
+                    _lastAppliedAffinityMode = target.ApplyEfficiencyAffinity;
+                    _logger?.Warn("Scheduler",
+                        $"Giving up on self affinity mutation after {_selfFailureCount} attempts (targetPreferECores={target.ApplyEfficiencyAffinity}).");
                 }
             }
         }
@@ -461,9 +644,9 @@ internal sealed class SelfSchedulerPolicy : IDisposable
         }
     }
 
-    private IntPtr OpenChildForAffinity(uint pid)
+    private IntPtr OpenChildForAffinity(uint pid, bool preferSoft = false)
     {
-        if (_plan.Mode == SelfAffinityMode.CpuSetsFallback)
+        if (!preferSoft && _plan.Mode == SelfAffinityMode.CpuSetsFallback)
         {
             return Kernel32Api.OpenProcess(
                 NativeConstants.PROCESS_QUERY_LIMITED_INFORMATION | NativeConstants.PROCESS_SET_LIMITED_INFORMATION,
@@ -479,57 +662,274 @@ internal sealed class SelfSchedulerPolicy : IDisposable
             pid);
         if (hProc != IntPtr.Zero) return hProc;
 
+        if (preferSoft)
+        {
+            hProc = Kernel32Api.OpenProcess(
+                NativeConstants.PROCESS_QUERY_LIMITED_INFORMATION | NativeConstants.PROCESS_SET_LIMITED_INFORMATION,
+                false,
+                pid);
+            if (hProc != IntPtr.Zero) return hProc;
+        }
+
         return Kernel32Api.OpenProcess(
             NativeConstants.PROCESS_QUERY_LIMITED_INFORMATION | NativeConstants.PROCESS_SET_INFORMATION,
             false,
             pid);
     }
 
+    private static unsafe bool IsProcessImageNamed(IntPtr hProc, string expectedFileName)
+    {
+        if (hProc == IntPtr.Zero || !OperatingSystem.IsWindows()) return false;
+        char* buf = stackalloc char[1024];
+        uint len = 1024;
+        if (!Kernel32Api.QueryFullProcessImageNameW(hProc, 0, buf, ref len) || len == 0)
+            return false;
+        ReadOnlySpan<char> fullPath = new(buf, (int)len);
+        int sep = fullPath.LastIndexOfAny('\\', '/');
+        ReadOnlySpan<char> fileName = sep >= 0 ? fullPath[(sep + 1)..] : fullPath;
+        return fileName.Equals(expectedFileName.AsSpan(), StringComparison.OrdinalIgnoreCase);
+    }
+
     private void OnWebViewBrowserChanged(uint browserPid)
     {
+        long epoch;
         lock (_policyLock)
         {
+            epoch = ++_browserEpoch;
             if (_disposed) return;
             _appliedChildren.Clear();
+            _childFailureCounts.Clear();
             if (browserPid == 0 || !HasEfficiencyCores) return;
         }
 
         if (!OperatingSystem.IsWindows()) return;
-        IntPtr hProc = OpenChildForAffinity(browserPid);
-        if (hProc == IntPtr.Zero) return;
-        ulong? updatedMask = null;
-        long createTime = 0;
-        SystemTelemetryEngine? engine = null;
-        try
+        // Run off the STA UI thread so OpenProcess / affinity calls never stall UI messages.
+        _ = Task.Run(() => ApplyWebViewTreeAsync(browserPid, epoch));
+    }
+
+    internal bool RecordChildOutcomeLocked(uint pid, long createTime, bool isNvmlWorker, AffinityApplyOutcome outcome)
+    {
+        var key = (pid, createTime);
+        if (outcome.IsTerminal)
         {
-            if (!Kernel32Api.GetProcessTimes(hProc, out var ct, out _, out _, out _) || ct.ToInt64() <= 0)
-                return;
-            createTime = ct.ToInt64();
-            // Apply under _policyLock using live preference so concurrent SetPreferEfficiencyCores
-            // toggles can never be overwritten by a stale snapshot.
+            _childFailureCounts.Remove(key);
+            _appliedChildren.Add(key);
+            return true;
+        }
+
+        int attempts = _childFailureCounts.GetValueOrDefault(key) + 1;
+        _childFailureCounts[key] = attempts;
+        string role = isNvmlWorker ? "nvml-worker" : "child/WebView2";
+        string reason = outcome.HardUnlockFailed
+            ? $"hard-affinity unlock failed (win32={outcome.UnlockWin32Error}, setsApplied={outcome.UsedCpuSetsFallback})"
+            : "affinity apply failed";
+
+        if (attempts >= MaxAffinityRetryAttempts)
+        {
+            _appliedChildren.Add(key);
+            _childFailureCounts.Remove(key);
+            _logger?.Warn("Scheduler",
+                $"Giving up on {role} pid={pid} ct={createTime} after {attempts} attempts: {reason}.");
+            return true;
+        }
+
+        if (attempts == 1)
+        {
+            _logger?.Warn("Scheduler",
+                $"Attempt {attempts}/{MaxAffinityRetryAttempts} for {role} pid={pid} ct={createTime}: {reason}.");
+        }
+        return false;
+    }
+
+    internal bool RecordChildOutcomeForTest(uint pid, long createTime, bool isNvmlWorker, AffinityApplyOutcome outcome)
+    {
+        lock (_policyLock)
+        {
+            return RecordChildOutcomeLocked(pid, createTime, isNvmlWorker, outcome);
+        }
+    }
+
+    private bool ApplyToVerifiedChildHandle(
+        IntPtr hProc,
+        uint pid,
+        long createTime,
+        bool isNvmlWorker,
+        long? requiredBrowserEpoch,
+        out ulong? updatedMask,
+        out SystemTelemetryEngine? engine)
+    {
+        updatedMask = null;
+        engine = null;
+
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            bool pin;
+            bool onlyUnlockIfMatches;
             lock (_policyLock)
             {
-                if (_disposed || !HasEfficiencyCores) return;
-                bool pin = _preferEfficiencyCores;
-                bool onlyUnlockIfMatches = !pin && !_hasPinnedInSession;
-                var outcome = ApplyAffinityToHandle(hProc, _plan, pin, onlyUnlockIfMatches);
-                if (outcome.IsTerminal)
+                if (_disposed || !HasEfficiencyCores) return false;
+                if (requiredBrowserEpoch.HasValue && _browserEpoch != requiredBrowserEpoch.Value) return false;
+                pin = _preferEfficiencyCores;
+                onlyUnlockIfMatches = !pin && !_hasPinnedInSession;
+            }
+
+            // Never hold _policyLock across cross-process Win32 affinity syscalls.
+            var outcome = isNvmlWorker
+                ? ApplyAffinityToHandle(hProc, _plan, pin, onlyUnlockIfMatches)
+                : ApplySoftPreferenceToHandle(hProc, _plan, pin, onlyUnlockIfMatches);
+
+            lock (_policyLock)
+            {
+                if (_disposed || !HasEfficiencyCores) return false;
+                if (requiredBrowserEpoch.HasValue && _browserEpoch != requiredBrowserEpoch.Value) return false;
+                if (_preferEfficiencyCores != pin)
                 {
-                    _appliedChildren.Add((browserPid, createTime));
-                    if (pin && (outcome.Status == AffinityApplyStatus.Applied || outcome.EffectiveHardMask != 0))
-                        _hasPinnedInSession = true;
-                    if (outcome.Status == AffinityApplyStatus.Applied && outcome.EffectiveHardMask != 0)
+                    // Preference flipped while syscall was in flight; re-apply once with updated state.
+                    continue;
+                }
+
+                RecordChildOutcomeLocked(pid, createTime, isNvmlWorker, outcome);
+                if (isNvmlWorker && pin && (outcome.Status == AffinityApplyStatus.Applied || outcome.EffectiveHardMask != 0))
+                    _hasPinnedInSession = true;
+                if (outcome.Status == AffinityApplyStatus.Applied && outcome.EffectiveHardMask != 0)
+                {
+                    updatedMask = outcome.EffectiveHardMask;
+                    engine = _engine;
+                }
+                return true;
+            }
+        }
+
+        return true;
+    }
+
+    private async Task ApplyWebViewTreeAsync(uint browserPid, long epoch)
+    {
+        try
+        {
+            lock (_policyLock)
+            {
+                if (_disposed || epoch != _browserEpoch || !HasEfficiencyCores) return;
+            }
+
+            IntPtr hProc = OpenChildForAffinity(browserPid, preferSoft: true);
+            if (hProc == IntPtr.Zero) return;
+            ulong? updatedMask = null;
+            long browserCt = 0;
+            SystemTelemetryEngine? engine = null;
+            try
+            {
+                if (!Kernel32Api.GetProcessTimes(hProc, out var ct, out _, out _, out _) || ct.ToInt64() <= 0)
+                    return;
+                if (!IsProcessImageNamed(hProc, "msedgewebview2.exe"))
+                    return;
+                browserCt = ct.ToInt64();
+                if (!ApplyToVerifiedChildHandle(hProc, browserPid, browserCt, isNvmlWorker: false, epoch, out updatedMask, out engine))
+                    return;
+            }
+            finally { Kernel32Api.CloseHandle(hProc); }
+
+            if (updatedMask.HasValue && browserCt > 0)
+                engine?.UpdateCachedProcessAffinity(browserPid, browserCt, updatedMask.Value);
+
+            using var reader = new NtSystemSnapshotReader();
+            UnlockWebViewDescendantsPass(reader, browserPid, browserCt, epoch);
+            await Task.Delay(350).ConfigureAwait(false);
+            UnlockWebViewDescendantsPass(reader, browserPid, browserCt, epoch);
+        }
+        catch (Exception ex)
+        {
+            _logger?.Warn("Scheduler", $"WebView2 soft-affinity pass failed: {ex.GetType().Name}");
+        }
+    }
+
+    private void UnlockWebViewDescendantsPass(NtSystemSnapshotReader reader, uint browserPid, long browserCt, long epoch)
+    {
+        SystemTelemetryEngine? engine;
+        lock (_policyLock)
+        {
+            if (_disposed || epoch != _browserEpoch || !HasEfficiencyCores) return;
+            engine = _engine;
+        }
+
+        List<(uint Pid, long CreateTime)>? pending = null;
+        try
+        {
+            var raw = new List<RawProcessRecord>(256);
+            reader.ReadAllProcesses(raw, out bool isComplete);
+            if (!isComplete || raw.Count == 0) return;
+
+            var firstChild = new Dictionary<uint, int>(raw.Count);
+            var nextSibling = new int[raw.Count];
+            long actualRootCt = 0;
+            for (int i = 0; i < raw.Count; i++)
+            {
+                var item = raw[i];
+                if (item.Pid == browserPid) actualRootCt = item.CreateTime;
+                nextSibling[i] = firstChild.GetValueOrDefault(item.ParentPid, -1);
+                firstChild[item.ParentPid] = i;
+            }
+            if (actualRootCt != browserCt) return;
+
+            var nvmlWorker = engine?.NvmlWorker;
+            var visited = new HashSet<uint> { _hostPid, browserPid };
+            var stack = new Stack<(uint Pid, long CreateTime)>();
+            stack.Push((browserPid, browserCt));
+
+            lock (_policyLock)
+            {
+                if (_disposed || epoch != _browserEpoch || !HasEfficiencyCores) return;
+                while (stack.TryPop(out var root))
+                {
+                    for (int i = firstChild.GetValueOrDefault(root.Pid, -1); i >= 0; i = nextSibling[i])
                     {
-                        updatedMask = outcome.EffectiveHardMask;
-                        engine = _engine;
+                        var child = raw[i];
+                        if (child.Pid == 0 || child.CreateTime < root.CreateTime) continue;
+                        if (!visited.Add(child.Pid)) continue;
+                        if (nvmlWorker.HasValue && nvmlWorker.Value.Matches(child.Pid, child.CreateTime)) continue;
+                        stack.Push((child.Pid, child.CreateTime));
+                        if (_appliedChildren.Contains((child.Pid, child.CreateTime))) continue;
+                        (pending ??= new List<(uint, long)>()).Add((child.Pid, child.CreateTime));
                     }
                 }
             }
         }
-        finally { Kernel32Api.CloseHandle(hProc); }
+        catch (Exception ex)
+        {
+            _logger?.Warn("Scheduler", $"WebView2 descendant snapshot failed: {ex.GetType().Name}");
+            return;
+        }
 
-        if (updatedMask.HasValue && createTime > 0)
-            engine?.UpdateCachedProcessAffinity(browserPid, createTime, updatedMask.Value);
+        if (pending == null) return;
+        List<(uint Pid, long CreateTime, ulong Mask)>? cacheUpdates = null;
+        foreach (var (pid, expectedCt) in pending)
+        {
+            IntPtr hProc = OpenChildForAffinity(pid, preferSoft: true);
+            if (hProc == IntPtr.Zero) continue;
+            try
+            {
+                if (!Kernel32Api.GetProcessTimes(hProc, out var actualCt, out _, out _, out _) ||
+                    actualCt.ToInt64() != expectedCt)
+                    continue;
+                if (!ApplyToVerifiedChildHandle(hProc, pid, expectedCt, isNvmlWorker: false, epoch, out ulong? updatedMask, out var updatedEngine))
+                    break;
+                if (updatedMask.HasValue)
+                {
+                    engine ??= updatedEngine;
+                    (cacheUpdates ??= new List<(uint, long, ulong)>()).Add((pid, expectedCt, updatedMask.Value));
+                }
+            }
+            finally { Kernel32Api.CloseHandle(hProc); }
+        }
+
+        if (cacheUpdates != null && engine != null)
+        {
+            for (int i = 0; i < cacheUpdates.Count; i++)
+            {
+                var (pid, ct, mask) = cacheUpdates[i];
+                engine.UpdateCachedProcessAffinity(pid, ct, mask);
+            }
+        }
     }
 
     private void OnProcessScanCompleted(IReadOnlyList<ProcessEntry> entries, long _) =>
@@ -538,12 +938,15 @@ internal sealed class SelfSchedulerPolicy : IDisposable
     private void ApplyToOwnedEntries(IReadOnlyList<ProcessEntry> entries)
     {
         if (!OperatingSystem.IsWindows()) return;
-        List<(uint Pid, long CreateTime)>? pending = null;
+        List<(uint Pid, long CreateTime, bool IsNvmlWorker)>? pending = null;
+        SystemTelemetryEngine? engine = null;
         lock (_policyLock)
         {
             if (_disposed || !HasEfficiencyCores) return;
+            engine = _engine;
+            var nvmlWorker = engine?.NvmlWorker;
 
-            if (_appliedChildren.Count > 0)
+            if (_appliedChildren.Count > 0 || _childFailureCounts.Count > 0)
             {
                 var alive = new HashSet<(uint, long)>(entries.Count);
                 for (int i = 0; i < entries.Count; i++)
@@ -553,6 +956,20 @@ internal sealed class SelfSchedulerPolicy : IDisposable
                         alive.Add((e.Pid, e.CreateTime));
                 }
                 _appliedChildren.RemoveWhere(k => !alive.Contains(k));
+                if (_childFailureCounts.Count > 0)
+                {
+                    List<(uint, long)>? stale = null;
+                    foreach (var key in _childFailureCounts.Keys)
+                    {
+                        if (!alive.Contains(key))
+                            (stale ??= new List<(uint, long)>()).Add(key);
+                    }
+                    if (stale != null)
+                    {
+                        for (int i = 0; i < stale.Count; i++)
+                            _childFailureCounts.Remove(stale[i]);
+                    }
+                }
             }
 
             for (int i = 0; i < entries.Count; i++)
@@ -561,17 +978,17 @@ internal sealed class SelfSchedulerPolicy : IDisposable
                 if (!e.IsSelfOrOwned || e.Pid == _hostPid || e.CreateTime <= 0) continue;
                 var key = (e.Pid, e.CreateTime);
                 if (_appliedChildren.Contains(key)) continue;
-                (pending ??= new List<(uint, long)>()).Add(key);
+                bool isWorker = nvmlWorker.HasValue && nvmlWorker.Value.Matches(e.Pid, e.CreateTime);
+                (pending ??= new List<(uint, long, bool)>()).Add((e.Pid, e.CreateTime, isWorker));
             }
         }
 
         if (pending == null) return;
         List<(uint Pid, long CreateTime, ulong Mask)>? cacheUpdates = null;
-        SystemTelemetryEngine? engine = null;
 
-        foreach (var (pid, expectedCt) in pending)
+        foreach (var (pid, expectedCt, isWorker) in pending)
         {
-            IntPtr hProc = OpenChildForAffinity(pid);
+            IntPtr hProc = OpenChildForAffinity(pid, preferSoft: !isWorker);
             if (hProc == IntPtr.Zero) continue;
             try
             {
@@ -579,25 +996,12 @@ internal sealed class SelfSchedulerPolicy : IDisposable
                 if (!Kernel32Api.GetProcessTimes(hProc, out var actualCt, out _, out _, out _) ||
                     actualCt.ToInt64() != expectedCt)
                     continue;
-                // Re-read live preference atomically under _policyLock so a concurrent
-                // SetPreferEfficiencyCores toggle can never be overwritten by a stale snapshot.
-                lock (_policyLock)
+                if (!ApplyToVerifiedChildHandle(hProc, pid, expectedCt, isWorker, requiredBrowserEpoch: null, out ulong? updatedMask, out var updatedEngine))
+                    break;
+                if (updatedMask.HasValue)
                 {
-                    if (_disposed || !HasEfficiencyCores) break;
-                    bool pin = _preferEfficiencyCores;
-                    bool onlyUnlockIfMatches = !pin && !_hasPinnedInSession;
-                    var outcome = ApplyAffinityToHandle(hProc, _plan, pin, onlyUnlockIfMatches);
-                    if (outcome.IsTerminal)
-                    {
-                        _appliedChildren.Add((pid, expectedCt));
-                        if (pin && (outcome.Status == AffinityApplyStatus.Applied || outcome.EffectiveHardMask != 0))
-                            _hasPinnedInSession = true;
-                        if (outcome.Status == AffinityApplyStatus.Applied && outcome.EffectiveHardMask != 0)
-                        {
-                            engine = _engine;
-                            (cacheUpdates ??= new List<(uint, long, ulong)>()).Add((pid, expectedCt, outcome.EffectiveHardMask));
-                        }
-                    }
+                    engine ??= updatedEngine;
+                    (cacheUpdates ??= new List<(uint, long, ulong)>()).Add((pid, expectedCt, updatedMask.Value));
                 }
             }
             finally { Kernel32Api.CloseHandle(hProc); }
@@ -630,6 +1034,7 @@ internal sealed class SelfSchedulerPolicy : IDisposable
             _disposed = true;
             DetachEngineLocked();
             _appliedChildren.Clear();
+            _childFailureCounts.Clear();
         }
     }
 }
