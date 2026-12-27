@@ -79,6 +79,67 @@ public sealed partial class GovernanceEngineTests
     }
 
     [Fact]
+    public void WebViewInitGateAndFourHopDescendantChainPreventRule3Backfire()
+    {
+        _config.Rules.Add(Rule("rule3-wv") with
+        {
+            MatchMode = "name",
+            Pattern = "msedgewebview2.exe",
+            EcoMode = true,
+            CpuPriority = "idle"
+        });
+        Frame(rows: Array.Empty<ProcessEntry>());
+
+        string webView = Path.Combine(Path.GetDirectoryName(Exe)!, "msedgewebview2.exe");
+        long ct0 = JustStarted() - 500;
+        long ct1 = ct0 + 10;
+        long ct2 = ct0 + 20;
+        long ct3 = ct0 + 30;
+        long ct4 = ct0 + 40;
+        long ct5 = ct0 + 50;
+
+        // 1. During BeginOwnedWebViewInit(), browser process spawned with arbitrary parent is gated (0 Apply).
+        Engine.BeginOwnedWebViewInit();
+        _os.NewProcess = (ct0, webView);
+        Engine.OnProcessStarted(5001, 888);
+        Assert.Empty(_os.Calls);
+
+        // 2. Register browser + direct child tree and lift init gate.
+        Engine.RegisterOwnedWebViewTree(5001, new[] { (5001u, ct0), (5002u, ct1) });
+        Engine.EndOwnedWebViewInit();
+
+        // 3. Before the next 2s snapshot, simulate direct child (5002) and a 4-hop descendant chain
+        //    5005 -> 5004 -> 5003 -> 5002 -> 5001 (resolved via TryGetParentProcess).
+        _os.Parents[(5003u, ct2)] = (5002u, ct1);
+        _os.Parents[(5004u, ct3)] = (5003u, ct2);
+        _os.Parents[(5005u, ct4)] = (5004u, ct3);
+
+        _os.NewProcess = (ct1, webView);
+        Engine.OnProcessStarted(5002, 5001);
+
+        // Trigger the deepest descendant first to exercise multi-hop traversal in one StartFast call.
+        _os.NewProcess = (ct4, webView);
+        Engine.OnProcessStarted(5005, 5004);
+        Assert.Empty(_os.Calls);
+
+        // Verify all absorbed descendants stay excluded in the next regular frame as well.
+        Frame(1000, rows: new[]
+        {
+            Started(5001, ct0, "msedgewebview2.exe", 888),
+            Started(5002, ct1, "msedgewebview2.exe", 5001),
+            Started(5003, ct2, "msedgewebview2.exe", 5002),
+            Started(5004, ct3, "msedgewebview2.exe", 5003),
+            Started(5005, ct4, "msedgewebview2.exe", 5004)
+        });
+        Assert.Empty(_os.Calls);
+
+        // 4. External WebView2 with unrelated parent chain is still governed normally.
+        _os.NewProcess = (ct5, webView);
+        Engine.OnProcessStarted(6001, 999);
+        Assert.Contains(_os.Calls, c => c.Pid == 6001);
+    }
+
+    [Fact]
     public void RecalibrationIsOffByDefault()
     {
         _config.Rules.Add(Rule() with { AffinityMask = 2, AffinityGroup = 0 });

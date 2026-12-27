@@ -7,7 +7,17 @@ public static class EtwApi
     public const ulong INVALID_PROCESSTRACE_HANDLE = unchecked((ulong)-1);
 
     public const uint WNODE_FLAG_TRACED_GUID = 0x00020000;
+    public const uint EVENT_TRACE_FILE_MODE_SEQUENTIAL = 0x00000001;
+    public const uint EVENT_TRACE_FILE_MODE_CIRCULAR = 0x00000002;
+    public const uint EVENT_TRACE_FILE_MODE_APPEND = 0x00000004;
+    public const uint EVENT_TRACE_FILE_MODE_NEWFILE = 0x00000008;
+    public const uint EVENT_TRACE_USE_MS_FLUSH_TIMER = 0x00000010;
+    public const uint EVENT_TRACE_FILE_MODE_PREALLOCATE = 0x00000020;
     public const uint EVENT_TRACE_REAL_TIME_MODE = 0x00000100;
+    public const uint EVENT_TRACE_BUFFERING_MODE = 0x00000400;
+    public const uint EVENT_TRACE_PRIVATE_LOGGER_MODE = 0x00000800;
+    public const uint EVENT_TRACE_USE_PAGED_MEMORY = 0x01000000;
+    public const uint EVENT_TRACE_SYSTEM_LOGGER_MODE = 0x02000000;
     public const uint PROCESS_TRACE_MODE_REAL_TIME = 0x00000100;
     public const uint PROCESS_TRACE_MODE_EVENT_RECORD = 0x10000000;
 
@@ -19,6 +29,7 @@ public static class EtwApi
     public const uint ERROR_SUCCESS = 0;
     public const uint ERROR_ACCESS_DENIED = 5;
     public const uint ERROR_ALREADY_EXISTS = 183;
+    public const uint ERROR_MORE_DATA = 234;
     public const uint ERROR_WMI_INSTANCE_NOT_FOUND = 4201;
 
     public const byte TRACE_LEVEL_INFORMATION = 4;

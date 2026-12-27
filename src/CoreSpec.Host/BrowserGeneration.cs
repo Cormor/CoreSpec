@@ -137,3 +137,36 @@ internal sealed class BrowserGeneration
     internal bool CanOfferRetry(BrowserGeneration current, L2LifecycleState state, bool exiting) =>
         ReferenceEquals(current, this) && Failed && state == L2LifecycleState.Active && !exiting;
 }
+
+// Sliding-window rate limiter for automatic WebView2 crash recovery.
+// Prevents infinite crash loops when an external injector (e.g. RTSS) crashes every launch.
+internal sealed class BrowserAutoRecoveryPolicy
+{
+    internal const int MaxAttempts = 2;
+    internal const long WindowMs = 60_000;
+    private static readonly int[] BackoffDelaysMs = [600, 2000];
+
+    private readonly object _gate = new();
+    private readonly Queue<long> _attempts = new();
+
+    internal bool TryAcquire(long nowMs, out int attempt, out int delayMs)
+    {
+        lock (_gate)
+        {
+            while (_attempts.Count > 0 && nowMs - _attempts.Peek() >= WindowMs)
+                _attempts.Dequeue();
+
+            if (_attempts.Count >= MaxAttempts)
+            {
+                attempt = _attempts.Count;
+                delayMs = 0;
+                return false;
+            }
+
+            _attempts.Enqueue(nowMs);
+            attempt = _attempts.Count;
+            delayMs = BackoffDelaysMs[Math.Min(attempt - 1, BackoffDelaysMs.Length - 1)];
+            return true;
+        }
+    }
+}

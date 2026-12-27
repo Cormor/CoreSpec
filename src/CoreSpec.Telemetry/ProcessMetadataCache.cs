@@ -21,8 +21,11 @@ public sealed class ProcessMetadataCache : IDisposable
 {
     private readonly record struct ProcKey(uint Pid, long CreateTime);
     private readonly record struct PathMeta(string Publisher, string Description);
+    private readonly record struct AffinityOverride(ulong Mask, long Seq);
 
     private readonly ConcurrentDictionary<ProcKey, ProcessMeta> _procCache = new();
+    private readonly ConcurrentDictionary<ProcKey, AffinityOverride> _affinityOverrides = new();
+    private long _affinityOverrideSeq;
     private const long InFlight = long.MaxValue;
     private const int FailureCooldownMs = 30_000;
     private readonly ConcurrentDictionary<ProcKey, long> _pendingOrRetryAt = new();
@@ -137,6 +140,15 @@ public sealed class ProcessMetadataCache : IDisposable
                 // Only workers release in-flight keys. Never remove a concurrent retry.
                 if (kv.Value != InFlight && !aliveKeys.Contains((k.Pid, k.CreateTime)))
                     _pendingOrRetryAt.TryRemove(kv);
+            }
+        }
+        if (_affinityOverrides.Count > aliveKeys.Count + 64)
+        {
+            foreach (var kv in _affinityOverrides)
+            {
+                var k = kv.Key;
+                if (!aliveKeys.Contains((k.Pid, k.CreateTime)))
+                    _affinityOverrides.TryRemove(k, out _);
             }
         }
     }
@@ -408,6 +420,113 @@ public sealed class ProcessMetadataCache : IDisposable
         return null;
     }
 
+    private static readonly Lazy<(byte[]? UserSid, uint SessionId, bool HasSessionId)> SelfIdentity = new(CaptureSelfIdentity);
+
+    private static unsafe (byte[]? UserSid, uint SessionId, bool HasSessionId) CaptureSelfIdentity()
+    {
+        bool hasSession = Kernel32Api.ProcessIdToSessionId((uint)Environment.ProcessId, out uint sessionId);
+        if (!Advapi32Api.OpenProcessToken(Kernel32Api.GetCurrentProcess(), NativeConstants.TOKEN_QUERY, out var selfToken))
+            return (null, sessionId, hasSession);
+        try
+        {
+            byte* buf = stackalloc byte[128];
+            if (!Advapi32Api.GetTokenInformation(selfToken, NativeConstants.TokenUser, (IntPtr)buf, 128, out _))
+                return (null, sessionId, hasSession);
+            IntPtr sidPtr = ((TOKEN_USER*)buf)->User.Sid;
+            if (sidPtr == IntPtr.Zero) return (null, sessionId, hasSession);
+            uint len = Advapi32Api.GetLengthSid(sidPtr);
+            if (len is 0 or > 128) return (null, sessionId, hasSession);
+            var copy = new byte[len];
+            Marshal.Copy(sidPtr, copy, 0, (int)len);
+            return (copy, sessionId, hasSession);
+        }
+        finally
+        {
+            Kernel32Api.CloseHandle(selfToken);
+        }
+    }
+
+    private static unsafe void QueryScopeContext(IntPtr hProc, uint? snapshotSessionId, out uint? sessionId, out bool? isCrossScopeCandidate)
+    {
+        sessionId = snapshotSessionId;
+        isCrossScopeCandidate = null;
+        var self = SelfIdentity.Value;
+
+        if (!Advapi32Api.OpenProcessToken(hProc, NativeConstants.TOKEN_QUERY, out var token))
+        {
+            int err = Marshal.GetLastWin32Error();
+            if (sessionId.HasValue && self.HasSessionId && sessionId.Value != self.SessionId)
+                isCrossScopeCandidate = true;
+            else if (err == NativeConstants.ERROR_ACCESS_DENIED)
+                isCrossScopeCandidate = true;
+            return;
+        }
+
+        try
+        {
+            uint tokenSession = 0;
+            bool hasSession = Advapi32Api.GetTokenInformation(token, NativeConstants.TokenSessionId, (IntPtr)(&tokenSession), sizeof(uint), out _);
+            if (hasSession) sessionId = tokenSession;
+            if (sessionId.HasValue && self.HasSessionId && sessionId.Value != self.SessionId)
+            {
+                isCrossScopeCandidate = true;
+                return;
+            }
+
+            bool userChecked = false;
+            if (self.UserSid != null)
+            {
+                byte* userBuf = stackalloc byte[128];
+                if (Advapi32Api.GetTokenInformation(token, NativeConstants.TokenUser, (IntPtr)userBuf, 128, out _))
+                {
+                    IntPtr targetSid = ((TOKEN_USER*)userBuf)->User.Sid;
+                    if (targetSid != IntPtr.Zero)
+                    {
+                        userChecked = true;
+                        fixed (byte* ownSidPtr = self.UserSid)
+                        {
+                            if (!Advapi32Api.EqualSid(targetSid, (IntPtr)ownSidPtr))
+                            {
+                                isCrossScopeCandidate = true;
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+
+            byte* labelBuf = stackalloc byte[128];
+            if (Advapi32Api.GetTokenInformation(token, NativeConstants.TokenIntegrityLevel, (IntPtr)labelBuf, 128, out _))
+            {
+                IntPtr labelSid = ((TOKEN_MANDATORY_LABEL*)labelBuf)->Label.Sid;
+                IntPtr countPtr = labelSid != IntPtr.Zero ? Advapi32Api.GetSidSubAuthorityCount(labelSid) : IntPtr.Zero;
+                if (countPtr != IntPtr.Zero)
+                {
+                    byte subCount = Marshal.ReadByte(countPtr);
+                    if (subCount > 0)
+                    {
+                        IntPtr ridPtr = Advapi32Api.GetSidSubAuthority(labelSid, (uint)subCount - 1);
+                        if (ridPtr != IntPtr.Zero)
+                        {
+                            uint integrity = (uint)Marshal.ReadInt32(ridPtr);
+                            if (integrity > NativeConstants.SECURITY_MANDATORY_HIGH_RID)
+                            {
+                                isCrossScopeCandidate = true;
+                                return;
+                            }
+                            if (userChecked && hasSession && self.HasSessionId)
+                                isCrossScopeCandidate = false;
+                        }
+                    }
+                }
+            }
+        }
+        finally
+        {
+            Kernel32Api.CloseHandle(token);
+        }
+    }
+
     public ProcessDetailInfo InspectProcessDetail(
         uint pid,
         long createTime,
@@ -416,7 +535,8 @@ public sealed class ProcessMetadataCache : IDisposable
         bool isSuspended,
         IReadOnlyList<NetworkConnectionEntry> connections,
         CpuTopology? topology = null,
-        bool? isSelfOrOwned = null)
+        bool? isSelfOrOwned = null,
+        uint? snapshotSessionId = null)
     {
         using var process = OpenForInspection(pid, createTime, out string readReason, out _);
         var cached = createTime > 0 && readReason != "exited" ? GetOrSchedule(pid, createTime) : null;
@@ -428,6 +548,8 @@ public sealed class ProcessMetadataCache : IDisposable
         ulong affMask = 0, sysMask = 0;
         string priorityName = "未知";
         bool? isCritical = null, isEcoMode = null, boostDisabled = null, windowsProtected = null;
+        uint? sessionId = snapshotSessionId;
+        bool? isCrossScopeCandidate = null;
         bool effectiveSuspended = isSuspended;
         int? io = null, memory = null;
         uint[]? ids = null;
@@ -476,9 +598,14 @@ public sealed class ProcessMetadataCache : IDisposable
 
             (cmdLine, cmdDenied, cmdDenyReason) = QueryCommandLine(hProc);
             if (cmdDenyReason == "exited" || ioFailure == "exited") readReason = "exited";
+            if (readReason != "exited")
+                QueryScopeContext(hProc, snapshotSessionId, out sessionId, out isCrossScopeCandidate);
         }
         else
         {
+            var self = SelfIdentity.Value;
+            if (readReason != "exited" && sessionId.HasValue && self.HasSessionId && sessionId.Value != self.SessionId)
+                isCrossScopeCandidate = true;
             cmdDenied = true;
             cmdDenyReason = readReason;
             cmdLine = readReason switch
@@ -520,7 +647,8 @@ public sealed class ProcessMetadataCache : IDisposable
             IoPriority: io, MemoryPriority: memory, PriorityBoostDisabled: boostDisabled,
             DefaultCpuSetIds: ids, DefaultCpuSetLogicalIndices: MapCpuSetIdsToLogicalIndices(ids, topology),
             ReadReason: readReason, ReadFailures: failures, IsSelfOrOwned: isSelfOrOwned,
-            IsWindowsProtected: windowsProtected);
+            IsWindowsProtected: windowsProtected, SessionId: sessionId,
+            IsCrossScopeCandidate: isCrossScopeCandidate);
     }
 
     internal static string? InspectionRisk(uint pid, string name, string? snapshotRisk, bool? critical, bool? owned)
@@ -611,6 +739,7 @@ public sealed class ProcessMetadataCache : IDisposable
                 while (_channel.Reader.TryRead(out var key))
                 {
                     if (ct.IsCancellationRequested) return;
+                    long beforeResolveSeq = Volatile.Read(ref _affinityOverrideSeq);
                     ProcessMeta? meta = null;
                     Interlocked.Increment(ref _busyWorkers);
                     try
@@ -630,7 +759,20 @@ public sealed class ProcessMetadataCache : IDisposable
                         _pendingOrRetryAt[key] = _now() + FailureCooldownMs;
                     else
                     {
+                        if (_affinityOverrides.TryGetValue(key, out var ov) &&
+                            (ov.Seq > beforeResolveSeq || (meta.AffinityMask == 0 && ov.Mask != 0)))
+                        {
+                            meta = meta with { AffinityMask = ov.Mask };
+                        }
                         _procCache[key] = meta;
+                        // Re-check after publishing to _procCache so an UpdateCachedAffinityMask racing
+                        // between the pre-store lookup and _procCache[key] = meta is never lost.
+                        if (_affinityOverrides.TryGetValue(key, out var postOv) &&
+                            postOv.Seq > beforeResolveSeq &&
+                            postOv.Mask != meta.AffinityMask)
+                        {
+                            _procCache.TryUpdate(key, meta with { AffinityMask = postOv.Mask }, meta);
+                        }
                         _pendingOrRetryAt.TryRemove(key, out _);
                     }
                 }
@@ -807,13 +949,30 @@ public sealed class ProcessMetadataCache : IDisposable
         }
     }
 
+    internal ulong TryGetKnownAffinityMask(uint pid, long createTime)
+    {
+        if (pid <= 4 || createTime <= 0 || _disposed) return 0;
+        var key = new ProcKey(pid, createTime);
+        if (_procCache.TryGetValue(key, out var existing) && existing.AffinityMask != 0)
+            return existing.AffinityMask;
+        return _affinityOverrides.TryGetValue(key, out var ov) ? ov.Mask : 0;
+    }
+
     internal void UpdateCachedAffinityMask(uint pid, long createTime, ulong affinityMask)
     {
-        if (pid <= 4 || createTime <= 0) return;
+        if (pid <= 4 || createTime <= 0 || affinityMask == 0 || _disposed) return;
         var key = new ProcKey(pid, createTime);
-        if (_procCache.TryGetValue(key, out var existing))
+        long seq = Interlocked.Increment(ref _affinityOverrideSeq);
+        _affinityOverrides.AddOrUpdate(
+            key,
+            new AffinityOverride(affinityMask, seq),
+            (_, prev) => seq >= prev.Seq ? new AffinityOverride(affinityMask, seq) : prev);
+        while (_procCache.TryGetValue(key, out var existing))
         {
-            _procCache[key] = existing with { AffinityMask = affinityMask };
+            if (existing.AffinityMask == affinityMask) break;
+            if (_affinityOverrides.TryGetValue(key, out var latest) && latest.Seq > seq) break;
+            if (_procCache.TryUpdate(key, existing with { AffinityMask = affinityMask }, existing))
+                break;
         }
     }
 

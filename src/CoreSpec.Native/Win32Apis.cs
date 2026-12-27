@@ -335,6 +335,10 @@ public static class Kernel32Api
 
     [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
     public static extern uint ResumeThread(IntPtr hThread);
+
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool CancelIoEx(IntPtr hFile, IntPtr lpOverlapped);
 }
 
 public static class PdhApi
@@ -764,6 +768,14 @@ public static class Shell32Api
 
     [DllImport("shell32.dll", ExactSpelling = true)]
     public static extern void ILFree(IntPtr pidl);
+
+    [DllImport("shell32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+    public static extern unsafe uint ExtractIconExW(
+        string lpszFile,
+        int nIconIndex,
+        IntPtr* phiconLarge,
+        IntPtr* phiconSmall,
+        uint nIcons);
 }
 
 public static class Ole32Api

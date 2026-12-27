@@ -38,7 +38,7 @@ const load = require('./ui-fixture.cjs');
 
       const toggle = page.locator('#btnToggleRail');
       const narrow = width < 960;
-      for (const [number, target] of [['6','#view-about'],['1','#btnReview'],['7','#govMaster']]) {
+      for (const [number, target] of [['7','#view-about'],['1','#btnReview'],['5','#govMaster']]) {
         if (narrow) await toggle.click();
         else await toggle.focus();
         assert.equal(await toggle.getAttribute('aria-expanded'),'true');
@@ -46,7 +46,7 @@ const load = require('./ui-fixture.cjs');
         assert.equal(await toggle.getAttribute('aria-expanded'),String(!narrow));
         assert.equal(await page.locator('.nav-item[aria-current=page]:focus').count(),1);
         await page.locator(target).waitFor();
-        if (number !== '6') await page.locator(target).click({trial:true});
+        if (number !== '7') await page.locator(target).click({trial:true});
       }
 
       for (const kind of ['Rule','Limiter','Watchdog']) {
@@ -79,7 +79,16 @@ const load = require('./ui-fixture.cjs');
         await page.click('#govCancel');
       }
       await key('Control+f');
+      assert.equal(await page.locator('#govAutoSearch:focus:visible').count(),1);
+      await page.click('[data-gov-tab=overview]');
+      await key('Control+f');
       assert.equal(await page.locator('#govRuleSearch:focus:visible').count(),1);
+      await page.locator('#govRuleSearch').blur();
+      await key('4');
+      await page.locator('#view-startup').waitFor();
+      await key('Control+f');
+      assert.equal(await page.locator('#serviceSearch:focus:visible').count(),1);
+      assert.equal(await page.locator('#view-startup [data-startup-tab=startup]').getAttribute('aria-selected'),'true');
       assert.deepEqual(await pauses(), [true,false,true,false]);
       assert.deepEqual(errors,[]);
       await page.close();

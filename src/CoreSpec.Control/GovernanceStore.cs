@@ -447,6 +447,8 @@ public sealed class GovernanceStore
 
     private static int Duration(int seconds) => Math.Clamp(seconds, 1, 86_400);
     private static int Cooldown(int seconds) => Math.Clamp(seconds, 0, 86_400);
+    private static string SanitizeNote(string? raw) =>
+        new string((raw ?? "").Trim().Where(ch => !char.IsControl(ch)).Take(80).ToArray());
 
     private static Dictionary<string, JsonElement>? CloneExt(Dictionary<string, JsonElement>? src)
     {
@@ -689,7 +691,7 @@ public sealed class GovernanceStore
                     throw new ArgumentException("同一规则不能同时禁止运行和保活。");
                 if (rule.ForceScope && GovernanceRuleMatcher.IsCatchAllRule(rule))
                     throw new ArgumentException("全量兜底规则（如 *、*.*、**、.*）禁止开启强制启用。");
-                rule.Note = new string((rule.Note ?? "").Trim().Where(ch => !char.IsControl(ch)).Take(80).ToArray());
+                rule.Note = SanitizeNote(rule.Note);
                 if (NormalizeTarget(rule, out var allRegexes))
                 {
                     ids.Add(rule.Id);
@@ -699,6 +701,7 @@ public sealed class GovernanceStore
                         MatchMode = rule.MatchMode ?? "name",
                         Pattern = rule.Pattern ?? "",
                         ExtraMatches = CloneExtraMatches(rule.ExtraMatches),
+                        Note = rule.Note,
                         Enabled = false,
                         ExcludeFromProBalance = true,
                         ExtensionData = CloneExt(rule.ExtensionData)
@@ -804,6 +807,7 @@ public sealed class GovernanceStore
                     CooldownSeconds = Cooldown(original.CooldownSeconds),
                     TargetMode = Choice(original.TargetMode, "ecore", "reduce_cores"),
                     ReduceCoresBy = Math.Clamp(original.ReduceCoresBy, 1, 63),
+                    Note = SanitizeNote(original.Note),
                     ExtraMatches = CloneExtraMatches(original.ExtraMatches),
                     ExtensionData = CloneExt(original.ExtensionData)
                 };
@@ -856,6 +860,7 @@ public sealed class GovernanceStore
                     DurationSeconds = Duration(original.DurationSeconds),
                     CooldownSeconds = Cooldown(original.CooldownSeconds),
                     MaxTriggersPerHour = Math.Clamp(original.MaxTriggersPerHour, 1, 3600),
+                    Note = SanitizeNote(original.Note),
                     ExtraMatches = CloneExtraMatches(original.ExtraMatches),
                     ExtensionData = CloneExt(original.ExtensionData)
                 };
@@ -893,7 +898,8 @@ public sealed class GovernanceStore
     private static bool AreQuarantinedFieldsUnchanged<T>(T candidate, T orig) where T : GovernanceRule
     {
         if (!string.Equals(candidate.MatchMode?.Trim(), orig.MatchMode?.Trim(), StringComparison.OrdinalIgnoreCase) ||
-            !string.Equals(candidate.Pattern?.Trim(), orig.Pattern?.Trim(), StringComparison.Ordinal))
+            !string.Equals(candidate.Pattern?.Trim(), orig.Pattern?.Trim(), StringComparison.Ordinal) ||
+            !string.Equals(candidate.Note ?? "", orig.Note ?? "", StringComparison.Ordinal))
             return false;
 
         var cExtras = candidate.ExtraMatches;
@@ -936,8 +942,7 @@ public sealed class GovernanceStore
                 pc.MaxInstances == po.MaxInstances &&
                 pc.InstanceBalance == po.InstanceBalance &&
                 pc.RecalibrateAffinity == po.RecalibrateAffinity &&
-                pc.ForceScope == po.ForceScope &&
-                string.Equals(pc.Note, po.Note, StringComparison.Ordinal);
+                pc.ForceScope == po.ForceScope;
         }
         if (candidate is CpuLimiterRule lc && orig is CpuLimiterRule lo)
         {

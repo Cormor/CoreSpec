@@ -45,7 +45,8 @@ public sealed record StartupItemEntry(
     string? DisabledAtUtc = null,
     string SignatureStatus = "无法验证",
     string SignatureTarget = "宿主 EXE",
-    bool IsMicrosoftSigned = false);
+    bool IsMicrosoftSigned = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? IconKey = null);
 
 public sealed record WindowsServiceEntry(
     string Name,
@@ -64,7 +65,8 @@ public sealed record WindowsServiceEntry(
     bool IsMicrosoftSigned = false,
     int DependentCount = 0,
     [property: JsonConverter(typeof(Int64StringJsonConverter))] long CreateTime = 0,
-    string ProcessName = "");
+    string ProcessName = "",
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? IconKey = null);
 
 public sealed class ColumnPref
 {

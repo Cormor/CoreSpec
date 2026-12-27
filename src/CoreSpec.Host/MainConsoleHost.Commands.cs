@@ -74,6 +74,11 @@ public sealed partial class MainConsoleHost
                     await QueryHistoryLeadersAsync(request, payload);
                     break;
 
+                case "history.releaseReviewPin":
+                    _engine.ReleaseReviewPin();
+                    PostReply(request, true, "OK", 0, "ok");
+                    break;
+
                 case "process.ruleTargets":
                     QueryRuleTargets(request);
                     break;
@@ -119,6 +124,7 @@ public sealed partial class MainConsoleHost
                             ? _processCtrl.InspectGpuPriorityCapability(pid, d.CreateTime, allowLegacyGet)
                             : new GpuPriorityCapability(null, false, d.ReadReason);
                         var wdIo = Governance?.Engine.TryGetActiveWatchdogIo(pid, d.CreateTime);
+                        string? iconKey = RegisterIconKey(d.ExePath);
                         return d with
                         {
                             DefaultCpuSetLogicalIndices = ProcessMetadataCache.MapCpuSetIdsToLogicalIndices(d.DefaultCpuSetIds, _engine.Topology),
@@ -128,7 +134,8 @@ public sealed partial class MainConsoleHost
                             ReadReason = gpuCap.Reason == "exited" ? "exited" : d.ReadReason,
                             GpuPriorityReadOnly = gpuCap.ReadOnly || d.ReadReason != "ok" || d.IsCritical != false ||
                                 d.IsSelfOrOwned != false || d.IsWindowsProtected == true || d.RiskLevel is null or "L3",
-                            ActiveWatchdogIo = wdIo
+                            ActiveWatchdogIo = wdIo,
+                            IconKey = iconKey
                         };
                     });
                     PostReply(request, detail != null, detail != null ? "OK" : "NOT_FOUND", 0, detail != null ? "ok" : "未找到进程", detail);
@@ -427,7 +434,17 @@ public sealed partial class MainConsoleHost
 
                 case "startup.list":
                 {
-                    var items = await Task.Run(() => _startupMgr.ListAll());
+                    var items = await Task.Run(() =>
+                    {
+                        var list = _startupMgr.ListAll();
+                        var enriched = new List<StartupItemEntry>(list.Count);
+                        foreach (var item in list)
+                        {
+                            string? ik = RegisterIconKey(item.ExecutablePath);
+                            enriched.Add(ik != null ? item with { IconKey = ik } : item);
+                        }
+                        return enriched;
+                    });
                     PostReply(request, true, "OK", 0, "ok", items);
                     break;
                 }
@@ -459,7 +476,24 @@ public sealed partial class MainConsoleHost
 
                 case "service.list":
                 {
-                    var items = await Task.Run(() => _serviceMgr.ListAll(_engine.GetLatestRawFrame()?.AllProcesses));
+                    var items = await Task.Run(() =>
+                    {
+                        var list = _serviceMgr.ListAll(_engine.GetLatestRawFrame()?.AllProcesses);
+                        var enriched = new List<WindowsServiceEntry>(list.Count);
+                        foreach (var svc in list)
+                        {
+                            string? ik = null;
+                            if (!string.IsNullOrWhiteSpace(svc.ImagePath) &&
+                                StartupManager.TryExtractExecutablePath(svc.ImagePath, out string? hostExe) &&
+                                !string.IsNullOrWhiteSpace(hostExe) &&
+                                !string.Equals(Path.GetFileName(hostExe), "svchost.exe", StringComparison.OrdinalIgnoreCase))
+                            {
+                                ik = RegisterIconKey(hostExe);
+                            }
+                            enriched.Add(ik != null ? svc with { IconKey = ik } : svc);
+                        }
+                        return enriched;
+                    });
                     PostReply(request, true, "OK", 0, "ok", items);
                     break;
                 }

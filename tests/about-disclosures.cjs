@@ -58,7 +58,7 @@ async function focusedContent(browser) {
     const page = await browser.newPage({viewport:{width,height:520},reducedMotion:'reduce'});
     observe(page);
     await loadUI(page,true,true,false);
-    await page.keyboard.press('6');
+    await page.keyboard.press('7');
     await page.click('#aboutTechToggle');
     await page.keyboard.press('Tab');
     await page.waitForSelector('#aboutCopyStats:focus');
@@ -105,7 +105,7 @@ async function run(browser, width, height, reduced) {
   const key = k => page.keyboard.press(k);
   const settle = () => page.waitForTimeout(reduced ? 80 : 930);
   const click = id => page.locator('#' + id).click();
-  await key('6');
+  await key('7');
   await page.waitForSelector('#view-about.active');
   await click(history);
   await settle();
@@ -215,11 +215,11 @@ async function run(browser, width, height, reduced) {
   assert.deepEqual(await saves(page),reduced ? [true,false] : [true,false,true,false]);
   await key('Space');
   await key('Enter');
-  await key('5');
+  await key('6');
   await settle();
   assert.equal(await top(page),0, 'old reveal bled into settings');
   assert.ok(await page.locator('.nav-item[data-view=settings]:focus').count());
-  await key('6');
+  await key('7');
   await settle();
   assert.equal(await top(page),0, 'old page offset returned');
   await page.evaluate(() => {
@@ -465,7 +465,7 @@ async function verifyNetAdapterScroll(browser) {
   await page.evaluate(() => document.addEventListener('keydown', () => {
     window.leaveTop = netAdaptersGrid.scrollTop;
   },{capture:true,once:true}));
-  await page.keyboard.press('5');
+  await page.keyboard.press('6');
   await page.waitForSelector('#view-settings.active');
   await page.waitForTimeout(500);
   assert.equal(await top(page), 0, 'adapter scroll bled into settings view');
@@ -528,7 +528,7 @@ async function verifyNetAdapterScroll(browser) {
     const cold = await browser.newPage({viewport:{width:744,height:520}});
     observe(cold);
     await loadUI(cold,true,true,false,{sample:{},ready:{workspace:{activeView:'overview',aboutTechExpanded:true}}});
-    await cold.keyboard.press('6');
+    await cold.keyboard.press('7');
     await cold.waitForTimeout(950);
     assert.equal(await top(cold),0);
     assert.equal(await cold.getAttribute('#' + tech,'aria-expanded'),'true');

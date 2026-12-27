@@ -228,4 +228,116 @@ public class PhysicalDiskClusteringTests
         // Truncated buffer returns empty string
         Assert.Equal("", StorageTemperatureReader.TryParseDeviceDescriptorModel(buf, 20));
     }
+
+    [Fact]
+    public void ReadDrives_ElevationRequired_Enters5MinCooldown_EvenOnForceRefresh()
+    {
+        long now = 10_000;
+        int tempCalls = 0;
+        var reader = new StorageTemperatureReader(
+            clockMs: () => now,
+            volumeResolver: _ => (true, 0u, false),
+            tempQuery: _ =>
+            {
+                tempCalls++;
+                return (null, "elevation_required", null, null, false);
+            },
+            modelQuery: _ => "NVMe Test");
+
+        var r1 = reader.ReadDrives(new[] { "C:" }, forceRefresh: true);
+        Assert.Equal("elevation_required", r1["C:"].TempStatus);
+        Assert.Equal(1, tempCalls);
+
+        // Within 5-minute cooldown (300_000ms), even forceRefresh=true MUST NOT re-issue IOCTL
+        now += 10_000;
+        var r2 = reader.ReadDrives(new[] { "C:" }, forceRefresh: true);
+        Assert.Equal("elevation_required", r2["C:"].TempStatus);
+        Assert.Equal(1, tempCalls);
+
+        // After 300_000ms cooldown expires, probing resumes
+        now = 10_000 + 300_001;
+        var r3 = reader.ReadDrives(new[] { "C:" }, forceRefresh: true);
+        Assert.Equal("elevation_required", r3["C:"].TempStatus);
+        Assert.Equal(2, tempCalls);
+    }
+
+    [Fact]
+    public void ReadDrives_TransientUnsupported_BacksOffExponentially_5s_30s_120s_300s()
+    {
+        long now = 100_000;
+        int calls = 0;
+        bool succeed = false;
+        var reader = new StorageTemperatureReader(
+            clockMs: () => now,
+            volumeResolver: _ => (true, 0u, false),
+            tempQuery: _ =>
+            {
+                calls++;
+                return succeed
+                    ? (42.0, "ok", 70.0, 80.0, false)
+                    : (null, "unsupported", null, null, false);
+            },
+            modelQuery: _ => "USB-NVMe");
+
+        long[] expectedBackoffs = { 5_000, 30_000, 120_000, 300_000 };
+        for (int i = 0; i < expectedBackoffs.Length; i++)
+        {
+            reader.ReadDrives(new[] { "E:" }, forceRefresh: true);
+            Assert.Equal(i + 1, calls);
+
+            // 1ms before backoff expires -> skipped
+            now += expectedBackoffs[i] - 1;
+            reader.ReadDrives(new[] { "E:" }, forceRefresh: true);
+            Assert.Equal(i + 1, calls);
+
+            // At backoff expiry -> next probe allowed
+            now += 1;
+        }
+
+        // One success immediately resets exponential backoff back to 5s on a subsequent failure
+        succeed = true;
+        var ok = reader.ReadDrives(new[] { "E:" }, forceRefresh: true);
+        Assert.Equal("ok", ok["E:"].TempStatus);
+        Assert.Equal(42.0, ok["E:"].TempC);
+        Assert.Equal(5, calls);
+
+        succeed = false;
+        reader.ReadDrives(new[] { "E:" }, forceRefresh: true);
+        Assert.Equal(6, calls);
+        now += 5_000;
+        reader.ReadDrives(new[] { "E:" }, forceRefresh: true);
+        Assert.Equal(7, calls);
+    }
+
+    [Fact]
+    public void ReadDrives_MultiPartitionSameDisk_SharesBackoffEntryAndClearCacheResets()
+    {
+        long now = 50_000;
+        int tempCalls = 0;
+        var reader = new StorageTemperatureReader(
+            clockMs: () => now,
+            volumeResolver: _ => (true, 0u, false),
+            tempQuery: _ =>
+            {
+                tempCalls++;
+                return (null, "unsupported", null, null, false);
+            },
+            modelQuery: _ => "SharedNVMe");
+
+        var first = reader.ReadDrives(new[] { "C:", "D:" }, forceRefresh: true);
+        Assert.Equal(1, tempCalls);
+        Assert.Equal("unsupported", first["C:"].TempStatus);
+        Assert.Equal("unsupported", first["D:"].TempStatus);
+        Assert.Equal(0u, first["D:"].PhysicalDiskIndex);
+
+        // Next call during 5s backoff skips probing for BOTH C: and D:
+        now += 1_000;
+        reader.ReadDrives(new[] { "D:" }, forceRefresh: true);
+        Assert.Equal(1, tempCalls);
+
+        // ClearCache clears all backoff state so probing resumes immediately
+        reader.ClearCache();
+        reader.ReadDrives(new[] { "C:" }, forceRefresh: true);
+        Assert.Equal(2, tempCalls);
+    }
 }

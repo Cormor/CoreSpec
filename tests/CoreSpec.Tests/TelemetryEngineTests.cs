@@ -938,4 +938,130 @@ public class TelemetryEngineTests
         var cleared = engine.BuildSnapshot(new TelemetryViewFilter { ActiveView = "overview", MaxRows = 10 });
         Assert.Empty(cleared.Network.Connections);
     }
+
+    [Fact]
+    public async Task CleanupHardwareResourcesNonBlocking_SingleFlightAndTimedLock_PreventsThreadPoolPileup()
+    {
+        using var engine = new SystemTelemetryEngine();
+        engine.HwCleanupTimeoutMsForTest = 150;
+
+        using var lockHeld = new ManualResetEventSlim(false);
+        using var releaseLock = new ManualResetEventSlim(false);
+
+        // Hold _hwSyncLock on a DIFFERENT thread to simulate a stalled storage IOCTL
+        var holder = Task.Run(() =>
+        {
+            lock (engine.HwSyncLockForTest)
+            {
+                lockHeld.Set();
+                releaseLock.Wait(5000);
+            }
+        });
+
+        try
+        {
+            Assert.True(lockHeld.Wait(2000));
+            for (int i = 0; i < 10; i++)
+            {
+                engine.SetHardwareViewActive(true);
+                engine.SetHardwareViewActive(false);
+            }
+
+            // CS-03: single-flight guard MUST dispatch at most 1 deferred cleanup task while lock is contended
+            Assert.Equal(1, engine.HwCleanupDispatchedCountForTest);
+
+            // Wait for the bounded TryEnter timeout to expire while lock is still held
+            var sw = Stopwatch.StartNew();
+            while (engine.HwCleanupInFlightForTest != 0 && sw.ElapsedMilliseconds < 2000)
+                await Task.Delay(20);
+            Assert.Equal(0, engine.HwCleanupInFlightForTest);
+        }
+        finally
+        {
+            releaseLock.Set();
+            await holder;
+        }
+
+        // Once _hwSyncLock is released, a subsequent deactivation cleans up inline without dispatching a background task
+        engine.SetHardwareViewActive(true);
+        engine.SetHardwareViewActive(false);
+        Assert.Equal(1, engine.HwCleanupDispatchedCountForTest);
+    }
+
+    [Fact]
+    public async Task ProcessMetadataCache_AffinityOverride_SurvivesInFlightResolveAndPreResolveUpdate()
+    {
+        using var resolveEntered = new ManualResetEventSlim(false);
+        using var releaseResolve = new ManualResetEventSlim(false);
+        long nowMs = 1000;
+        using var cache = new ProcessMetadataCache(
+            capacity: 64,
+            resolve: (pid, ct) =>
+            {
+                if (pid == 4001)
+                {
+                    resolveEntered.Set();
+                    releaseResolve.Wait(3000);
+                    // Simulate stale 0xFFFFF read before governance pinned it to 0x3FC3C.
+                    return new ProcessMeta(@"C:\app\demo.exe", "Pub", "Desc", false, AffinityMask: 0xFFFFFUL);
+                }
+                return new ProcessMeta(@"C:\app\fast.exe", "Pub", "Desc", false, AffinityMask: 0x0UL);
+            },
+            now: () => nowMs,
+            idleTimeoutMs: 200);
+
+        // Case 1: Resolve starts with stale 0xFFFFF, governance updates to 0x3FC3C mid-flight -> MUST NOT revert to 0xFFFFF.
+        Assert.Null(cache.GetOrSchedule(4001, 9001L));
+        Assert.True(resolveEntered.Wait(2000));
+        cache.UpdateCachedAffinityMask(4001, 9001L, 0x3FC3CUL);
+        Assert.Equal(0x3FC3CUL, cache.TryGetKnownAffinityMask(4001, 9001L));
+        releaseResolve.Set();
+
+        var sw = Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds < 2000 && cache.TryGetCached(4001, 9001L) == null)
+            await Task.Delay(15);
+        var resolved1 = cache.TryGetCached(4001, 9001L);
+        Assert.NotNull(resolved1);
+        Assert.Equal(0x3FC3CUL, resolved1!.AffinityMask);
+        Assert.Equal(0x3FC3CUL, cache.TryGetKnownAffinityMask(4001, 9001L));
+
+        // Case 2: Update arrives BEFORE metadata is ever enqueued (e.g. ETW StartFast) -> immediately visible & preserved when resolved with 0.
+        cache.UpdateCachedAffinityMask(4002, 9002L, 0x3FC3CUL);
+        Assert.Equal(0x3FC3CUL, cache.TryGetKnownAffinityMask(4002, 9002L));
+        Assert.Null(cache.GetOrSchedule(4002, 9002L));
+        sw.Restart();
+        while (sw.ElapsedMilliseconds < 2000 && cache.TryGetCached(4002, 9002L) == null)
+            await Task.Delay(15);
+        var resolved2 = cache.TryGetCached(4002, 9002L);
+        Assert.NotNull(resolved2);
+        Assert.Equal(0x3FC3CUL, resolved2!.AffinityMask);
+
+        // Case 3: Subsequent update after cache hit updates _procCache immediately.
+        cache.UpdateCachedAffinityMask(4001, 9001L, 0xC03C3UL);
+        Assert.Equal(0xC03C3UL, cache.TryGetCached(4001, 9001L)!.AffinityMask);
+    }
+
+    [Fact]
+    public void SystemTelemetryEngine_InspectProcess_WritesBackLiveAffinityToCacheAndLatestFrame()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var engine = new SystemTelemetryEngine();
+        engine.SetTier1Active(true);
+        var frame = engine.SampleOnce(forceProcessScan: true);
+        uint selfPid = (uint)Environment.ProcessId;
+        var selfRow = frame.AllProcesses.FirstOrDefault(p => p.Pid == selfPid);
+        Assert.NotNull(selfRow);
+
+        Assert.True(Kernel32Api.GetProcessAffinityMask(Kernel32Api.GetCurrentProcess(), out nuint realMask, out _));
+        // Poison cached affinity with a fake distinct mask, then verify InspectProcess heals it from live OS read.
+        ulong fakeStaleMask = (ulong)realMask == 0x1UL ? 0x3UL : 0x1UL;
+        engine.UpdateCachedProcessAffinity(selfPid, selfRow!.CreateTime, fakeStaleMask);
+        Assert.Equal(fakeStaleMask, engine.GetLatestRawFrame()!.AllProcesses.First(p => p.Pid == selfPid).AffinityMask);
+
+        var detail = engine.InspectProcess(selfPid, selfRow.CreateTime);
+        Assert.NotNull(detail);
+        Assert.Equal("ok", detail!.ReadReason);
+        Assert.Equal((ulong)realMask, detail.AffinityMask);
+        Assert.Equal((ulong)realMask, engine.GetLatestRawFrame()!.AllProcesses.First(p => p.Pid == selfPid).AffinityMask);
+    }
 }

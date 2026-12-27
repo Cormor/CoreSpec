@@ -85,6 +85,13 @@ public static class GovernanceRuleMatcher
         return extraCount > 0 ? $"{rule.Pattern} (+{extraCount})" : (rule.Pattern ?? "");
     }
 
+    public static string FormatRuleDisplayName(GovernanceRule rule)
+    {
+        if (rule == null) return "";
+        string note = (rule.Note ?? "").Trim();
+        return note.Length > 0 ? note : FormatPatternLabel(rule);
+    }
+
     public static bool IsCatchAll(string? matchMode, string? pattern)
     {
         if (string.IsNullOrWhiteSpace(matchMode) || string.IsNullOrWhiteSpace(pattern)) return false;

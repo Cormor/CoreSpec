@@ -47,7 +47,7 @@
     --focus-on-selection: #FCE292;
     --data-track: #292D34;
     --progress-fill: #F0CA67;
-    --meter-fill: #38D4E6;
+    --meter-fill: #E8C15A;
     --success: #34D399;
     --on-success: #052216;
     --info: #74BEFF;
@@ -56,29 +56,31 @@
     --on-warning: #261800;
     --danger: #FF808C;
     --on-danger: #2C070B;
-    --viz-cpu-p: #38D4E6;
-    --viz-cpu-e: #6BA8FF;
+    --viz-cpu-p: #F0CA67;
+    --viz-cpu-e: #8CB4E8;
     --viz-cpu-kernel: #F59E0B;
     --viz-mem-phys: #5EA8FF;
     --viz-mem-commit: #C084FC;
     --viz-disk-read: #34D399;
     --viz-disk-write: #FBBF24;
-    --viz-net-down: #2DD4E8;
+    --viz-net-down: #E8C15A;
     --viz-net-up: #E879F9;
     --viz-danger: #FF808C;
     --viz-net-loopback: #9E9689;
-    --heat-1-bg: #15252D;
-    --heat-1-bg-selected: #223030;
-    --heat-1-bar: #38D4E6;
-    --heat-1-ink: #7EE7F5;
-    --heat-2-bg: #2E220C;
-    --heat-2-bg-selected: #3B2D13;
-    --heat-2-bar: #FBBF24;
-    --heat-2-ink: #FFD566;
+    --heat-1-bg: #232018;
+    --heat-1-bg-selected: #322B19;
+    --heat-1-bar: #D6BC7A;
+    --heat-1-ink: #F2E2B6;
+    --heat-2-bg: #32220A;
+    --heat-2-bg-selected: #402C10;
+    --heat-2-bar: #F59E0B;
+    --heat-2-ink: #FFC44D;
     --heat-3-bg: #36141B;
     --heat-3-bg-selected: #421D21;
     --heat-3-bar: #FF808C;
     --heat-3-ink: #FF9FA8;
+    --locate-bg-peak: #3D3114;
+    --locate-bg-mid: #28200D;
   }
 
   /* 2. 冷青深色默认底板 (telemetry/dark) */
@@ -147,6 +149,8 @@
     --heat-3-bg-selected: #3A1C28;
     --heat-3-bar: #FF7D8C;
     --heat-3-ink: #FF9AA6;
+    --locate-bg-peak: #103F4E;
+    --locate-bg-mid: #0C2D38;
   }
 
   /* 3. 铂白浅色底板 (telemetry/light，含历史 gold/light 无损兜底) */
@@ -215,6 +219,8 @@
     --heat-3-bg-selected: #F3D9E2;
     --heat-3-bar: #DC2244;
     --heat-3-ink: #A6122E;
+    --locate-bg-peak: #CBEBF2;
+    --locate-bg-mid: #E2F4F8;
   }
 
   /* 4. 色觉友好·暗覆盖层 (仅改状态/强调/选中/图表色，中性底板与悬停/禁用继承冷青或黑金) */
@@ -269,12 +275,16 @@
     --heat-3-bg-selected: #351C3A;
     --heat-3-bar: #FF68B8;
     --heat-3-ink: #FF6DB8;
+    --locate-bg-peak: #123E63;
+    --locate-bg-mid: #0D2D48;
   }
 
   /* 5. 黑金 + 色觉友好 行选微调 */
   :where([data-palette="gold"][data-a11y="color-vision"]:not([data-theme="light"])) {
     --row-selected: #163047;
     --row-selected-hover: #1C3C59;
+    --locate-bg-peak: #153D60;
+    --locate-bg-mid: #0F2E49;
   }
 
   /* 6. 色觉友好·浅覆盖层 (color-vision/light) */
@@ -343,6 +353,8 @@
     --heat-3-bg-selected: #EED8EA;
     --heat-3-bar: #9E105E;
     --heat-3-ink: #6E0B42;
+    --locate-bg-peak: #C4E5F8;
+    --locate-bg-mid: #DCEFFA;
   }
 }
 

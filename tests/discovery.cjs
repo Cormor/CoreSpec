@@ -58,7 +58,7 @@ const { chromium } = require('playwright');
     await dialog.waitFor();
     await key('Escape');
     assert.equal(await active(),'btnFreeze');
-    await key('6');
+    await key('7');
     await click('#aboutKeys'); await dialog.waitFor();
     await key('Escape');
     assert.equal(await active(),'aboutKeys');

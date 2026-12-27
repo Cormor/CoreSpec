@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using CoreSpec.Control;
 using CoreSpec.Native;
 using CoreSpec.Telemetry;
@@ -12,19 +13,34 @@ internal static class ProcessSearchProjection
     private const int EntryLimit = 12;
     private const int InstanceLimit = 512;
 
-    internal static object[] Search(IReadOnlyList<ProcessEntry> rows, string query, bool exactName)
+    private sealed record SearchGroupHit(
+        string Name,
+        int Count,
+        double? CpuPct,
+        double PrivateWsMb,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? IconKey = null);
+
+    private sealed record SearchInstanceHit(
+        string Name,
+        uint Pid,
+        string CreateTime,
+        double? CpuPct,
+        double PrivateWsMb,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? IconKey = null);
+
+    internal static object[] Search(IReadOnlyList<ProcessEntry> rows, string query, bool exactName, Func<string?, string?>? resolveIconKey = null)
     {
         var eligible = rows.Where(row => row.Pid > 0 && row.CreateTime > 0);
         if (exactName)
         {
             var instances = eligible.Where(row => string.Equals(row.Name, query, StringComparison.OrdinalIgnoreCase));
-            return ByLoad(instances).Take(InstanceLimit).Select(Instance).ToArray();
+            return ByLoad(instances).Take(InstanceLimit).Select(r => Instance(r, resolveIconKey)).ToArray();
         }
 
         var hits = new List<object>(EntryLimit);
         uint.TryParse(query, NumberStyles.None, CultureInfo.InvariantCulture, out uint exactPid);
         if (exactPid != 0 && eligible.FirstOrDefault(row => row.Pid == exactPid) is { } direct)
-            hits.Add(Instance(direct));
+            hits.Add(Instance(direct, resolveIconKey));
 
         var groups = eligible.Where(row => row.Pid != exactPid && row.Name.Contains(query, StringComparison.OrdinalIgnoreCase))
             .GroupBy(row => row.Name, StringComparer.OrdinalIgnoreCase)
@@ -35,19 +51,22 @@ internal static class ProcessSearchProjection
         foreach (var group in groups)
         {
             int count = group.Count();
-            if (count == 1) hits.Add(Instance(group.First()));
-            else if (group.Key.Length > MaxNameLength) hits.Add(Instance(ByLoad(group).First()));
+            if (count == 1) hits.Add(Instance(group.First(), resolveIconKey));
+            else if (group.Key.Length > MaxNameLength) hits.Add(Instance(ByLoad(group).First(), resolveIconKey));
             else
             {
                 // A missing interval makes the CPU total unknown, not the memory snapshot.
                 double? cpuPct = 0;
                 double privateWsMb = 0;
+                string? groupIconKey = null;
                 foreach (var row in group)
                 {
                     cpuPct += CpuReading(row);
                     privateWsMb += row.PrivateWsMb;
+                    if (groupIconKey == null)
+                        groupIconKey = row.IconKey ?? (resolveIconKey != null && row.ExePath.Length > 0 ? resolveIconKey(row.ExePath) : null);
                 }
-                hits.Add(new { name = group.Key, count, cpuPct, privateWsMb });
+                hits.Add(new SearchGroupHit(group.Key, count, cpuPct, privateWsMb, groupIconKey));
             }
         }
         return hits.ToArray();
@@ -58,11 +77,14 @@ internal static class ProcessSearchProjection
     private static IOrderedEnumerable<ProcessEntry> ByLoad(IEnumerable<ProcessEntry> rows) =>
         rows.OrderByDescending(CpuReading).ThenByDescending(row => row.PrivateWsMb).ThenBy(row => row.Pid);
 
-    private static object Instance(ProcessEntry row) => new
-    {
-        row.Name, row.Pid, createTime = row.CreateTime.ToString(CultureInfo.InvariantCulture),
-        CpuPct = CpuReading(row), row.PrivateWsMb
-    };
+    private static object Instance(ProcessEntry row, Func<string?, string?>? resolveIconKey) =>
+        new SearchInstanceHit(
+            row.Name,
+            row.Pid,
+            row.CreateTime.ToString(CultureInfo.InvariantCulture),
+            CpuReading(row),
+            row.PrivateWsMb,
+            row.IconKey ?? (resolveIconKey != null && row.ExePath.Length > 0 ? resolveIconKey(row.ExePath) : null));
 }
 
 public sealed partial class MainConsoleHost
@@ -91,7 +113,7 @@ public sealed partial class MainConsoleHost
         {
             var (rawProcs, scanTicks) = GetFreshLedgerSnapshot();
             var l = _processCtrl.GetAliveSuspendedLedger(rawProcs, scanTicks);
-            var s = _engine.BuildSnapshot(filterSnap, 0, l.Count);
+            var s = EnrichSnapshotIcons(_engine.BuildSnapshot(filterSnap, 0, l.Count), rawProcs);
             return (l, s, rawProcs);
         });
 
@@ -150,6 +172,7 @@ public sealed partial class MainConsoleHost
             suspendedLedger = ledger,
             suspendedLedgerCount = ledger.Count,
             isElevated = _engine.IsElevated,
+            selfSessionId = _engine.SelfSessionId,
             perProcessNetStatus = _engine.PerProcessNetStatus,
             perProcessNetError = _engine.PerProcessNetError,
             effectiveTheme,
@@ -157,6 +180,7 @@ public sealed partial class MainConsoleHost
             initialSortBy = filterSnap.SortBy,
             initialSortDesc = filterSnap.SortDesc,
             topology = _engine.Topology,
+            readyIconKeys = _iconCache.GetReadyKeysSnapshot(),
             snapshot = snap
         });
         PushUpdateSession(generation);
@@ -171,7 +195,8 @@ public sealed partial class MainConsoleHost
     {
         var (rawProcs, scanTicks) = GetFreshLedgerSnapshot();
         int suspended = _processCtrl.GetAliveSuspendedLedger(rawProcs, scanTicks).Count;
-        return _engine.BuildSnapshot(filter, offset, suspended, timestamp);
+        var snap = _engine.BuildSnapshot(filter, offset, suspended, timestamp);
+        return offset == 0 && timestamp == 0 ? EnrichSnapshotIcons(snap, rawProcs) : snap;
     });
 
     private async Task SetViewStateAsync(BrowserRequest request, JsonElement payload)
@@ -179,8 +204,10 @@ public sealed partial class MainConsoleHost
         string prevActiveView;
         string nextActiveView;
         int prevReplayOffset;
+        long prevReplayTimestampMs;
         int nextReplayOffset;
         long replayTimestampMs;
+        bool explicitExitReplay = false;
         bool revealedSlimCol = false;
         bool revealedRuleBadge = false;
         uint? syncSelPid = null;
@@ -194,6 +221,7 @@ public sealed partial class MainConsoleHost
             revision = ++_filterRevision;
             prevActiveView = _activeView;
             prevReplayOffset = _replayOffsetSec;
+            prevReplayTimestampMs = _replayTimestampMs;
             if (payload.ValueKind == JsonValueKind.Object)
             {
                 string? rawView = null;
@@ -205,6 +233,11 @@ public sealed partial class MainConsoleHost
                 {
                     _activeView = ElevatedHandoffArgs.NormalizeView(rawView, _activeView);
                     _viewFilter.ActiveView = _activeView;
+                    if (!string.Equals(prevActiveView, _activeView, StringComparison.OrdinalIgnoreCase) ||
+                        !string.Equals(_activeView, "overview", StringComparison.OrdinalIgnoreCase))
+                    {
+                        _viewFilter.LocateKey = null;
+                    }
                 }
                 if (payload.TryGetProperty("sortBy", out var sb) && sb.ValueKind == JsonValueKind.String)
                     _viewFilter.SortBy = ElevatedHandoffArgs.NormalizeSortBy(sb.GetString());
@@ -214,6 +247,14 @@ public sealed partial class MainConsoleHost
                     _viewFilter.Search = sr.GetString() ?? "";
                 if (payload.TryGetProperty("category", out var cat) && cat.ValueKind == JsonValueKind.String)
                     _viewFilter.Category = cat.GetString() ?? "all";
+                if (payload.TryGetProperty("locateKey", out var lk))
+                {
+                    string? rawLk = lk.ValueKind == JsonValueKind.String ? lk.GetString()?.Trim() : null;
+                    _viewFilter.LocateKey = rawLk is { Length: > 0 and <= 48 } &&
+                        TryParseProcessKey(rawLk, out uint lkPid, out long lkCt) && lkPid > 0 && lkCt > 0
+                        ? $"{lkPid}:{lkCt}"
+                        : null;
+                }
                 if (payload.TryGetProperty("selectedKey", out var sk))
                 {
                     string? keyStr = sk.ValueKind == JsonValueKind.String ? sk.GetString() : null;
@@ -235,10 +276,19 @@ public sealed partial class MainConsoleHost
                     _viewFilter.ClusterFilter = cf.ValueKind == JsonValueKind.String ? (cf.GetString() ?? "all") : "all";
                 if (payload.TryGetProperty("coreFilterIndex", out var cfi))
                     _viewFilter.CoreFilterIndex = cfi.ValueKind == JsonValueKind.Number && cfi.TryGetInt32(out int cfIdx) ? cfIdx : null;
-                if (payload.TryGetProperty("replayOffsetSec", out var ro) && ro.ValueKind == JsonValueKind.Number)
+                bool hasReplayOffset = payload.TryGetProperty("replayOffsetSec", out var ro) && ro.ValueKind == JsonValueKind.Number;
+                bool hasReplayTs = payload.TryGetProperty("replayTimestampMs", out _);
+                if (hasReplayOffset || hasReplayTs)
                 {
-                    _replayOffsetSec = Math.Clamp(ro.GetInt32(), 0, 59);
-                    _replayTimestampMs = _replayOffsetSec > 0 ? GetLong(payload, "replayTimestampMs") : 0;
+                    int nextRo = hasReplayOffset ? Math.Clamp(ro.GetInt32(), 0, 59) : _replayOffsetSec;
+                    long reqTs = hasReplayTs ? GetLong(payload, "replayTimestampMs") : 0;
+                    if (hasReplayOffset && !hasReplayTs && nextRo == 0)
+                        reqTs = 0;
+                    _replayOffsetSec = nextRo;
+                    long nextTs = (_replayOffsetSec > 0 || reqTs > 0) ? reqTs : 0;
+                    Volatile.Write(ref _replayTimestampMs, nextTs);
+                    if (_replayOffsetSec == 0 && nextTs == 0)
+                        explicitExitReplay = true;
                 }
                 if (payload.TryGetProperty("netDomain", out var nd))
                     _viewFilter.NetDomain = nd.ValueKind == JsonValueKind.String ? (nd.GetString() ?? "ALL") : "ALL";
@@ -291,13 +341,20 @@ public sealed partial class MainConsoleHost
             replayTimestampMs = _replayTimestampMs;
         }
 
+        if (explicitExitReplay)
+        {
+            _engine.ClearReplayPin();
+        }
+
+        bool nextInReplay = nextReplayOffset > 0 || replayTimestampMs > 0;
+        bool replayChanged = prevReplayOffset != nextReplayOffset || prevReplayTimestampMs != replayTimestampMs;
         if (shouldSyncSelectedProcess)
         {
-            _engine.SetSelectedProcess(nextReplayOffset > 0 ? null : syncSelPid, nextReplayOffset > 0 ? null : syncSelCt);
+            _engine.SetSelectedProcess(nextInReplay ? null : syncSelPid, nextInReplay ? null : syncSelCt);
         }
 
         if (!string.Equals(prevActiveView, nextActiveView, StringComparison.OrdinalIgnoreCase) ||
-            prevReplayOffset != nextReplayOffset ||
+            replayChanged ||
             revealedSlimCol)
         {
             Interlocked.Exchange(ref _lastPushedTimelineVersion, -1);
@@ -310,12 +367,12 @@ public sealed partial class MainConsoleHost
         var snap = await BuildViewSnapshotAsync(filterSnap, nextReplayOffset, replayTimestampMs);
         PostReply(request, true, "OK", 0, "updated", snap);
         if (hwEpoch != 0) PrimeHardwareSensorsAndPushAsync(hwEpoch);
-        if (revealedSlimCol && nextReplayOffset == 0)
+        if (revealedSlimCol && !nextInReplay)
         {
             PushSnapshotObjectIfActive(snap, filterSnap.ActiveView, generation, revision);
         }
         if (IsGovernanceViewVisibleEvenIfNotLive)
-            NotifyGovernanceObservationChanged(force: revealedSlimCol || revealedRuleBadge || shouldSyncSelectedProcess || !string.Equals(prevActiveView, nextActiveView, StringComparison.OrdinalIgnoreCase) || prevReplayOffset != nextReplayOffset);
+            NotifyGovernanceObservationChanged(force: revealedSlimCol || revealedRuleBadge || shouldSyncSelectedProcess || !string.Equals(prevActiveView, nextActiveView, StringComparison.OrdinalIgnoreCase) || replayChanged);
         else
             ResetGovernanceObservationCache();
     }
@@ -331,6 +388,8 @@ public sealed partial class MainConsoleHost
             ++_filterRevision;
             _activeView = ElevatedHandoffArgs.NormalizeView(rawView, _activeView);
             _viewFilter.ActiveView = _activeView;
+            if (!string.Equals(_activeView, "overview", StringComparison.OrdinalIgnoreCase))
+                _viewFilter.LocateKey = null;
             nextActiveView = _activeView;
             nextReplayOffset = _replayOffsetSec;
             replayTimestampMs = _replayTimestampMs;
@@ -380,7 +439,7 @@ public sealed partial class MainConsoleHost
         // Candidate matching must include every instance, not the visible
         // rows of a sorted/filtered overview or an unrelated page.
         var rows = _engine.GetLatestRawFrame()?.AllProcesses;
-        if (rows == null || rows.Count == 0 || _replayOffsetSec > 0)
+        if (rows == null || rows.Count == 0 || IsReplayActive)
         {
             PostReply(request, false, "NO_SAMPLE", 0, "暂无可用的实时进程采样", null);
             return;
@@ -406,12 +465,12 @@ public sealed partial class MainConsoleHost
             return;
         }
         var rows = _engine.GetLatestRawFrame()?.AllProcesses;
-        if (rows == null || rows.Count == 0 || _replayOffsetSec > 0)
+        if (rows == null || rows.Count == 0 || IsReplayActive)
         {
             PostReply(request, false, "NO_SAMPLE", 0, "暂无可检索的实时进程采样", null);
             return;
         }
-        var hits = ProcessSearchProjection.Search(rows, query, exactName);
+        var hits = ProcessSearchProjection.Search(rows, query, exactName, RegisterIconKey);
         PostReply(request, true, "OK", 0, "ok", hits);
     }
 
@@ -449,7 +508,8 @@ public sealed partial class MainConsoleHost
                     _sessionDrawerTab = drawerTab.Trim();
             }
             UpdateSessionRestoreKey(effKey);
-            _engine.SetSelectedProcess(_replayOffsetSec == 0 ? pid : null, _replayOffsetSec == 0 && ct > 0 ? ct : null);
+            bool inReplay = IsReplayActive;
+            _engine.SetSelectedProcess(!inReplay ? pid : null, !inReplay && ct > 0 ? ct : null);
             ApplyOptionalNetworkFocus(payload);
 
             var filterSnap = CloneFilterSnapshot(clearResetFlag: false);

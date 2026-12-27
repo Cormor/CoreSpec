@@ -21,7 +21,7 @@ public sealed class HostAndDesignTests
         "#243142", "#6688AA", "#38E1F5", "#F59E0B", "#52E8F9", "#1C293B")]
     [InlineData("gold", "dark", "standard",
         "#0B0C0E", "#141619", "#1E2126", "#F0CA67", "#FF808C", "#FBBF24", "#34D399",
-        "#33302A", "#8F8674", "#38D4E6", "#F59E0B", "#F5D47A", "#262930")]
+        "#33302A", "#8F8674", "#F0CA67", "#F59E0B", "#F5D47A", "#262930")]
     [InlineData("telemetry", "light", "standard",
         "#EEF3F7", "#FFFFFF", "#E3ECF2", "#00647A", "#BD1737", "#994800", "#046A46",
         "#C2D1DC", "#566A7E", "#006B83", "#A54B00", "#005D73", "#DCE6EE")]
@@ -933,5 +933,17 @@ public sealed class HostAndDesignTests
         Assert.Equal(2, positionChangedCount);
         Assert.Null(lastSaved);
         Assert.Null(flyout.SavedCustomLocation);
+    }
+
+    [Fact]
+    public void ShellEventListenerWindow_DisplayRelevantFilter_AcceptsOnlyDisplayAreas()
+    {
+        Assert.True(ShellEventListenerWindow.IsDisplayRelevantSettingChange(null));
+        Assert.True(ShellEventListenerWindow.IsDisplayRelevantSettingChange("TraySettings"));
+        Assert.True(ShellEventListenerWindow.IsDisplayRelevantSettingChange("WindowMetrics"));
+        Assert.True(ShellEventListenerWindow.IsDisplayRelevantSettingChange("WorkArea"));
+        Assert.False(ShellEventListenerWindow.IsDisplayRelevantSettingChange("Environment"));
+        Assert.False(ShellEventListenerWindow.IsDisplayRelevantSettingChange("intl"));
+        Assert.False(ShellEventListenerWindow.IsDisplayRelevantSettingChange("Policy"));
     }
 }

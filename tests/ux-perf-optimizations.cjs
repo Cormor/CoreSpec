@@ -10,6 +10,9 @@ const loadUI = require('./ui-fixture.cjs');
     const errors = [];
     page.on('pageerror', e => errors.push(e.stack || e.message));
 
+    await page.addInitScript(() => {
+      window.__installCoreSpecChecks = live => { window.__liveChecks = live; };
+    });
     await loadUI(page, true, true, false);
 
     // 1. Verify CoreSpec disables dynamic SVG cursors (data-lx-custom-cursors="off") for theme-switch responsiveness
@@ -150,7 +153,7 @@ const loadUI = require('./ui-fixture.cjs');
     assert.ok(Math.abs(ruleMenuBox.x - ruleClickX) < 160 || ruleMenuBox.x > ruleRowBox.x + 200,
       `Rule context menu must anchor near cursor (clickX=${ruleClickX}, menuX=${ruleMenuBox.x}, rowX=${ruleRowBox.x})`);
     await ruleMenu.getByRole('menuitem', { name: /重命名/ }).click();
-    const renameDlg = page.locator('dialog[aria-label="重命名规则显示名称"]');
+    const renameDlg = page.locator('dialog[aria-label="重命名规则"]');
     await renameDlg.waitFor();
     await renameDlg.locator('input').fill('主力游戏A');
     await renameDlg.locator('[data-rename-save]').click();
@@ -228,8 +231,88 @@ const loadUI = require('./ui-fixture.cjs');
     assert.match(await logMenu2.textContent(), /按名称/);
     await page.keyboard.press('Escape');
 
+    // 4. Verify applyTheme idempotent early-return, themeSwitchSeq rapid toggle debounce, and sync+force cleanup
+    const themeCheck = await page.evaluate(async () => {
+      const live = window.__liveChecks;
+      const root = document.documentElement;
+      const waitRaf = () => new Promise(res => requestAnimationFrame(res));
+
+      // Establish steady dark state first
+      live.applyTheme('telemetry', 'dark', 'standard', false, { sync: true, force: true });
+      await waitRaf();
+      await waitRaf();
+
+      let invalidations = 0;
+      const origInvalidate = live.Viz.invalidatePaletteCache;
+      live.Viz.invalidatePaletteCache = (...args) => {
+        invalidations++;
+        return origInvalidate ? origInvalidate.apply(live.Viz, args) : undefined;
+      };
+      try {
+        // 4A. Idempotent call with identical parameters must early-return without palette invalidation
+        live.applyTheme('telemetry', 'dark', 'standard', false);
+        const idempotentInvalidations = invalidations;
+        const idempotentSwitching = root.classList.contains('theme-switching');
+
+        // 4B. 5x rapid alternating dark <-> light switches: intermediate double-rAFs cancelled by themeSwitchSeq
+        const seqThemes = ['light', 'dark', 'light', 'dark', 'light'];
+        for (const t of seqThemes) {
+          live.applyTheme('telemetry', t, 'standard', false);
+        }
+        const duringSwitching = root.classList.contains('theme-switching');
+        const immediateTheme = root.getAttribute('data-theme');
+        await waitRaf();
+        const afterOneRafSwitching = root.classList.contains('theme-switching');
+        await waitRaf();
+        await waitRaf();
+        const afterDoubleRafSwitching = root.classList.contains('theme-switching');
+        const finalRapidTheme = root.getAttribute('data-theme');
+
+        // 4C. manual -> system with identical effectiveTheme + host systemThemeChanged does not double-invalidate;
+        //     sync:true + force:true immediately clears residual .theme-switching
+        live.state.settings.themeFollowMode = 'system';
+        live.state.settings.theme = 'system';
+        live.state.effectiveTheme = 'dark';
+        live.applyTheme('telemetry', 'system', 'standard', false);
+        const beforeHostMsg = invalidations;
+        window.pushMessage({ type: 'systemThemeChanged', effectiveTheme: 'dark' });
+        const afterHostMsg = invalidations;
+        const stillSwitchingBeforeSync = root.classList.contains('theme-switching');
+        live.applyTheme('telemetry', 'system', 'standard', false, { sync: true, force: true });
+        const clearedAfterSyncForce = !root.classList.contains('theme-switching');
+
+        return {
+          idempotentInvalidations,
+          idempotentSwitching,
+          duringSwitching,
+          immediateTheme,
+          afterOneRafSwitching,
+          afterDoubleRafSwitching,
+          finalRapidTheme,
+          hostMsgExtraInvalidations: afterHostMsg - beforeHostMsg,
+          stillSwitchingBeforeSync,
+          clearedAfterSyncForce
+        };
+      } finally {
+        live.Viz.invalidatePaletteCache = origInvalidate;
+        live.state.settings.themeFollowMode = 'manual';
+        live.state.settings.theme = 'dark';
+        live.applyTheme('telemetry', 'dark', 'standard', false, { sync: true, force: true });
+      }
+    });
+    assert.equal(themeCheck.idempotentInvalidations, 0, 'Identical applyTheme call must early-return');
+    assert.equal(themeCheck.idempotentSwitching, false, 'Identical applyTheme call must not add .theme-switching');
+    assert.equal(themeCheck.duringSwitching, true, 'Non-sync rapid switch must enter .theme-switching');
+    assert.equal(themeCheck.immediateTheme, 'light', 'Final rapid switch theme must apply immediately');
+    assert.equal(themeCheck.afterOneRafSwitching, true, 'First rAF must not prematurely remove .theme-switching');
+    assert.equal(themeCheck.afterDoubleRafSwitching, false, 'Double rAF must remove .theme-switching');
+    assert.equal(themeCheck.finalRapidTheme, 'light', 'Final rapid switch theme must persist after double rAF');
+    assert.equal(themeCheck.hostMsgExtraInvalidations, 0, 'Same-theme systemThemeChanged must hit idempotent early-return');
+    assert.equal(themeCheck.stillSwitchingBeforeSync, true, 'Residual .theme-switching present before sync+force');
+    assert.equal(themeCheck.clearedAfterSyncForce, true, 'sync:true + force:true must synchronously clear .theme-switching');
+
     assert.equal(errors.length, 0, 'Unexpected page errors: ' + errors.join('\n'));
-    console.log('PASS ux-perf-optimizations.cjs', perfCheck);
+    console.log('PASS ux-perf-optimizations.cjs', perfCheck, themeCheck);
   } finally {
     await browser.close();
   }

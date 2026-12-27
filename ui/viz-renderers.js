@@ -738,7 +738,7 @@
         cols = Math.ceil(n / rows);
       }
 
-      const dense = (usableW + gap) / cols < 20 + gap || (usableH + gap) / rows < 20 + gap;
+      const dense = (usableW + gap) / cols < 22 + gap || (usableH + gap) / rows < 18 + gap;
       if (dense) {
         cols = Math.min(n, Math.ceil(Math.sqrt(n * usableW / usableH)));
         rows = Math.ceil(n / cols);
@@ -810,9 +810,9 @@
         const shortLabel = c.label || `${c.cluster || 'C'}${c.index}`;
         const pctStr = `${Math.round(sc.displayTotal)}%`;
         const cx = rx + rw * 0.5;
-        const barH = rh >= 56 ? 5 : 4;
+        const barH = rh >= 56 ? 5 : (rh < 26 ? 3 : 4);
         const barPadX = Math.min(4, Math.max(2, rw * 0.08));
-        const barY = Math.floor(ry + rh - barH - 3);
+        const barY = Math.floor(ry + rh - barH - (rh < 26 ? 2 : 3));
         const upperH = Math.max(10, barY - ry);
 
         if (rh >= 32 && rw >= 26) {

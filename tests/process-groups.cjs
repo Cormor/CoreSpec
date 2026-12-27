@@ -98,6 +98,11 @@ const path = require('node:path');
     assert.equal(await page.locator('#procSearch').inputValue(), 'Example');
     await press('Escape');
     await press('Control+k');
+    // Multi-instance group inspection retains session on reopen, restoring group context with input selected & clear button.
+    assert.equal(await input.inputValue(), '9051');
+    assert.equal(await page.locator('.cmd-group').isVisible(), true);
+    assert.equal(await page.locator('[data-cmd-clear]').isVisible(), true);
+    await page.locator('[data-cmd-clear]').click();
     assert.equal(await input.inputValue(), '');
     assert.equal(await page.locator('.cmd-group').isVisible(), false);
     await setGroups();

@@ -238,6 +238,7 @@ public static class AutoElevateEvaluator
     private static readonly string[] ExemptExactFlags =
     {
         "--minimized",
+        "--replace",
         "--uninstall",
         "--elevated-handoff",
         "--autostart-elevated",

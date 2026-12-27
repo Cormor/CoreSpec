@@ -247,4 +247,42 @@ public sealed class BrowserRecoveryTests
         Assert.Equal(1, failures);
         Assert.False(form.Visible);
     }
+
+    [Fact]
+    public void AutoRecoveryPolicyLimitsRepeatedFailuresAndResetsAfterWindow()
+    {
+        var policy = new BrowserAutoRecoveryPolicy();
+        Assert.True(policy.TryAcquire(10_000, out int a1, out int d1));
+        Assert.Equal(1, a1);
+        Assert.Equal(600, d1);
+
+        Assert.True(policy.TryAcquire(15_000, out int a2, out int d2));
+        Assert.Equal(2, a2);
+        Assert.Equal(2000, d2);
+
+        // 3rd attempt within 60s window is blocked to prevent crash loops.
+        Assert.False(policy.TryAcquire(20_000, out int a3, out int d3));
+        Assert.Equal(2, a3);
+        Assert.Equal(0, d3);
+
+        // After the oldest attempt ages out (>= 60_000ms), recovery is allowed again.
+        Assert.True(policy.TryAcquire(70_000, out int a4, out int d4));
+        Assert.Equal(2, a4);
+        Assert.Equal(2000, d4);
+    }
+
+    [Fact]
+    public void NativeRetryCustomTextPreservesAccessibilityContract()
+    {
+        using var form = new Form();
+        var retry = MainConsoleHost.AttachRetryButton(
+            form,
+            () => Task.CompletedTask,
+            _ => { },
+            "主控台连接已中断，正在自动恢复… (立即重开 &R)");
+        Assert.Contains("自动恢复", retry.Text);
+        Assert.Equal("重新打开主控台", retry.AccessibleName);
+        Assert.Same(retry, form.AcceptButton);
+        Assert.True(retry.TabStop);
+    }
 }

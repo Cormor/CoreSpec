@@ -41,6 +41,10 @@ public sealed unsafe class StorageTemperatureReader
         string PhysicalModel = "");
 
     private readonly object _lock = new();
+    private readonly Func<long> _clockMs;
+    private readonly Func<string, (bool Ok, uint DiskNumber, bool AccessDenied)>? _volumeResolver;
+    private readonly Func<uint, (double? TempC, string Status, double? WarnC, double? CritC, bool IsPermanentUnsupported)>? _tempQuery;
+    private readonly Func<uint, string>? _modelQuery;
     private readonly HashSet<uint> _unsupportedDiskNumbers = new();
     private readonly Dictionary<uint, FailureBackoffEntry> _diskBackoff = new();
     private readonly Dictionary<string, FailureBackoffEntry> _driveBackoff = new(StringComparer.OrdinalIgnoreCase);
@@ -48,13 +52,30 @@ public sealed unsafe class StorageTemperatureReader
     private readonly Dictionary<string, StorageDriveTempReading> _cachedByDrive = new(StringComparer.OrdinalIgnoreCase);
     private long _lastSampleTickMs;
 
+    public StorageTemperatureReader()
+        : this(null, null, null, null)
+    {
+    }
+
+    internal StorageTemperatureReader(
+        Func<long>? clockMs,
+        Func<string, (bool Ok, uint DiskNumber, bool AccessDenied)>? volumeResolver,
+        Func<uint, (double? TempC, string Status, double? WarnC, double? CritC, bool IsPermanentUnsupported)>? tempQuery,
+        Func<uint, string>? modelQuery)
+    {
+        _clockMs = clockMs ?? (static () => Environment.TickCount64);
+        _volumeResolver = volumeResolver;
+        _tempQuery = tempQuery;
+        _modelQuery = modelQuery;
+    }
+
     public IReadOnlyDictionary<string, StorageDriveTempReading> ReadDrives(
         IReadOnlyList<string> driveNames,
         bool forceRefresh = false)
     {
         lock (_lock)
         {
-            long now = Environment.TickCount64;
+            long now = _clockMs();
             if (!forceRefresh &&
                 _lastSampleTickMs > 0 &&
                 (now - _lastSampleTickMs) < DefaultThrottleMs &&
@@ -140,7 +161,22 @@ public sealed unsafe class StorageTemperatureReader
                 PhysicalModel: driveFail.PhysicalModel);
         }
 
-        if (!TryGetPhysicalDiskNumber(drive, out uint diskNumber, out bool accessDenied))
+        bool resolvedDisk;
+        uint diskNumber;
+        bool accessDenied;
+        if (_volumeResolver != null)
+        {
+            var r = _volumeResolver(drive);
+            resolvedDisk = r.Ok;
+            diskNumber = r.DiskNumber;
+            accessDenied = r.AccessDenied;
+        }
+        else
+        {
+            resolvedDisk = TryGetPhysicalDiskNumber(drive, out diskNumber, out accessDenied);
+        }
+
+        if (!resolvedDisk)
         {
             string status = accessDenied ? "elevation_required" : "unsupported";
             int prevAttempts = _driveBackoff.TryGetValue(drive, out var existing) ? existing.Attempts : 0;
@@ -180,7 +216,9 @@ public sealed unsafe class StorageTemperatureReader
                 PhysicalDiskIndex: diskNumber, PhysicalModel: model);
         }
 
-        var queried = QueryPhysicalDriveTemperature(diskNumber);
+        var queried = _tempQuery != null
+            ? _tempQuery(diskNumber)
+            : QueryPhysicalDriveTemperature(diskNumber);
         if (queried.Status == "ok")
         {
             _diskBackoff.Remove(diskNumber);
@@ -213,7 +251,9 @@ public sealed unsafe class StorageTemperatureReader
         if (_diskModels.TryGetValue(diskNumber, out var cached))
             return cached;
 
-        string model = QueryPhysicalDriveModel(diskNumber);
+        string model = _modelQuery != null
+            ? _modelQuery(diskNumber)
+            : QueryPhysicalDriveModel(diskNumber);
         _diskModels[diskNumber] = model;
         return model;
     }

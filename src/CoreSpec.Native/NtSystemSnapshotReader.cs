@@ -18,7 +18,8 @@ public readonly record struct RawProcessRecord(
     uint HandleCount,
     uint ThreadCount,
     int BasePriority,
-    bool IsSuspended);
+    bool IsSuspended,
+    uint SessionId = 0);
 
 public readonly record struct SystemPerformanceFastSample(
     uint AvailablePages,
@@ -253,6 +254,7 @@ public sealed unsafe class NtSystemSnapshotReader : IDisposable
                 uint pid = unchecked((uint)(*(nuint*)(entry + 0x50)));
                 uint parentPid = unchecked((uint)(*(nuint*)(entry + 0x58)));
                 uint handleCount = *(uint*)(entry + 0x60);
+                uint sessionId = *(uint*)(entry + 0x64);
                 ulong workingSetSize = *(ulong*)(entry + 0x90);
                 ulong pagefileUsage = *(ulong*)(entry + 0xB8);
                 ulong privatePageCount = *(ulong*)(entry + 0xC8); // Exact bytes on Windows x64 (never multiply by 4096)
@@ -312,7 +314,8 @@ public sealed unsafe class NtSystemSnapshotReader : IDisposable
                     HandleCount: handleCount,
                     ThreadCount: numberOfThreads,
                     BasePriority: basePriority,
-                    IsSuspended: isSuspended));
+                    IsSuspended: isSuspended,
+                    SessionId: sessionId));
 
                 if (nextEntryOffset == 0)
                 {

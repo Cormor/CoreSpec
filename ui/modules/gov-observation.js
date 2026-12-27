@@ -21,7 +21,118 @@
 
   const BROAD_RULE_MODES = new Set(['dir', 'path_glob', 'regex', 'wildcard', 'name']);
   const MAX_EXTRA_MATCHES = 31;
-  const FORCEABLE_SCOPES = new Set(['SCOPE_OTHER_USER', 'SCOPE_OTHER_SESSION', 'SCOPE_ELEVATED', 'SCOPE_DENIED']);
+  const SCOPE_CODES = Object.freeze({
+    SELF: 'SCOPE_SELF',
+    CRITICAL: 'SCOPE_CRITICAL',
+    PROTECTED: 'SCOPE_PROTECTED',
+    OTHER_USER: 'SCOPE_OTHER_USER',
+    OTHER_SESSION: 'SCOPE_OTHER_SESSION',
+    ELEVATED: 'SCOPE_ELEVATED',
+    DENIED: 'SCOPE_DENIED',
+    NEEDS_ADMIN: 'SCOPE_NEEDS_ADMIN'
+  });
+  const FORCEABLE_SCOPES = new Set([
+    SCOPE_CODES.OTHER_USER,
+    SCOPE_CODES.OTHER_SESSION,
+    SCOPE_CODES.ELEVATED,
+    SCOPE_CODES.DENIED
+  ]);
+  const HARD_PROTECTED_SCOPES = new Set([
+    SCOPE_CODES.SELF,
+    SCOPE_CODES.CRITICAL,
+    SCOPE_CODES.PROTECTED
+  ]);
+  const SELF_PROTECTION_DETAIL = '核鉴自身及内嵌界面进程（防界面死锁 · 永久锁定，强制启用不生效）';
+
+  function formatPatternLabel(ruleOrPattern, opts = {}) {
+    if (ruleOrPattern == null) return '';
+    if (typeof ruleOrPattern === 'string') return ruleOrPattern.trim();
+    const base = String(ruleOrPattern.pattern ?? ruleOrPattern.winnerPattern ?? '').trim();
+    if (!base) return '';
+    if (opts.includeExtras === false) return base;
+    const extras = Array.isArray(ruleOrPattern.extraMatches)
+      ? ruleOrPattern.extraMatches.filter(m => m && String(m.pattern || '').trim()).length
+      : 0;
+    return extras > 0 ? `${base} (+${extras})` : base;
+  }
+
+  // Single-source rule display title: prefers rule name (note), falls back to formatted pattern.
+  // Accepts either a rule/observation metadata object or (noteString, fallbackPattern).
+  function formatRuleTitle(ruleOrNote, fallbackPattern = '') {
+    if (ruleOrNote && typeof ruleOrNote === 'object') {
+      const note = String(
+        ruleOrNote.note ?? ruleOrNote.ruleNote ?? ruleOrNote.winnerNote ?? ruleOrNote.conflictNote ?? ''
+      ).trim();
+      if (note) return note;
+      return formatPatternLabel(ruleOrNote) || String(fallbackPattern || '').trim();
+    }
+    const note = String(ruleOrNote || '').trim();
+    return note || String(fallbackPattern || '').trim();
+  }
+
+  function describeRuleTitle(ruleOrNote, fallbackPattern = '') {
+    let note = '';
+    let pattern = '';
+    if (ruleOrNote && typeof ruleOrNote === 'object') {
+      note = String(
+        ruleOrNote.note ?? ruleOrNote.ruleNote ?? ruleOrNote.winnerNote ?? ruleOrNote.conflictNote ?? ''
+      ).trim();
+      pattern = formatPatternLabel(ruleOrNote) || String(fallbackPattern || '').trim();
+    } else {
+      note = String(ruleOrNote || '').trim();
+      pattern = String(fallbackPattern || '').trim();
+    }
+    const primary = note || pattern;
+    const secondary = note ? pattern : '';
+    const quoted = primary ? `「${primary}」` : '';
+    const tooltip = note && pattern && note !== pattern ? `${note} · ${pattern}` : primary;
+    return { primary, secondary, quoted, tooltip, note, pattern, hasNote: Boolean(note) };
+  }
+
+  function computeSkipBreakdown(obs) {
+    const skipped = Number(obs?.skippedCount || 0);
+    let protectedSkipped = obs?.protectedSkippedCount != null ? Number(obs.protectedSkippedCount || 0) : null;
+    let selfSkipped = obs?.selfSkippedCount != null ? Number(obs.selfSkippedCount || 0) : null;
+    const insts = Array.isArray(obs?.instances) ? obs.instances : [];
+    let calcProt = 0;
+    let calcSelf = 0;
+    let calcForceable = 0;
+    let calcOther = 0;
+    let calcSkippedInsts = 0;
+    for (const it of insts) {
+      if (!it || normalizeStatus(it.status) !== 'skipped_scope') continue;
+      calcSkippedInsts++;
+      if (it.scopeCode === SCOPE_CODES.SELF) {
+        calcSelf++;
+        calcProt++;
+      } else if (it.isProtected || HARD_PROTECTED_SCOPES.has(it.scopeCode)) {
+        calcProt++;
+      } else if (FORCEABLE_SCOPES.has(it.scopeCode)) {
+        calcForceable++;
+      } else {
+        calcOther++;
+      }
+    }
+    if (protectedSkipped == null) protectedSkipped = calcProt;
+    if (selfSkipped == null) selfSkipped = calcSelf;
+    protectedSkipped = Math.max(0, Math.min(skipped, protectedSkipped));
+    selfSkipped = Math.max(0, Math.min(protectedSkipped, selfSkipped));
+    const nonProtected = Math.max(0, skipped - protectedSkipped);
+    let forceableSkipped;
+    let otherSkipped;
+    if (calcSkippedInsts > 0 && calcSkippedInsts >= skipped) {
+      forceableSkipped = Math.min(nonProtected, calcForceable);
+      otherSkipped = Math.max(0, nonProtected - forceableSkipped);
+    } else if (calcOther > 0 || calcForceable > 0) {
+      otherSkipped = Math.min(nonProtected, calcOther);
+      forceableSkipped = Math.max(0, nonProtected - otherSkipped);
+    } else {
+      forceableSkipped = nonProtected;
+      otherSkipped = 0;
+    }
+    const otherProtectedSkipped = Math.max(0, protectedSkipped - selfSkipped);
+    return { skipped, protectedSkipped, selfSkipped, forceableSkipped, otherProtectedSkipped, otherSkipped };
+  }
 
   function getAllRuleMatches(rule) {
     if (!rule) return [];
@@ -358,11 +469,41 @@
     };
   }
 
-  function createStatusBadge(status, customLabel) {
-    const meta = STATUS_META[status] || STATUS_META.standby;
-    const badge = el('span', 'gov-inst-status', `${meta.symbol} ${customLabel || meta.label}`);
-    badge.dataset.status = status || 'standby';
-    badge.dataset.tone = meta.tone;
+  const STATUS_ALIASES = Object.freeze({
+    effective: 'applied',
+    ok: 'applied',
+    success: 'applied',
+    skipped: 'skipped_scope'
+  });
+
+  function normalizeStatus(raw) {
+    const k = String(raw || '').trim().toLowerCase();
+    return STATUS_ALIASES[k] || k || 'standby';
+  }
+
+  function createStatusBadge(status, customLabel, opts = null) {
+    const normStatus = normalizeStatus(status);
+    const meta = STATUS_META[normStatus] || STATUS_META.standby;
+    const scopeCode = opts?.scopeCode || '';
+    const isSelf = scopeCode === SCOPE_CODES.SELF;
+    const isCritical = scopeCode === SCOPE_CODES.CRITICAL;
+    const isHardProt = Boolean(opts?.isProtected || HARD_PROTECTED_SCOPES.has(scopeCode));
+    let label = customLabel || meta.label;
+    let tone = opts?.tone || meta.tone;
+    if (normStatus === 'skipped_scope' && isHardProt) {
+      tone = opts?.tone || 'muted';
+      if (!customLabel) {
+        if (isSelf) label = '自身保护';
+        else if (isCritical) label = '系统关键';
+        else label = '系统硬锁';
+      }
+    }
+    const badge = el('span', 'gov-inst-status', `${meta.symbol} ${label}`);
+    badge.dataset.status = normStatus;
+    badge.dataset.tone = tone;
+    if (isSelf) badge.dataset.scope = 'self';
+    else if (isCritical) badge.dataset.scope = 'critical';
+    else if (isHardProt) badge.dataset.scope = 'protected';
     return badge;
   }
 
@@ -387,23 +528,74 @@
         return { text: `待机命中 ${total}`, tone: 'muted', count: total, unavailable: false, title: '总开关关闭或规则停用时的只读预演命中' };
       }
       const eff = Number(obs.effectiveCount || 0);
-      const skip = Number(obs.skippedCount || 0);
       const shad = Number(obs.shadowedCount || 0);
+      const skipInfo = computeSkipBreakdown(obs);
+      const skip = skipInfo.skipped;
+      const breakdown = { total, effective: eff, shadowed: shad, ...skipInfo };
+
+      const buildSkipTitle = () => {
+        const lines = [`已生效：${eff}`];
+        if (skipInfo.forceableSkipped > 0) lines.push(`可强制跳过：${skipInfo.forceableSkipped}`);
+        if (skipInfo.otherSkipped > 0) lines.push(`条件/范围跳过：${skipInfo.otherSkipped}`);
+        if (skipInfo.protectedSkipped > 0) {
+          const selfHint = skipInfo.selfSkipped > 0
+            ? `（含核鉴自身 ${skipInfo.selfSkipped}，防界面死锁，强制启用不覆盖）`
+            : '（强制启用不覆盖）';
+          lines.push(`永久锁定跳过：${skipInfo.protectedSkipped}${selfHint}`);
+        } else if (skip > 0 && skipInfo.forceableSkipped === 0 && skipInfo.otherSkipped === 0) {
+          lines.push(`跳过：${skip}`);
+        }
+        if (shad > 0) lines.push(`被遮蔽：${shad}`);
+        return `共命中 ${total} 个实例｜` + lines.join('｜');
+      };
+
+      const onlySelfSkipped = skip > 0 && skip === skipInfo.selfSkipped && skipInfo.selfSkipped > 0;
       if (eff > 0) {
         const parts = [`生效 ${eff}`];
-        if (skip > 0) parts.push(`跳过 ${skip}`);
+        if (onlySelfSkipped) parts.push(`自身跳过 ${skipInfo.selfSkipped}`);
+        else if (skip > 0) parts.push(`跳过 ${skip}`);
         if (shad > 0) parts.push(`遮蔽 ${shad}`);
-        return { text: parts.join(' · '), tone: skip > 0 ? 'warning' : 'ok', count: total, unavailable: false, title: `共命中 ${total} 个实例` };
+        const tone = skipInfo.forceableSkipped > 0 || (skip > 0 && !onlySelfSkipped) ? 'warning' : 'ok';
+        return {
+          text: parts.join(' · '),
+          tone,
+          count: total,
+          unavailable: false,
+          title: skip > 0 ? buildSkipTitle() : `共命中 ${total} 个实例`,
+          breakdown
+        };
       }
       if (shad > 0) {
-        const firstRank = obs.liveShadowedBy?.[0]?.rank;
+        const first = obs.liveShadowedBy?.[0];
+        const firstRank = first?.rank;
+        const firstTitle = first ? formatRuleTitle(first) : '';
         const suffix = firstRank ? `被 #${firstRank} 遮蔽` : `遮蔽 ${shad}`;
-        return { text: `命中 ${total} · ${suffix}`, tone: 'shadowed', count: total, unavailable: false, title: `命中 ${total} 个实例，被上方规则遮蔽（命中即停）` };
+        const title = firstRank && firstTitle
+          ? `命中 ${total} 个实例，被第 #${firstRank} 条「${firstTitle}」遮蔽（命中即停）`
+          : `命中 ${total} 个实例，被上方规则遮蔽（命中即停）`;
+        return { text: `命中 ${total} · ${suffix}`, tone: 'shadowed', count: total, unavailable: false, title, breakdown };
       }
       if (skip > 0) {
-        return { text: `命中 ${total} · 跳过 ${skip}`, tone: 'warning', count: total, unavailable: false, title: `命中 ${total} 个实例，但均受保护或超出权限范围` };
+        if (onlySelfSkipped) {
+          return {
+            text: `自身跳过 ${skipInfo.selfSkipped}`,
+            tone: 'muted',
+            count: total,
+            unavailable: false,
+            title: buildSkipTitle(),
+            breakdown
+          };
+        }
+        return {
+          text: `命中 ${total} · 跳过 ${skip}`,
+          tone: skipInfo.forceableSkipped > 0 ? 'warning' : 'muted',
+          count: total,
+          unavailable: false,
+          title: buildSkipTitle(),
+          breakdown
+        };
       }
-      return { text: `命中 ${total}`, tone: 'ok', count: total, unavailable: false, title: `当前命中 ${total} 个实例` };
+      return { text: `命中 ${total}`, tone: 'ok', count: total, unavailable: false, title: `当前命中 ${total} 个实例`, breakdown };
     }
     // Fallback when no backend GovernanceObservationSnapshot has arrived yet (legacy fixtures / tests)
     if (fallbackCount == null) {
@@ -424,7 +616,7 @@
   function renderExpandedInstances(host, opts) {
     const {
       rule, kind = 'Rule', obs, fallbackInstances = [], live = true, reason = '',
-      isReplay = false, showAll = false, onToggleShowAll, onLocate, onDerive, onViewWinner, onForceEnable, portal
+      isReplay = false, showAll = false, onToggleShowAll, onLocate, onLocateInList, onDerive, onViewWinner, onForceEnable, portal
     } = opts || {};
 
     host.replaceChildren();
@@ -448,9 +640,10 @@
       wrap.append(b);
     }
     if (obs?.liveShadowedBy?.length) {
-      const summary = obs.liveShadowedBy.map(s =>
-        `#${s.rank}「${s.pattern}」${s.hollow ? '空壳占位' : '遮蔽'} (${s.count})`
-      ).join('、');
+      const summary = obs.liveShadowedBy.map(s => {
+        const title = formatRuleTitle(s);
+        return `#${s.rank}「${title}」${s.hollow ? '空壳占位' : '遮蔽'} (${s.count})`;
+      }).join('、');
       const b = el('div', 'gov-inst-banner', `实时交集裁决：受上方 ${summary} 影响`);
       b.dataset.tone = 'warning';
       wrap.append(b);
@@ -472,6 +665,42 @@
       return;
     }
 
+    if (obs) {
+      const skipInfo = computeSkipBreakdown(obs);
+      const eff = Number(obs.effectiveCount || 0);
+      const shad = Number(obs.shadowedCount || 0);
+      if (skipInfo.skipped > 0 || skipInfo.protectedSkipped > 0 || skipInfo.selfSkipped > 0) {
+        const breakdownEl = el('div', 'gov-inst-breakdown');
+        breakdownEl.setAttribute('role', 'status');
+        const addChunk = (text, tone, scope) => {
+          if (breakdownEl.childElementCount > 0) {
+            breakdownEl.append(el('span', 'gov-inst-breakdown-sep', '·'));
+          }
+          const span = el('span', 'gov-inst-breakdown-item', text);
+          if (tone) span.dataset.tone = tone;
+          if (scope) span.dataset.scope = scope;
+          breakdownEl.append(span);
+        };
+        addChunk(`已生效 ${eff}`, eff > 0 ? 'ok' : 'muted');
+        if (skipInfo.forceableSkipped > 0) {
+          addChunk(`可强制跨边界跳过 ${skipInfo.forceableSkipped}`, 'warning', 'forceable');
+        }
+        if (skipInfo.otherSkipped > 0) {
+          addChunk(`条件/范围跳过 ${skipInfo.otherSkipped}`, 'warning', 'other');
+        }
+        if (skipInfo.selfSkipped > 0) {
+          addChunk(`核鉴自身永久保护 ${skipInfo.selfSkipped}（防界面死锁，强制启用不生效）`, 'muted', 'self');
+        }
+        if (skipInfo.otherProtectedSkipped > 0) {
+          addChunk(`系统硬保护跳过 ${skipInfo.otherProtectedSkipped}（永久锁定，强制启用不生效）`, 'muted', 'protected');
+        }
+        if (shad > 0) {
+          addChunk(`被遮蔽 ${shad}`, 'shadowed');
+        }
+        wrap.append(breakdownEl);
+      }
+    }
+
     const INITIAL_LIMIT = 20;
     const visible = showAll ? instances : instances.slice(0, INITIAL_LIMIT);
     const list = el('div', 'gov-inst-list');
@@ -481,15 +710,32 @@
     for (const inst of visible) {
       const item = el('div', 'gov-inst-item');
       item.dataset.status = inst.status || 'standby';
+      const isSelf = inst.scopeCode === SCOPE_CODES.SELF;
+      const isHardProtected = Boolean(inst.isProtected || HARD_PROTECTED_SCOPES.has(inst.scopeCode));
+      if (isSelf) item.dataset.scope = 'self';
+      else if (isHardProtected) item.dataset.scope = 'protected';
+      else if (inst.scopeCode) item.dataset.scope = inst.scopeCode;
       const instKey = `${inst.pid}:${String(inst.createTime ?? '')}`;
 
       const head = el('div', 'gov-inst-head');
+      if (root.CoreSpecIcons) {
+        head.append(root.CoreSpecIcons.createAppIconSlot({
+          size: 14,
+          category: isHardProtected ? 'system' : 'app',
+          name: inst.name || '',
+          riskLevel: isHardProtected ? 'L3' : 'L0',
+          iconKey: inst.iconKey || null
+        }));
+      }
       const nameNode = el('span', 'gov-inst-name', inst.name || `PID ${inst.pid}`);
       nameNode.title = inst.name || `PID ${inst.pid}`;
       head.append(
         nameNode,
         el('span', 'gov-inst-pid mono', `PID ${inst.pid}`),
-        createStatusBadge(inst.status, inst.statusLabel)
+        createStatusBadge(inst.status, inst.statusLabel || (isSelf ? '自身保护' : ''), {
+          scopeCode: inst.scopeCode,
+          isProtected: isHardProtected
+        })
       );
 
       if (inst.metricText) {
@@ -497,12 +743,13 @@
       }
 
       const actions = el('div', 'gov-inst-actions');
+      const winnerTitle = formatRuleTitle({ note: inst.winnerNote, pattern: inst.winnerPattern });
       if (inst.status === 'shadowed' && inst.winnerRuleId && typeof onViewWinner === 'function') {
         const winLabel = inst.winnerRank != null ? `查看 #${inst.winnerRank}` : '查看胜出规则';
         const winBtn = el('button', 'tool-btn gov-inst-btn gov-inst-winner', winLabel);
         winBtn.dataset.govFocusKey = `inst-win:${kind}:${ruleIdKey}:${instKey}`;
-        winBtn.setAttribute('aria-label', `查看胜出规则 ${inst.winnerPattern || winLabel}`);
-        winBtn.title = inst.winnerPattern ? `直达第 ${inst.winnerRank || '?'} 条「${inst.winnerPattern}」` : '直达胜出规则';
+        winBtn.setAttribute('aria-label', `查看胜出规则 ${winnerTitle || winLabel}`);
+        winBtn.title = winnerTitle ? `直达第 ${inst.winnerRank || '?'} 条「${winnerTitle}」` : '直达胜出规则';
         winBtn.onclick = () => onViewWinner(inst.winnerRuleId, 'Rule');
         actions.append(winBtn);
       }
@@ -514,7 +761,7 @@
       actions.append(locateBtn);
 
       const canForceInstance = kind === 'Rule' && !isReplay &&
-        inst.status === 'skipped_scope' && !inst.isProtected &&
+        inst.status === 'skipped_scope' && !isSelf && !isHardProtected &&
         FORCEABLE_SCOPES.has(inst.scopeCode) && typeof onForceEnable === 'function';
       if (canForceInstance) {
         if (rule?.forceScope) {
@@ -533,7 +780,7 @@
 
       const exePath = inst.exePath || '';
       const normPath = inst.normalizedPath || normalizePathForMatch(exePath);
-      const allowDerive = canDeriveForRule && !inst.isProtected && isLocalExePath(exePath) && typeof onDerive === 'function';
+      const allowDerive = canDeriveForRule && !isSelf && !isHardProtected && isLocalExePath(exePath) && typeof onDerive === 'function';
 
       // R08-B: Only render '...' menu when actionable derive operations actually exist.
       if (allowDerive) {
@@ -544,7 +791,12 @@
           const pDir = parentDirFromPath(exePath);
           const items = [
             { info: true, label: `${inst.name || '进程'} · PID ${inst.pid}` },
-            { label: '定位进程', onClick: () => onLocate?.(inst, moreBtn) },
+            { label: '定位进程', onClick: () => onLocate?.(inst, moreBtn) }
+          ];
+          if (typeof onLocateInList === 'function') {
+            items.push({ label: '在进程列表中定位', onClick: () => onLocateInList(inst, moreBtn) });
+          }
+          items.push(
             { separator: true },
             { info: true, label: '派生更高优先级永久规则（自动置顶）' },
             {
@@ -562,7 +814,7 @@
                 insertBeforeRuleId: rule.id, sourceInstance: inst
               })
             }
-          ];
+          );
           if (pDir) {
             items.push({
               label: '为此父目录新建规则…',
@@ -593,16 +845,23 @@
       item.append(pathLine);
 
       const details = [];
-      if (inst.detail) details.push(inst.detail);
+      if (inst.detail) {
+        details.push(inst.detail);
+      } else if (isSelf) {
+        details.push(SELF_PROTECTION_DETAIL);
+      }
       if (inst.deniedActions?.length) details.push('受拒项：' + inst.deniedActions.join(', '));
       if (inst.status === 'shadowed' && inst.winnerRank != null) {
-        const winnerHint = `已被 #${inst.winnerRank}（${inst.winnerPattern || ''}）优先接管`;
+        const winnerHint = `已被 #${inst.winnerRank}「${winnerTitle}」优先接管`;
         if (!inst.detail || !inst.detail.includes(`#${inst.winnerRank}`)) {
           details.push(winnerHint);
         }
       }
       if (inst.conflictRank != null) {
-        details.push(`受第 ${inst.conflictRank} 条终止类规则压制`);
+        const conflictTitle = formatRuleTitle({ note: inst.conflictNote, pattern: inst.conflictPattern });
+        details.push(conflictTitle
+          ? `受第 ${inst.conflictRank} 条「${conflictTitle}」终止类规则压制`
+          : `受第 ${inst.conflictRank} 条终止类规则压制`);
       }
       if (details.length) {
         item.append(el('div', 'gov-inst-detail', details.join(' · ')));
@@ -632,9 +891,15 @@
   root.CoreSpecGovObservation = Object.freeze({
     STATUS_META,
     UNAVAILABLE_LABELS,
+    SCOPE_CODES,
     FORCEABLE_SCOPES,
+    HARD_PROTECTED_SCOPES,
     MAX_EXTRA_MATCHES,
     getAllRuleMatches,
+    formatPatternLabel,
+    formatRuleTitle,
+    describeRuleTitle,
+    computeSkipBreakdown,
     normalizePathForMatch,
     normalizePatternForPathGlob,
     parentDirFromPath,

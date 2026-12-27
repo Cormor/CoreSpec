@@ -125,7 +125,8 @@ const loadUI = require('./ui-fixture.cjs');
     await $('.re-target-input').fill('Alpha.exe');
 
     await $('#govAddExtraMatchBtn').click();
-    await $('#govExtraMatchesList .gov-extra-mode').nth(0).selectOption('wildcard');
+    await $('#govExtraMatchesList .gov-extra-mode').nth(0).click();
+    await page.getByRole('option', { name: '通配符' }).click();
     await $('#govExtraMatchesList .gov-extra-pattern').nth(0).fill('*');
 
     // forceScope must be blocked when an EXTRA match is catch-all '*'
@@ -138,7 +139,8 @@ const loadUI = require('./ui-fixture.cjs');
     await $('#govAddExtraMatchBtn').click();
     await $('#govExtraMatchesList .gov-extra-pattern').nth(2).fill('Helper.exe');
     // Fix row 0 from '*' to valid extra pattern
-    await $('#govExtraMatchesList .gov-extra-mode').nth(0).selectOption('name');
+    await $('#govExtraMatchesList .gov-extra-mode').nth(0).click();
+    await page.getByRole('option', { name: '同名程序' }).click();
     await $('#govExtraMatchesList .gov-extra-pattern').nth(0).fill('Beta.exe');
     assert.ok(await forceSwitch.isEnabled(), 'forceScope re-enabled once extra catch-all is removed');
     // Add one extra row then remove it

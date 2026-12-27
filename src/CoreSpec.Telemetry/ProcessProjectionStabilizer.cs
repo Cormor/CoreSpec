@@ -318,6 +318,22 @@ public sealed class ProcessProjectionStabilizer
                 }
             }
 
+            if (!string.IsNullOrEmpty(filter.LocateKey) && !included.Contains(filter.LocateKey))
+            {
+                for (int i = 0; i < matchedOrdered.Count; i++)
+                {
+                    var p = matchedOrdered[i];
+                    if (string.Equals(p.Key, filter.LocateKey, StringComparison.Ordinal))
+                    {
+                        if (included.Add(p.Key))
+                        {
+                            selected.Add(p.RowState == "normal" ? p : p with { RowState = "normal" });
+                        }
+                        break;
+                    }
+                }
+            }
+
             if (!isReplay)
             {
                 _prevVisibleKeys.Clear();

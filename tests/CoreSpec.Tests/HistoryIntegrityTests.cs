@@ -159,6 +159,7 @@ public class HistoryIntegrityTests
         Assert.Equal(live.Self, first.Self);
         Assert.Equal(live.Disk, first.Disk);
         Assert.False(first.Gpu.Available);
+        engine.ClearReplayPin();
 
         for (int i = 2; i <= 60; i++)
             engine.InjectHistoryFrameForTest(history with { Summary = tick with { TimestampMs = i * 1000 } });
@@ -169,7 +170,14 @@ public class HistoryIntegrityTests
         Assert.Equal(spike.TimestampMs, oldest.Timeline[0].SpikeTimestampMs);
         Assert.Equal(spike.CulpritCreateTime, Assert.Single(oldest.Spikes.Where(s => s.TimestampMs == 852)).CulpritCreateTime);
 
+        // Persistent replay pin keeps the selected historical frame pinned even after ring wraps.
         engine.InjectHistoryFrameForTest(history with { Summary = tick with { TimestampMs = 61000 } });
+        var stillPinned = engine.BuildSnapshot(filter, 1, replayTimestampMs: tick.TimestampMs);
+        Assert.True(stillPinned.IsReplay);
+        Assert.Equal(tick.TimestampMs, stillPinned.TimestampMs);
+
+        // Explicit ClearReplayPin releases the pin; requesting an evicted timestamp then falls back to live.
+        engine.ClearReplayPin();
         var expired = engine.BuildSnapshot(filter, 1, replayTimestampMs: tick.TimestampMs);
         Assert.False(expired.IsReplay);
         Assert.Equal(0, expired.ReplayOffsetSec);

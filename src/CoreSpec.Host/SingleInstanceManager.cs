@@ -20,6 +20,7 @@ public sealed class SingleInstanceManager : IDisposable
     public const string CmdQuit = "QUIT";
     public const string CmdQuitHandoff = "QUIT_HANDOFF";
     public const string CmdQuitHandoffAutostart = "QUIT_HANDOFF_AUTOSTART";
+    public const string CmdPing = "PING";
 
     private const string MutexName = @"Local\CoreSpec_SingleInstance_v1";
     private const string MediumIntegritySddl = "S:(ML;;NW;;;ME)";
@@ -29,7 +30,8 @@ public sealed class SingleInstanceManager : IDisposable
         CmdShowL2,
         CmdQuit,
         CmdQuitHandoff,
-        CmdQuitHandoffAutostart
+        CmdQuitHandoffAutostart,
+        CmdPing
     };
 
     private readonly string _pipeName;
@@ -65,13 +67,35 @@ public sealed class SingleInstanceManager : IDisposable
             {
                 var mutexSec = new MutexSecurity();
                 mutexSec.AddAccessRule(new MutexAccessRule(userSid, MutexRights.FullControl, AccessControlType.Allow));
-                _mutex = MutexAcl.Create(initiallyOwned: true, mutexName, out bool createdNew, mutexSec);
-                _isPrimary = createdNew;
+                var candidate = MutexAcl.Create(initiallyOwned: true, mutexName, out bool createdNew, mutexSec);
+                if (createdNew)
+                {
+                    _mutex = candidate;
+                    _isPrimary = true;
+                }
+                else
+                {
+                    // Never keep an open kernel handle to another primary's mutex; otherwise
+                    // a subsequent takeover after killing a stale primary would self-lock.
+                    try { candidate.Dispose(); } catch { }
+                    _mutex = null;
+                    _isPrimary = false;
+                }
             }
             else
             {
-                _mutex = new Mutex(true, mutexName, out bool createdNew);
-                _isPrimary = createdNew;
+                var candidate = new Mutex(true, mutexName, out bool createdNew);
+                if (createdNew)
+                {
+                    _mutex = candidate;
+                    _isPrimary = true;
+                }
+                else
+                {
+                    try { candidate.Dispose(); } catch { }
+                    _mutex = null;
+                    _isPrimary = false;
+                }
             }
         }
         catch (UnauthorizedAccessException)

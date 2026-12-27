@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using CoreSpec.Native;
 
@@ -403,6 +404,16 @@ public sealed class GpuTelemetrySampler : IDisposable
             try { _loopCts?.Cancel(); } catch { }
             t = _loopTask;
         }
-        try { t?.Wait(1500); } catch { }
+        if (t != null)
+        {
+            try
+            {
+                if (!t.Wait(3000))
+                {
+                    Trace.TraceWarning("GpuTelemetrySampler.Dispose: timed out waiting 3000ms for sampling loop to exit.");
+                }
+            }
+            catch { }
+        }
     }
 }

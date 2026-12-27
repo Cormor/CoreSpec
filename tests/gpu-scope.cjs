@@ -390,7 +390,7 @@ const { chromium } = require('playwright');
       assert.equal(await by('#saveInstance').isDisabled(),name!=='render.exe');
       if (name!=='render.exe') {
         assert.ok(await by('#newPathRule').isDisabled());
-        assert.match(await text('#drawerBody'),/名称受保护/);
+        assert.match(await text('#drawerBody'),/永久锁定|名称受保护/);
         await by('#dtabAffinity').click();
         assert.ok(await by('#saveHardMask').isDisabled());
         assert.ok(await by('#saveSets').isDisabled());

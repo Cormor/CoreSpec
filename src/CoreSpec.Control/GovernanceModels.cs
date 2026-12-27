@@ -89,6 +89,7 @@ public abstract record GovernanceRule
     public string Pattern { get; set; } = "";
     public string MatchMode { get; set; } = "name";
     public List<RuleMatchCondition> ExtraMatches { get; set; } = new();
+    public string Note { get; set; } = "";
     [JsonIgnore]
     public bool IsQuarantined { get; set; }
     [JsonIgnore]
@@ -136,7 +137,6 @@ public sealed record ProcessRule : GovernanceRule
     /// Forbidden on catch-all rules; hard L3/critical/self protections remain permanently locked.
     /// </summary>
     public bool ForceScope { get; set; }
-    public string Note { get; set; } = "";
 }
 
 public sealed record CpuLimiterRule : GovernanceRule
@@ -207,10 +207,12 @@ public sealed record GovernanceSummaryCounts(
     int MatchedInstances, int AppliedInstances, int SkippedInstances);
 
 public sealed record PerformanceTriggerItem(
-    uint Pid, string CreateTime, string Name, string ExePath, string RuleId, int RuleRank);
+    uint Pid, string CreateTime, string Name, string ExePath, string RuleId, int RuleRank,
+    string RuleNote = "");
 
 public sealed record LiveShadowSource(
-    string RuleId, int Rank, string Pattern, bool PassThrough, bool Hollow, int Count);
+    string RuleId, int Rank, string Pattern, bool PassThrough, bool Hollow, int Count,
+    string Note = "");
 
 public sealed record MatchedInstanceItem(
     uint Pid,
@@ -232,7 +234,9 @@ public sealed record MatchedInstanceItem(
     string? ConflictRuleId,
     int? ConflictRank,
     string? MetricText,
-    int? ActiveProgressBucket);
+    int? ActiveProgressBucket,
+    string? WinnerNote = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? IconKey = null);
 
 public sealed record RuleObservation(
     string RuleId,
@@ -249,7 +253,9 @@ public sealed record RuleObservation(
     int TruncatedCount,
     string? HollowShadowWarning,
     LiveShadowSource[] LiveShadowedBy,
-    MatchedInstanceItem[] Instances);
+    MatchedInstanceItem[] Instances,
+    int ProtectedSkippedCount = 0,
+    int SelfSkippedCount = 0);
 
 public sealed record ProcessObservationEntry(
     string RuleId,
@@ -260,7 +266,9 @@ public sealed record ProcessObservationEntry(
     string Role,
     string Status,
     string StatusLabel,
-    string Detail);
+    string Detail,
+    string Note = "",
+    string? ScopeCode = null);
 
 public sealed record ProcessObservation(
     string Key,
@@ -330,7 +338,9 @@ public sealed record DryRunWinnerChange(
     string? FromPattern,
     string? ToRuleId,
     int? ToRank,
-    string? ToPattern);
+    string? ToPattern,
+    string? FromNote = null,
+    string? ToNote = null);
 
 public sealed record DryRunResponse(
     bool Valid,

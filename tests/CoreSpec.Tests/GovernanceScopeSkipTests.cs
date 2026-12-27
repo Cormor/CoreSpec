@@ -11,6 +11,7 @@ public sealed partial class GovernanceEngineTests
         Rule() with { EcoMode = true, CpuPriority = "idle", AffinityMask = 2, AffinityGroup = 0 };
 
     [Theory]
+    [InlineData("SCOPE_SELF", -1L)]
     [InlineData("SCOPE_ELEVATED", -1L)]
     [InlineData("SCOPE_OTHER_USER", -1L)]
     [InlineData("SCOPE_OTHER_SESSION", -1L)]
@@ -153,5 +154,59 @@ public sealed partial class GovernanceEngineTests
         for (int i = 0; i < 5; i++) Frame(60000);
         Assert.Single(_os.Calls);
         Assert.Equal("SKIPPED", Assert.Single(_log.Query("Always")).Outcome);
+    }
+
+    [Fact]
+    public void SelfProtectionSplit_ScopeSelfAndProtectedCounts_ForceScopeCannotOverride()
+    {
+        const string wvName = "msedgewebview2.exe";
+        _config.Rules.Add(Rule("wv-force") with { Pattern = wvName, CpuPriority = "idle", ForceScope = true });
+        _config.Rules.Add(Rule("catch-all") with { MatchMode = "wildcard", Pattern = "*", CpuPriority = "below_normal" });
+
+        var selfWv = Row(301, 1001) with { Name = wvName, ExePath = @"C:\Program Files\WebView\msedgewebview2.exe", IsSelfOrOwned = true };
+        var extWv = Row(302, 1002) with { Name = wvName, ExePath = @"C:\Program Files\WebView\msedgewebview2.exe", IsSelfOrOwned = false };
+        var critProc = Row(303, 1003) with { Name = "csrss.exe", ExePath = @"C:\Windows\System32\csrss.exe", IsCritical = true, RiskLevel = "L3" };
+        var shellProc = Row(304, 1004) with { Name = "explorer.exe", ExePath = @"C:\Windows\explorer.exe", RiskLevel = "L1" };
+        var l3Proc = Row(305, 1005) with { Name = "dwm.exe", ExePath = @"C:\Windows\System32\dwm.exe", RiskLevel = "L3" };
+        var rows = new[] { selfWv, extWv, critProc, shellProc, l3Proc };
+
+        Frame(rows: rows);
+
+        // External WebView2 is governed; self/owned WebView2 must never receive Apply even with ForceScope=true.
+        Assert.Contains(_os.Calls, c => c.Pid == 302);
+        Assert.DoesNotContain(_os.Calls, c => c.Pid is 301 or 303 or 304 or 305);
+
+        var obs = Engine.BuildObservationSnapshot(rows, _seq, _now, true, "");
+        var wvObs = obs.ByRule["wv-force"];
+        Assert.Equal(1, wvObs.EffectiveCount);
+        Assert.Equal(1, wvObs.SkippedCount);
+        Assert.Equal(1, wvObs.ProtectedSkippedCount);
+        Assert.Equal(1, wvObs.SelfSkippedCount);
+
+        var selfInst = Assert.Single(wvObs.Instances, i => i.Pid == 301);
+        Assert.Equal(ProcessGovernanceEngine.ScopeSelf, selfInst.ScopeCode);
+        Assert.Equal("自身保护", selfInst.StatusLabel);
+        Assert.True(selfInst.IsProtected);
+        Assert.Contains("核鉴自身", selfInst.Detail);
+
+        var allObs = obs.ByRule["catch-all"];
+        // catch-all matches all 4 hard-protected processes (selfWv + csrss + explorer + dwm).
+        Assert.Equal(4, allObs.ProtectedSkippedCount);
+        Assert.Equal(1, allObs.SelfSkippedCount);
+
+        var critInst = Assert.Single(allObs.Instances, i => i.Pid == 303);
+        Assert.Equal(ProcessGovernanceEngine.ScopeCritical, critInst.ScopeCode);
+        Assert.Equal("系统关键", critInst.StatusLabel);
+        Assert.Contains("系统关键进程", critInst.Detail);
+
+        var shellInst = Assert.Single(allObs.Instances, i => i.Pid == 304);
+        Assert.Equal(ProcessGovernanceEngine.ScopeProtected, shellInst.ScopeCode);
+        Assert.Equal("系统硬锁", shellInst.StatusLabel);
+        Assert.Contains("桌面外壳进程", shellInst.Detail);
+
+        var l3Inst = Assert.Single(allObs.Instances, i => i.Pid == 305);
+        Assert.Equal(ProcessGovernanceEngine.ScopeProtected, l3Inst.ScopeCode);
+        Assert.Equal("系统硬锁", l3Inst.StatusLabel);
+        Assert.Contains("系统核心保护进程", l3Inst.Detail);
     }
 }

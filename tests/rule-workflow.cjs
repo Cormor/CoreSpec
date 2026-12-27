@@ -60,26 +60,28 @@ const loadUI = require('./ui-fixture.cjs');
       pushFrame(mkState(rules), 'governance.changed');
     }, topo);
 
-    // 1. Rules table: readable affinity cluster label, note, hit count, shadowing warning + move-above button, pure pattern text.
+    // 1. Rules table: primary rule name + pure pattern subline, readable affinity cluster label, hit count, named shadowing warning + move-above button.
     await page.locator('.nav-item[data-view=governance]').click();
     await page.locator('[data-gov-tab=rules]').click();
     await page.locator('#govRulesBody tr').first().waitFor();
 
-    const patterns = await page.locator('#govRulesBody tr td:nth-child(2)').allTextContents();
-    assert.deepEqual(patterns, ['*', 'GameA.exe'], 'pattern column text must stay pure');
+    const titles = await page.locator('#govRulesBody tr td:nth-child(2) .gov-rule-title').allTextContents();
+    const patterns = await page.locator('#govRulesBody tr td:nth-child(2) .gov-rule-sub').allTextContents();
+    assert.deepEqual(titles, ['全局兜底', '主力游戏'], 'primary rule title must show rule name');
+    assert.deepEqual(patterns, ['*', 'GameA.exe'], 'pattern subline text must stay pure');
 
     const gameRowText = await page.locator('#govRulesBody tr').nth(1).textContent();
     assert.match(gameRowText, /仅 P 核/);
     assert.match(gameRowText, /运行中校准：开/);
     assert.match(gameRowText, /主力游戏/);
     assert.match(gameRowText, /当前命中 1 实例/);
-    assert.match(gameRowText, /被第 1 条「\*」遮蔽（命中即停）/);
+    assert.match(gameRowText, /被第 1 条「全局兜底」遮蔽（命中即停）/);
 
     // Click "移至其上方" opens confirmation dialog (explicitly required by user), then confirms moving GameA.exe above *.
     await page.locator('#govRulesBody .gov-shadow-btn').click();
     await page.locator('.portal-menu.gov-menu').getByRole('menuitem', { name: '确认移动' }).click();
     await page.waitForFunction(() => document.querySelectorAll('#govRulesBody .gov-shadow-btn').length === 0);
-    const reorderedPatterns = await page.locator('#govRulesBody tr td:nth-child(2)').allTextContents();
+    const reorderedPatterns = await page.locator('#govRulesBody tr td:nth-child(2) .gov-rule-sub').allTextContents();
     assert.deepEqual(reorderedPatterns, ['GameA.exe', '*']);
 
     // 2. New rule editor: dir match via pickFolder, expandable match list (C03), boundary excludes D:\Games2, no draft side effect.

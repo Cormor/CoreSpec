@@ -554,6 +554,7 @@ public sealed class TrayApplicationContext : ApplicationContext
                 _uiSync.Post(_ => ExitCleanly(isHandoff: true), null);
             else if (cmd == SingleInstanceManager.CmdQuitHandoffAutostart)
                 _uiSync.Post(_ => HandleAutostartTakeoverRequest(), null);
+            // CmdPing is intentionally a no-op health probe (no UI wake / no focus steal)
         });
 
         // Surface restoration after startup / elevated handoff / autostart takeover
@@ -1249,6 +1250,7 @@ internal sealed class GovernanceSession
         // The S1 constructor recovers orphaned states before starting its single reader.
         Engine = engine ?? new ProcessGovernanceEngine(controller, telemetry.Topology, _config, ledger, Log, Power);
         Engine.EngineFrameProcessed += OnEngineFrameProcessed;
+        Engine.ProcessAffinityUpdated += _telemetry.UpdateCachedProcessAffinity;
         if (Power is not ReadOnlyPlans && TokenPrivilegeHelper.IsCurrentProcessElevated())
         {
             // Per-user name: taking over a leftover session can then only ever stop our own.
@@ -1340,6 +1342,7 @@ internal sealed class GovernanceSession
     public async Task ShutdownAsync()
     {
         Engine.EngineFrameProcessed -= OnEngineFrameProcessed;
+        Engine.ProcessAffinityUpdated -= _telemetry.UpdateCachedProcessAffinity;
         _telemetry.SetGovernanceActive(false);
         if (_procStart != null)
         {

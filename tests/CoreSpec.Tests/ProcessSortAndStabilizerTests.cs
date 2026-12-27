@@ -1,3 +1,4 @@
+using CoreSpec.Native;
 using CoreSpec.Telemetry;
 using Xunit;
 
@@ -496,5 +497,65 @@ public class ProcessSortAndStabilizerTests
         var (cIpv6, _, cIpv6Count) = SystemTelemetryEngine.FilterSortConnections(conns, connFilterIpv6);
         Assert.Equal(1, cIpv6Count);
         Assert.Equal(4u, cIpv6[0].Pid);
+    }
+
+    [Fact]
+    public void NtSystemSnapshotReader_CurrentProcessSessionId_MatchesKernel32ProcessIdToSessionId()
+    {
+        uint myPid = (uint)Environment.ProcessId;
+        Assert.True(Kernel32Api.ProcessIdToSessionId(myPid, out uint expectedSessionId));
+
+        using var reader = new NtSystemSnapshotReader();
+        var list = new List<RawProcessRecord>(512);
+        int count = reader.ReadAllProcesses(list, out bool complete);
+        Assert.True(count > 0);
+        Assert.True(complete);
+
+        var self = list.FirstOrDefault(r => r.Pid == myPid);
+        Assert.Equal(myPid, self.Pid);
+        Assert.Equal(expectedSessionId, self.SessionId);
+    }
+
+    [Fact]
+    public void LocateKey_IncludesLowRankProcessBeyondMaxRows_AndDoesNotFabricateInReplay()
+    {
+        var stabilizer = new ProcessProjectionStabilizer(() => 1000);
+        var all = new List<ProcessEntry>(300);
+        for (uint i = 1; i <= 300; i++)
+        {
+            all.Add(MakeProc(i, $"app_{i:D3}.exe", cpu: 301 - i, mem: 100, commit: 120));
+        }
+
+        var rank260 = all[259]; // 0-indexed 259 => rank 260, well beyond MaxRows=80
+        var filter = new TelemetryViewFilterSnapshot("all", "", "cpu", true, "", -1, MaxRows: 80, "overview",
+            Array.Empty<string>(), false, LocateKey: rank260.Key);
+        var (selected, tail) = stabilizer.Project(all, filter);
+
+        Assert.Contains(selected, p => p.Key == rank260.Key);
+        Assert.Equal(300, tail.FilteredMatchedCount);
+        Assert.Equal(300 - selected.Count, tail.ProcessCount);
+
+        // Replay mode: LocateKey pointing to an absent historical process (even if alive in live frame) must NEVER fabricate a row.
+        using var engine = new SystemTelemetryEngine();
+        engine.SetTier1Active(true);
+        var live = engine.SampleOnce(forceProcessScan: true);
+        const long histTs = 1_700_009_000_000;
+        var histTick = new HistoryTickSummary(histTs, "12:20:00", 20, 22, 1.0, 40, 45, 5, 2, false, null);
+        var histProcs = new[] { new HistoryTopProcess(8101, 500001, "hist-only.exe", 15, 0.8, 120, 140, 0, 0, 0) };
+        engine.InjectHistoryFrameForTest(new HistoryFrame(histTick, new[] { 20.0 }, histProcs));
+
+        var liveOnlyProc = MakeProc(8101, "same-pid-new-instance.exe", cpu: 30) with { Key = "8101:999999", CreateTime = 999999 };
+        engine.InjectProcessFrameForTest(live with
+        {
+            TimestampMs = histTs + 1000,
+            AllProcesses = new List<ProcessEntry> { liveOnlyProc }
+        });
+
+        var replayFilter = new TelemetryViewFilterSnapshot("all", "", "cpu", true, "", -1, 40, "overview",
+            Array.Empty<string>(), false, LocateKey: "8101:999999");
+        var replay = engine.BuildSnapshot(replayFilter, replayOffsetSec: 1, replayTimestampMs: histTs);
+        Assert.True(replay.IsReplay);
+        Assert.DoesNotContain(replay.Processes, p => p.Key == "8101:999999");
+        Assert.Single(replay.Processes, p => p.Key == "8101:500001");
     }
 }

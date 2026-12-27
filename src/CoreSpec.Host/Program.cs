@@ -50,8 +50,6 @@ internal static partial class Program
             return SelfUpdateApplier.ExecuteApplyUpdate(args);
         }
 
-        _nvml = new NvmlSession();
-
         // 1.6 Post-update stage cleanup runs asynchronously without blocking launch
         string? cleanupStagePath = SelfUpdateApplier.ExtractCleanupStageArg(args);
         if (!string.IsNullOrWhiteSpace(cleanupStagePath))
@@ -64,6 +62,7 @@ internal static partial class Program
         var handoff = ElevatedHandoffArgs.Parse(args);
         bool startMinimized = false;
         bool autostartElevated = false;
+        bool replaceExisting = false;
         bool uninstall = false;
         bool noUac = false;
         bool elevatedHandoff = handoff.IsElevatedHandoff;
@@ -77,6 +76,8 @@ internal static partial class Program
                 startMinimized = true;
             else if (a.Equals("--autostart-elevated", StringComparison.OrdinalIgnoreCase))
                 autostartElevated = true;
+            else if (a.Equals("--replace", StringComparison.OrdinalIgnoreCase))
+                replaceExisting = true;
             else if (a.Equals("--uninstall", StringComparison.OrdinalIgnoreCase))
                 uninstall = true;
             else if (a.Equals("--no-uac", StringComparison.OrdinalIgnoreCase))
@@ -89,6 +90,7 @@ internal static partial class Program
             return RunUninstall(uninstallReport, noUac);
 
         var logger = new BoundedLogger();
+        _nvml = new NvmlSession(logger: logger);
         HandoffStateStore.CleanupExpiredHandoffs();
 
         ElevatedHandoffSnapshot? handoffSnapshot = null;
@@ -120,6 +122,8 @@ internal static partial class Program
             bool pipeSignaled = SingleInstanceManager.SendCommandToRunningPrimary(SingleInstanceManager.CmdQuitHandoff, 2500);
             logger.Info("Elevation", $"Handoff requested oldPid={handoffPid} ct={handoff.HandoffCreateTime} pipeSignaled={pipeSignaled} hasSnap={handoffSnapshot != null}");
 
+            uint waitBudgetMs = pipeSignaled ? 5000u : 500u;
+            bool oldExitedGracefully = false;
             if (handoffPid > 0 && handoffPid != (uint)Environment.ProcessId)
             {
                 IntPtr hOld = Kernel32Api.OpenProcess(
@@ -139,8 +143,9 @@ internal static partial class Program
 
                         if (identityMatches)
                         {
-                            uint waitRes = Kernel32Api.WaitForSingleObject(hOld, 8000);
-                            logger.Info("Elevation", $"WaitForSingleObject(oldPid={handoffPid}) result=0x{waitRes:X}");
+                            uint waitRes = Kernel32Api.WaitForSingleObject(hOld, waitBudgetMs);
+                            oldExitedGracefully = waitRes == 0;
+                            logger.Info("Elevation", $"WaitForSingleObject(oldPid={handoffPid}, {waitBudgetMs}ms) result=0x{waitRes:X}");
                         }
                         else
                         {
@@ -152,20 +157,31 @@ internal static partial class Program
                         Kernel32Api.CloseHandle(hOld);
                     }
                 }
+                else
+                {
+                    oldExitedGracefully = true;
+                }
             }
 
-            var sw = Stopwatch.StartNew();
-            while (true)
+            if (!oldExitedGracefully || !pipeSignaled)
             {
-                var candidate = new SingleInstanceManager(logger);
-                if (candidate.IsPrimary)
-                {
-                    singleInstance = candidate;
-                    break;
-                }
-                candidate.Dispose();
-                if (sw.ElapsedMilliseconds >= 1500) break;
-                Thread.Sleep(150);
+                PriorInstanceCleaner.Clean(new PriorCleanOptions(
+                    PriorCleanMode.FullReplace,
+                    RespectColdStartGrace: false,
+                    PriorityPid: handoffPid,
+                    PriorityCreateTime: handoff.HandoffCreateTime), logger);
+            }
+
+            singleInstance = TryAcquirePrimaryWithPolling(logger, 2000);
+            if (singleInstance == null)
+            {
+                // One final force sweep if another stale same-user primary still held the mutex
+                PriorInstanceCleaner.Clean(new PriorCleanOptions(
+                    PriorCleanMode.FullReplace,
+                    RespectColdStartGrace: false,
+                    PriorityPid: handoffPid,
+                    PriorityCreateTime: handoff.HandoffCreateTime), logger);
+                singleInstance = TryAcquirePrimaryWithPolling(logger, 1500);
             }
 
             if (singleInstance == null)
@@ -181,22 +197,30 @@ internal static partial class Program
         }
         else if (autostartElevated && TokenPrivilegeHelper.IsCurrentProcessElevated())
         {
-            // 3. --autostart-elevated (High-IL gated): signal Medium-IL primary to handoff silently & acquire Mutex >= 6000ms
+            // 3. --autostart-elevated (High-IL gated): signal Medium-IL primary to handoff silently & preserve >=6000ms graceful wait
             bool signaled = SingleInstanceManager.SendCommandToRunningPrimary(SingleInstanceManager.CmdQuitHandoffAutostart, 2000);
             logger.Info("Autostart", $"Elevated autostart takeover signaled={signaled}");
 
-            var sw = Stopwatch.StartNew();
-            while (true)
+            if (!signaled)
             {
-                var candidate = new SingleInstanceManager(logger);
-                if (candidate.IsPrimary)
+                Thread.Sleep(300);
+                signaled = SingleInstanceManager.SendCommandToRunningPrimary(SingleInstanceManager.CmdQuitHandoffAutostart, 1200);
+            }
+
+            int waitMs = signaled ? 6500 : 1500;
+            singleInstance = TryAcquirePrimaryWithPolling(logger, waitMs);
+
+            if (singleInstance == null)
+            {
+                // Only force-terminate stale same-user Medium-IL primaries; never kill a healthy High-IL primary.
+                var cleanRes = PriorInstanceCleaner.Clean(new PriorCleanOptions(
+                    PriorCleanMode.FullReplace,
+                    OnlyMediumIl: true,
+                    RespectColdStartGrace: false), logger);
+                if (cleanRes.TotalTerminated > 0)
                 {
-                    singleInstance = candidate;
-                    break;
+                    singleInstance = TryAcquirePrimaryWithPolling(logger, 2000);
                 }
-                candidate.Dispose();
-                if (sw.ElapsedMilliseconds >= 6500) break;
-                Thread.Sleep(150);
             }
 
             if (singleInstance == null)
@@ -207,18 +231,115 @@ internal static partial class Program
 
             takeoverSnapshot = HandoffStateStore.ConsumeTakeover();
         }
+        else if (replaceExisting)
+        {
+            // 3.5 --replace: politely request QUIT first, wait up to 3500ms, then force-clean prior self + subtrees + ETW
+            var probe = new SingleInstanceManager(logger);
+            if (probe.IsPrimary)
+            {
+                singleInstance = probe;
+                // Even if Mutex was already free, sweep any lingering stale primary/subtrees/orphans
+                PriorInstanceCleaner.Clean(new PriorCleanOptions(
+                    PriorCleanMode.FullReplace,
+                    RespectColdStartGrace: false), logger);
+            }
+            else
+            {
+                bool quitSent = probe.SendCommandToPrimary(SingleInstanceManager.CmdQuit, 2000);
+                probe.Dispose();
+                logger.Info("Lifecycle", $"--replace requested QUIT quitSent={quitSent}");
+
+                if (quitSent)
+                {
+                    singleInstance = TryAcquirePrimaryWithPolling(logger, 3500);
+                }
+
+                if (singleInstance == null)
+                {
+                    var cleanRes = PriorInstanceCleaner.Clean(new PriorCleanOptions(
+                        PriorCleanMode.FullReplace,
+                        RespectColdStartGrace: false), logger);
+                    singleInstance = TryAcquirePrimaryWithPolling(logger, 2500);
+
+                    if (singleInstance == null)
+                    {
+                        logger.Warn("Lifecycle", $"--replace failed to acquire primary Mutex. accessDenied=[{string.Join(",", cleanRes.AccessDeniedPids)}]");
+                        if (cleanRes.HadAccessDenied && !startMinimized && !noUac && Environment.UserInteractive)
+                        {
+                            MessageBox.Show(
+                                "旧版核鉴正以管理员权限运行且无响应，当前普通权限无法接管。请以管理员身份运行核鉴。",
+                                "核鉴 · CoreSpec",
+                                MessageBoxButtons.OK,
+                                MessageBoxIcon.Warning);
+                        }
+                        return cleanRes.HadAccessDenied ? 5 : 1;
+                    }
+                }
+            }
+        }
         else
         {
             // 4. Regular launch: check single instance FIRST (0 UAC when waking existing primary)
             singleInstance = new SingleInstanceManager(logger);
             if (!singleInstance.IsPrimary)
             {
-                if (!startMinimized)
+                string probeCmd = startMinimized ? SingleInstanceManager.CmdPing : SingleInstanceManager.CmdShowL2;
+                bool delivered = singleInstance.SendCommandToPrimary(probeCmd, 1500);
+                if (!delivered)
                 {
-                    singleInstance.SendCommandToPrimary(SingleInstanceManager.CmdShowL2);
+                    Thread.Sleep(300);
+                    delivered = singleInstance.SendCommandToPrimary(probeCmd, 1200);
                 }
+
+                if (delivered)
+                {
+                    singleInstance.Dispose();
+                    return 0;
+                }
+
+                // Pipe unresponsive: release secondary wrapper first, respect <5s cold-start grace, then recover stale primary
                 singleInstance.Dispose();
-                return 0;
+                singleInstance = null;
+
+                var cleanRes = PriorInstanceCleaner.Clean(new PriorCleanOptions(
+                    PriorCleanMode.FullReplace,
+                    RespectColdStartGrace: true), logger);
+
+                if (cleanRes.ColdStartInProgress)
+                {
+                    logger.Info("Lifecycle", "Existing primary is within cold-start grace (<5s); waiting before retrying pipe.");
+                    var swCold = Stopwatch.StartNew();
+                    while (swCold.ElapsedMilliseconds < 3500)
+                    {
+                        Thread.Sleep(250);
+                        if (SingleInstanceManager.SendCommandToRunningPrimary(probeCmd, 800))
+                        {
+                            return 0;
+                        }
+                    }
+
+                    // Still unresponsive after cold-start grace: force recover
+                    SingleInstanceManager.SendCommandToRunningPrimary(SingleInstanceManager.CmdQuit, 1000);
+                    Thread.Sleep(1500);
+                    cleanRes = PriorInstanceCleaner.Clean(new PriorCleanOptions(
+                        PriorCleanMode.FullReplace,
+                        RespectColdStartGrace: false), logger);
+                }
+
+                singleInstance = TryAcquirePrimaryWithPolling(logger, 2500);
+                if (singleInstance == null)
+                {
+                    logger.Warn("Lifecycle", $"Stale primary takeover failed. accessDenied=[{string.Join(",", cleanRes.AccessDeniedPids)}]");
+                    if (cleanRes.HadAccessDenied && !startMinimized && !noUac && Environment.UserInteractive)
+                    {
+                        MessageBox.Show(
+                            "检测到旧版核鉴以管理员权限运行且已无响应，当前普通权限无法接管。请右键以管理员身份运行核鉴。",
+                            "核鉴 · CoreSpec",
+                            MessageBoxButtons.OK,
+                            MessageBoxIcon.Warning);
+                    }
+                    return cleanRes.HadAccessDenied ? 5 : 1;
+                }
             }
 
             // 5. Primary confirmed: check AutoElevateOnManualLaunch with full anti-loop exemptions
@@ -275,6 +396,12 @@ internal static partial class Program
         using var primaryGuard = singleInstance;
         TokenPrivilegeHelper.EnableHighIlStartupPrivileges(logger);
 
+        // Deterministically sweep any leftover orphaned WebView2 / --nvml-worker processes
+        // BEFORE constructing MainConsoleHost or WebView2 (<2ms when none exist).
+        PriorInstanceCleaner.Clean(new PriorCleanOptions(
+            PriorCleanMode.OrphansOnly,
+            CleanupOrphanEtw: false), logger);
+
         var settingsStore = new SettingsStore();
         var assets = new EmbeddedAssetStore();
         var ledger = new SuspendedLedgerStore();
@@ -282,7 +409,13 @@ internal static partial class Program
         var startupMgr = new StartupManager();
         var serviceMgr = new ServiceManager();
 
-        var engine = new SystemTelemetryEngine(_nvml.Open);
+        var etwNet = new EtwNetworkTraceCollector(
+            sessionName: EtwNetworkTraceCollector.GetCurrentUserSessionName(),
+            allowOrphanReclaim: true,
+            hasOtherLiveSameUserInstance: PriorInstanceCleaner.HasOtherLiveSameUserCoreSpecPrimary,
+            cleanupLegacySession: true,
+            hasOtherLiveAnyInstance: PriorInstanceCleaner.HasOtherLiveAnyCoreSpecPrimary);
+        var engine = new SystemTelemetryEngine(_nvml.Open, etwNet);
         var processCtrl = new ProcessController(ledger, logger, engine.GetOwnedProcessIds);
 
         // Apply self hard affinity BEFORE engine.Start() so the initial synchronous SampleOnce()
@@ -350,6 +483,20 @@ internal static partial class Program
         }
     }
 
+    private static SingleInstanceManager? TryAcquirePrimaryWithPolling(BoundedLogger logger, int timeoutMs)
+    {
+        var sw = Stopwatch.StartNew();
+        while (true)
+        {
+            var candidate = new SingleInstanceManager(logger);
+            if (candidate.IsPrimary)
+                return candidate;
+            candidate.Dispose();
+            if (sw.ElapsedMilliseconds >= timeoutMs) return null;
+            Thread.Sleep(150);
+        }
+    }
+
     private static int RunUninstall(string? outPath, bool noUac)
     {
         var logger = new BoundedLogger();
@@ -381,7 +528,21 @@ internal static partial class Program
                     break;
                 }
             }
+
+            if (!primaryExited)
+            {
+                PriorInstanceCleaner.Clean(new PriorCleanOptions(
+                    PriorCleanMode.FullReplace,
+                    RespectColdStartGrace: false), logger);
+                using var finalProbe = TryAcquirePrimaryWithPolling(logger, 2500);
+                primaryExited = finalProbe != null;
+            }
         }
+
+        // Unconditionally sweep orphaned CoreSpec WebView2 / --nvml-worker / ETW sessions before removing cache dirs
+        PriorInstanceCleaner.Clean(new PriorCleanOptions(
+            PriorCleanMode.OrphansOnly,
+            CleanupOrphanEtw: true), logger);
 
         string userSid = TokenPrivilegeHelper.GetCurrentUserSid();
         var stdStore = new RegistryStandardAutoStartStore();

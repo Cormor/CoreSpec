@@ -254,7 +254,7 @@ async function exerciseTabSelection(browser, reduced) {
   const page = await browser.newPage({viewport:{width:1100,height:692}, deviceScaleFactor:1.25,
     reducedMotion:reduced?'reduce':'no-preference'});
   await loadUI(page,true,true,false);
-  for (const [key,id] of [['2','hw-tab-disk'],['4','startup-tab-services'],['7','gov-tab-rules'],['1','dtab-files']]) {
+  for (const [key,id] of [['2','hw-tab-disk'],['4','startup-tab-services'],['5','gov-tab-rules'],['1','dtab-files']]) {
     await page.keyboard.press(key);
     if (key === '1') await page.click('#procTableBody tr:first-child');
     const target = page.locator('[data-tab="' + id + '"]');

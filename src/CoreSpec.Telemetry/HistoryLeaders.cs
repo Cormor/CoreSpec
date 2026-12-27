@@ -1,6 +1,12 @@
+using System.Text.Json.Serialization;
+
 namespace CoreSpec.Telemetry;
 
-public readonly record struct HistoryLeader(string Name, uint Pid, double Value);
+public readonly record struct HistoryLeader(
+    string Name,
+    uint Pid,
+    double Value,
+    [property: JsonConverter(typeof(Int64StringJsonConverter))] long CreateTime = 0);
 
 public sealed record HistoryLeaders(long TimestampMs, HistoryLeader? Cpu, HistoryLeader? Mem,
     HistoryLeader? Commit, HistoryLeader? Disk, HistoryLeader? Net)
@@ -31,6 +37,6 @@ public sealed record HistoryLeaders(long TimestampMs, HistoryLeader? Cpu, Histor
     private static void Pick(ref HistoryLeader? best, HistoryTopProcess row, double value)
     {
         if (double.IsFinite(value) && value > (best?.Value ?? 0))
-            best = new HistoryLeader(row.Name, row.Pid, value);
+            best = new HistoryLeader(row.Name, row.Pid, value, row.CreateTime);
     }
 }

@@ -745,6 +745,38 @@
       const items = opts.items || [];
       const buttons = [];
 
+      const resolveMenuIcon = (item) => {
+        if (item.icon === false) return '';
+        if (typeof item.icon === 'string' && item.icon) return item.icon;
+        if (item.checked !== undefined || item.pressed !== undefined) return '';
+        const txt = String(item.label || '');
+        if (/结束进程树/.test(txt)) return 'treeKill';
+        if (/结束|终止|停止|删除|移除|清空|舍弃/.test(txt)) return 'stop';
+        if (/挂起|暂停/.test(txt)) return 'pauseCircle';
+        if (/恢复|启动|启用/.test(txt)) return 'play';
+        if (/禁用|停用/.test(txt)) return 'close';
+        if (/打开.*位置|打开.*目录|文件夹/.test(txt)) return 'folder';
+        if (/复制/.test(txt)) return 'copy';
+        if (/编辑|重命名|修改/.test(txt)) return 'edit';
+        if (/新建|派生|规则|限流|看门狗/.test(txt)) return 'rules';
+        if (/定位|检查|查看|详情/.test(txt)) return 'locate';
+        if (/刷新/.test(txt)) return 'refresh';
+        if (/效率模式/.test(txt)) return 'leaf';
+        if (/修剪|清理/.test(txt)) return 'trim';
+        if (/优先级/.test(txt)) return 'sliders';
+        if (/亲和性|CPU Sets/.test(txt)) return 'cpu';
+        if (/动态提升|高性能/.test(txt)) return 'bolt';
+        if (/豁免|ProBalance/.test(txt)) return 'shieldCheck';
+        if (/禁止运行/.test(txt)) return 'ban';
+        if (/快捷键|键盘/.test(txt)) return 'info';
+        if (/管理员|提权/.test(txt)) return 'shield';
+        return '';
+      };
+
+      const hasAnyMenuIcon = Boolean(window.CoreSpecIcons) && items.some(
+        it => !it.info && !it.separator && Boolean(resolveMenuIcon(it))
+      );
+
       items.forEach(item => {
         if (item.info) {
           const infoBox = document.createElement('div');
@@ -779,9 +811,24 @@
           btn.style.cursor = 'var(--lx-cursor-not-allowed, not-allowed)';
         }
 
+        if (item.danger) btn.classList.add('danger');
+
+        const leadSpan = document.createElement('span');
+        leadSpan.className = 'portal-menu-item__lead';
+        const iconName = resolveMenuIcon(item);
+        if (hasAnyMenuIcon) {
+          const gutter = document.createElement('span');
+          gutter.className = 'portal-menu-item__gutter';
+          gutter.setAttribute('aria-hidden', 'true');
+          if (iconName && window.CoreSpecIcons) {
+            gutter.appendChild(window.CoreSpecIcons.createSvg(iconName, { size: 14 }));
+          }
+          leadSpan.appendChild(gutter);
+        }
         const leftSpan = document.createElement('span');
         leftSpan.textContent = item.label || '';
-        btn.appendChild(leftSpan);
+        leadSpan.appendChild(leftSpan);
+        btn.appendChild(leadSpan);
 
         if (item.rightText) {
           const rightSpan = document.createElement('span');
@@ -1418,7 +1465,8 @@
           ? (this._measureTextPx(tag.textContent, '700 10.5px "Segoe UI", sans-serif') + 16)
           : 0;
         const textW = this._measureTextPx(nameMain + (svc ? ' ' + svc : ''), '600 12.5px "Segoe UI", sans-serif');
-        return 22 + 18 + textW + tagW;
+        const hasAppIcon = Boolean(procCell.querySelector('.app-icon-slot'));
+        return 22 + 18 + (hasAppIcon ? 22 : 0) + textW + tagW;
       }
 
       const meterCell = td.querySelector('.lx-meter-cell');

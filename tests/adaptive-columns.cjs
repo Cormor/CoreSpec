@@ -41,12 +41,12 @@ async function check(browser, deviceScaleFactor) {
   await wide('startupTable','name',320);
   await click('[data-startup-tab=services]');
   await wide('serviceTable','startType',128);
-  await key('7');
+  await key('5');
   await click('[data-gov-tab=rules]');
   await wide('govRulesTable','pattern',220);
   await click('[data-gov-tab=logs]');
   await wide('govLogsTable','detail',232);
-  await key('5');
+  await key('6');
   await wide('spikeTable','process',140);
   await key('2');
   await click('[data-hw-tab=cpu]');

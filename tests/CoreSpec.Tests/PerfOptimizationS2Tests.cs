@@ -809,10 +809,11 @@ public sealed class PerfOptimizationS2Tests
         })
         {
             var winner = result[1].GetProperty(key);
-            Assert.Equal(3, winner.EnumerateObject().Count());
+            Assert.Equal(4, winner.EnumerateObject().Count());
             Assert.Equal(name, winner.GetProperty("name").GetString());
             Assert.Equal(pid, winner.GetProperty("pid").GetInt32());
             Assert.Equal((double)expected, winner.GetProperty("value").GetDouble());
+            Assert.Equal("133456789012345678", winner.GetProperty("createTime").GetString());
         }
         Assert.Null(fx.Engine.GetLatestRawFrame());
         Assert.Null(fx.Engine.ReadFlyoutHistory(version).Ticks);

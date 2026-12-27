@@ -326,6 +326,506 @@
     return opts;
   }
 
+  const MATCH_MODE_OPTIONS = Object.freeze([
+    { value: 'name', label: '同名程序' },
+    { value: 'wildcard', label: '通配符' },
+    { value: 'path', label: '仅此路径' },
+    { value: 'dir', label: '目录下程序' },
+    { value: 'path_glob', label: '部分路径' },
+    { value: 'regex', label: '路径正则' }
+  ]);
+
+  const PLACEHOLDERS = Object.freeze({
+    path: '输入进程名、路径或通配符（如 game*.exe）…',
+    dir: '输入目录路径（如 D:\\Games）或浏览文件夹…',
+    path_glob: '输入部分路径或路径通配（如 SteamLibrary/steamapps/common 或 Games/*/app.exe）…',
+    regex: '输入正斜杠路径正则（如 /Games/[^/]+/app\\.exe$）…',
+    name: '输入精确进程名（如 GameA.exe）…',
+    wildcard: '输入进程名通配符（如 game*.exe）…'
+  });
+
+  function extractFileName(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return '';
+    const cut = Math.max(s.lastIndexOf('\\'), s.lastIndexOf('/'));
+    return (cut >= 0 ? s.slice(cut + 1) : s).trim();
+  }
+
+  function hasUnescapedWindowsBackslash(pat) {
+    if (OBS?.hasUnescapedWindowsBackslash) return OBS.hasUnescapedWindowsBackslash(pat);
+    return Boolean(pat && pat.includes('\\'));
+  }
+
+  function convertBackslashesToSlashes(pat) {
+    if (OBS?.convertBackslashesToSlashes) return OBS.convertBackslashesToSlashes(pat);
+    return String(pat || '').replace(/\\/g, '/').replace(/\/+/g, '/');
+  }
+
+  function escapeToPathRegex(raw) {
+    if (OBS?.escapeToPathRegex) return OBS.escapeToPathRegex(raw);
+    return normalizePathForMatch(raw).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  // Shared input-driven mode inference with anti-hijack guard for path_glob / regex.
+  function inferModeFromInput(rawPattern, currentMode) {
+    if (currentMode === 'path_glob' || currentMode === 'regex') return null;
+    const p = String(rawPattern || '').trim();
+    if (!p) return null;
+    const hasWildcard = /[*?]/.test(p);
+    const hasSep = /[\\/]/.test(p);
+    if (hasWildcard) return hasSep ? 'path_glob' : 'wildcard';
+    if (currentMode !== 'dir' && /^[a-z]:[\\/]/i.test(p)) return 'path';
+    return null;
+  }
+
+  // Shared format conversion when switching match modes on an existing pattern.
+  function convertPatternBetweenModes(rawPattern, fromMode, toMode) {
+    const p = String(rawPattern || '').trim();
+    if (!p || fromMode === toMode) return p;
+    if (fromMode === 'path' && toMode === 'dir') {
+      return parentDir(p) || p;
+    }
+    if ((fromMode === 'path' || fromMode === 'dir') && toMode === 'path_glob') {
+      return normalizePathForMatch(p) || p;
+    }
+    if ((fromMode === 'path' || fromMode === 'dir' || fromMode === 'name') && toMode === 'regex') {
+      return escapeToPathRegex(p) || p;
+    }
+    if (fromMode === 'path' && toMode === 'name') {
+      const fname = extractFileName(p);
+      return fname || p;
+    }
+    return p;
+  }
+
+  // Shared single-condition static validation (used by both primary and extra condition rows).
+  function validateSingleCondition(matchMode, rawPattern, opts = {}) {
+    const mode = matchMode || 'name';
+    const pat = String(rawPattern || '').trim();
+    const warnings = [];
+    if (!pat) {
+      return opts.allowEmpty
+        ? { valid: true, error: '', warnings, protectionReason: '' }
+        : { valid: false, error: '请指定匹配目标', warnings, protectionReason: '' };
+    }
+    if (/[\x00-\x1f\x7f]/.test(pat)) {
+      return { valid: false, error: '匹配模式不能包含控制字符', warnings, protectionReason: '' };
+    }
+    const prot = singleConditionProtectionReason(pat, mode, Boolean(opts.forGpu));
+    if (prot) {
+      return { valid: false, error: prot, warnings, protectionReason: prot };
+    }
+    if (mode === 'path' && !isLocalExePath(pat)) {
+      return {
+        valid: false,
+        error: '请指定完整的本地 .exe 路径（如 D:\\Games\\App.exe），或切换匹配方式。',
+        warnings,
+        protectionReason: ''
+      };
+    }
+    if (mode === 'dir') {
+      if (/[*?]/.test(pat)) {
+        return {
+          valid: false,
+          error: '目录路径不能包含通配符（* 或 ?），如需路径通配请切换至「部分路径」。',
+          warnings,
+          protectionReason: ''
+        };
+      }
+      if (!isLocalDirPath(pat)) {
+        return {
+          valid: false,
+          error: '请指定完整的本地目录路径（如 D:\\Games），或浏览文件夹。',
+          warnings,
+          protectionReason: ''
+        };
+      }
+    }
+    if (mode === 'path_glob' || mode === 'regex') {
+      if (OBS?.staticValidatePattern) {
+        const sv = OBS.staticValidatePattern(mode, pat);
+        if (Array.isArray(sv.warnings)) warnings.push(...sv.warnings);
+        if (!sv.valid) {
+          return { valid: false, error: sv.error || '匹配模式无效', warnings, protectionReason: '' };
+        }
+      } else if (mode === 'regex' && hasUnescapedWindowsBackslash(pat)) {
+        warnings.push('检测到 Windows 反斜杠 `\\`：正则匹配针对正斜杠 `/` 规范路径，建议转为 `/`');
+      }
+    }
+    return { valid: true, error: '', warnings, protectionReason: '' };
+  }
+
+  let conditionRowSeq = 0;
+
+  // Compact reusable condition row for extraMatches (PermanentRule / CpuLimiter / Watchdog).
+  // Zero native <select>: 100% C12 LixingComponents.Select + C21 LixingComponents.Combobox.
+  function mountConditionRow(container, opts = {}) {
+    const lx = root.LixingComponents;
+    let rowIndex = Number.isInteger(opts.index) && opts.index >= 0 ? opts.index : 0;
+    let processes = Array.isArray(opts.processes) ? opts.processes : [];
+    let history = Array.isArray(opts.history) ? opts.history : [];
+    let pattern = String(opts.pattern ?? opts.value ?? '').trim();
+    let matchMode = opts.matchMode || inferModeFromInput(pattern, 'name') || 'name';
+    let forGpu = Boolean(opts.forGpu);
+    let modeJustSwitched = false;
+    let destroyed = false;
+
+    const onChange = typeof opts.onChange === 'function' ? opts.onChange : () => {};
+    const onRemove = typeof opts.onRemove === 'function' ? opts.onRemove : null;
+    const onValidationChange = typeof opts.onValidationChange === 'function' ? opts.onValidationChange : null;
+
+    const rowUid = `gov-extra-row-${++conditionRowSeq}`;
+    const errId = `${rowUid}-err`;
+
+    const modeHost = el('div', 'gov-extra-mode-host');
+    const input = el('input', 'lx-input gov-extra-pattern');
+    input.type = 'text';
+    input.value = pattern;
+
+    const clearBtn = el('button', 'tool-btn gov-extra-clear', '×');
+    const inputWrap = el('div', 'gov-extra-input-wrap', null, input, clearBtn);
+
+    const browseBtn = el('button', 'tool-btn gov-extra-browse', '浏览 .exe…');
+    const removeBtn = el('button', 'tool-btn gov-extra-remove', '×');
+
+    const mainLine = el('div', 'gov-extra-main', null, modeHost, inputWrap, browseBtn, removeBtn);
+
+    const toGlobBtn = el('button', 'tool-btn re-helper-btn gov-extra-to-glob', '转为部分路径');
+    const toRegexBtn = el('button', 'tool-btn re-helper-btn gov-extra-to-regex', '转义为正则');
+    const helpersBox = el('div', 'gov-extra-helpers', null, toGlobBtn, toRegexBtn);
+    helpersBox.hidden = true;
+
+    const warnText = el('span', 're-regex-warn-text');
+    const fixSlashBtn = el('button', 'tool-btn re-helper-btn gov-extra-fix-slash', '一键转为 /');
+    const warnBox = el('div', 're-regex-warn gov-extra-warn', null, warnText, fixSlashBtn);
+    warnBox.hidden = true;
+
+    const auxBar = el('div', 'gov-extra-aux', null, helpersBox, warnBox);
+    auxBar.hidden = true;
+
+    const errEl = el('div', 'gov-extra-row-err');
+    errEl.id = errId;
+    errEl.setAttribute('role', 'alert');
+    errEl.hidden = true;
+
+    const rowRoot = el('div', 'gov-extra-row', null, mainLine, auxBar, errEl);
+    rowRoot.dataset.mode = matchMode;
+
+    let modeSelect = null;
+    let fallbackModeBtn = null;
+    if (lx && lx.Select) {
+      modeSelect = new lx.Select(modeHost, {
+        label: `附加匹配 ${rowIndex + 1} 方式`,
+        options: MATCH_MODE_OPTIONS,
+        value: matchMode,
+        onChange: nextMode => {
+          if (destroyed || !nextMode || nextMode === matchMode) return;
+          const prevMode = matchMode;
+          matchMode = nextMode;
+          if (pattern) {
+            const converted = convertPatternBetweenModes(pattern, prevMode, nextMode);
+            if (converted !== pattern) {
+              pattern = converted;
+              input.value = pattern;
+              combo?.syncClear();
+            }
+          }
+          modeJustSwitched = Boolean(pattern);
+          syncUi();
+          emit();
+        }
+      });
+      modeSelect.button.classList.add('gov-extra-mode');
+    } else {
+      // Zero native <select> fallback even if LixingComponents is unavailable.
+      fallbackModeBtn = el('button', 'lx-combobox gov-extra-mode', MATCH_MODE_OPTIONS.find(o => o.value === matchMode)?.label || matchMode);
+      modeHost.append(fallbackModeBtn);
+    }
+
+    function syncAriaIndex() {
+      const n = rowIndex + 1;
+      input.setAttribute('aria-label', `附加匹配 ${n} 目标`);
+      clearBtn.setAttribute('aria-label', `清除附加匹配 ${n}`);
+      removeBtn.setAttribute('aria-label', `删除附加匹配 ${n}`);
+      if (modeSelect) {
+        modeSelect.button.setAttribute('aria-label', `附加匹配 ${n} 方式`);
+        modeSelect.list.setAttribute('aria-label', `附加匹配 ${n} 方式`);
+      } else if (fallbackModeBtn) {
+        fallbackModeBtn.setAttribute('aria-label', `附加匹配 ${n} 方式`);
+      }
+    }
+
+    function syncModeSelector() {
+      rowRoot.dataset.mode = matchMode;
+      if (modeSelect) {
+        modeSelect.update(MATCH_MODE_OPTIONS, matchMode);
+      } else if (fallbackModeBtn) {
+        fallbackModeBtn.textContent = MATCH_MODE_OPTIONS.find(o => o.value === matchMode)?.label || matchMode;
+      }
+    }
+
+    function updateValidation() {
+      const validation = validateSingleCondition(matchMode, pattern, { forGpu, allowEmpty: true });
+      if (!validation.valid && validation.error) {
+        errEl.textContent = validation.error;
+        errEl.hidden = false;
+        input.setAttribute('aria-invalid', 'true');
+        input.setAttribute('aria-describedby', errId);
+      } else {
+        errEl.textContent = '';
+        errEl.hidden = true;
+        input.removeAttribute('aria-invalid');
+        input.removeAttribute('aria-describedby');
+      }
+      return validation;
+    }
+
+    function syncUi() {
+      const isDir = matchMode === 'dir';
+      const picker = isDir ? opts.pickFolder : opts.pickExecutable;
+      browseBtn.textContent = isDir ? '浏览文件夹…' : '浏览 .exe…';
+      browseBtn.hidden = typeof picker !== 'function';
+      input.placeholder = PLACEHOLDERS[matchMode] || PLACEHOLDERS.path;
+      rowRoot.dataset.mode = matchMode;
+
+      const hasPathLike = /[\\/]/.test(pattern) || matchMode === 'path' || matchMode === 'dir';
+      const showToGlob = Boolean(pattern) && matchMode !== 'path_glob' && (hasPathLike || modeJustSwitched);
+      const showToRegex = Boolean(pattern) && matchMode !== 'regex' && (hasPathLike || matchMode === 'path_glob' || modeJustSwitched);
+      toGlobBtn.hidden = !showToGlob;
+      toGlobBtn.title = '将当前路径规范为正斜杠并切换为部分路径模式';
+      toRegexBtn.hidden = !showToRegex;
+      toRegexBtn.title = '将当前路径或文本安全转义为正斜杠路径正则';
+      helpersBox.hidden = !showToGlob && !showToRegex;
+
+      const showBackslashWarn = matchMode === 'regex' && Boolean(pattern) && hasUnescapedWindowsBackslash(pattern);
+      if (showBackslashWarn) {
+        warnText.textContent = '检测到 Windows 反斜杠，路径正则针对正斜杠 `/` 匹配';
+        fixSlashBtn.hidden = !pattern.includes('\\');
+        warnBox.hidden = false;
+      } else {
+        warnText.textContent = '';
+        warnBox.hidden = true;
+      }
+      auxBar.hidden = helpersBox.hidden && warnBox.hidden;
+
+      if (!combo) clearBtn.disabled = !input.value || input.disabled || input.readOnly;
+      return updateValidation();
+    }
+
+    let lastValidation = null;
+    function emit() {
+      const validation = syncUi();
+      lastValidation = validation;
+      onValidationChange?.(validation);
+      onChange({ matchMode, pattern, validation });
+    }
+
+    const combo = lx && lx.Combobox ? new lx.Combobox(input, {
+      label: `附加匹配 ${rowIndex + 1} 目标`,
+      clear: clearBtn,
+      openOnFocus: opts.openOnFocus !== false,
+      options: buildTargetOptions(processes, history),
+      onInput: val => {
+        if (destroyed) return;
+        pattern = String(val || '').trim();
+        if (!pattern) modeJustSwitched = false;
+        const inferred = inferModeFromInput(pattern, matchMode);
+        if (inferred && inferred !== matchMode) {
+          matchMode = inferred;
+          syncModeSelector();
+        }
+        emit();
+      },
+      onChange: (val, opt) => {
+        if (destroyed) return;
+        pattern = String(val || '').trim();
+        input.value = pattern;
+        matchMode = opt?.matchModeHint || (/^[a-z]:[\\/]/i.test(pattern) ? 'path' : 'name');
+        modeJustSwitched = false;
+        syncModeSelector();
+        combo?.syncClear();
+        emit();
+      }
+    }) : null;
+
+    if (!combo) {
+      input.addEventListener('input', () => {
+        if (destroyed) return;
+        pattern = input.value.trim();
+        if (!pattern) modeJustSwitched = false;
+        const inferred = inferModeFromInput(pattern, matchMode);
+        if (inferred && inferred !== matchMode) {
+          matchMode = inferred;
+          syncModeSelector();
+        }
+        emit();
+      });
+      clearBtn.addEventListener('click', () => {
+        if (destroyed || input.disabled || input.readOnly) return;
+        pattern = '';
+        input.value = '';
+        modeJustSwitched = false;
+        input.focus();
+        emit();
+      });
+    }
+
+    browseBtn.addEventListener('click', async () => {
+      if (destroyed) return;
+      const isDir = matchMode === 'dir';
+      const picker = isDir ? opts.pickFolder : opts.pickExecutable;
+      if (typeof picker !== 'function') return;
+      browseBtn.disabled = true;
+      try {
+        const res = await picker();
+        if (destroyed) return;
+        if (res && !res.canceled && res.path) {
+          const chosen = String(res.path);
+          if (matchMode === 'path_glob') {
+            pattern = normalizePathForMatch(chosen);
+          } else if (matchMode === 'regex') {
+            pattern = escapeToPathRegex(chosen);
+          } else {
+            pattern = chosen;
+            matchMode = isDir ? 'dir' : 'path';
+            syncModeSelector();
+          }
+          modeJustSwitched = false;
+          input.value = pattern;
+          combo?.syncClear();
+          emit();
+        }
+      } finally {
+        if (!destroyed) browseBtn.disabled = false;
+      }
+    });
+
+    toGlobBtn.addEventListener('click', () => {
+      if (destroyed || matchMode === 'path_glob') return;
+      const norm = normalizePathForMatch(pattern);
+      matchMode = 'path_glob';
+      if (norm) { pattern = norm; input.value = pattern; }
+      modeJustSwitched = false;
+      syncModeSelector();
+      combo?.syncClear();
+      emit();
+    });
+
+    toRegexBtn.addEventListener('click', () => {
+      if (destroyed || matchMode === 'regex') return;
+      const escaped = escapeToPathRegex(pattern);
+      matchMode = 'regex';
+      if (escaped) { pattern = escaped; input.value = pattern; }
+      modeJustSwitched = false;
+      syncModeSelector();
+      combo?.syncClear();
+      emit();
+    });
+
+    fixSlashBtn.addEventListener('click', () => {
+      if (destroyed || !pattern) return;
+      pattern = convertBackslashesToSlashes(pattern);
+      input.value = pattern;
+      combo?.syncClear();
+      emit();
+    });
+
+    removeBtn.addEventListener('click', () => {
+      if (destroyed) return;
+      onRemove?.();
+    });
+
+    syncAriaIndex();
+    lastValidation = syncUi();
+
+    if (container) {
+      if (opts.append) container.append(rowRoot);
+      else container.replaceChildren(rowRoot);
+    }
+
+    return {
+      el: rowRoot,
+      input,
+      getValue: () => ({ matchMode, pattern }),
+      getValidation: (vOpts = {}) => validateSingleCondition(matchMode, pattern, {
+        forGpu,
+        allowEmpty: vOpts.allowEmpty !== false
+      }),
+      setValue(nextPattern, nextMode, { silent = false } = {}) {
+        if (destroyed) return;
+        pattern = String(nextPattern ?? '').trim();
+        input.value = pattern;
+        if (nextMode) {
+          matchMode = nextMode;
+          syncModeSelector();
+        }
+        modeJustSwitched = false;
+        combo?.syncClear();
+        if (silent) {
+          lastValidation = syncUi();
+        } else {
+          emit();
+        }
+      },
+      setMode(nextMode, { convert = true, silent = false } = {}) {
+        if (destroyed || !nextMode || nextMode === matchMode) return;
+        const prevMode = matchMode;
+        matchMode = nextMode;
+        if (convert && pattern) {
+          const converted = convertPatternBetweenModes(pattern, prevMode, nextMode);
+          if (converted !== pattern) {
+            pattern = converted;
+            input.value = pattern;
+            combo?.syncClear();
+          }
+        }
+        syncModeSelector();
+        if (silent) {
+          lastValidation = syncUi();
+        } else {
+          emit();
+        }
+      },
+      setForGpu(value) {
+        if (destroyed) return;
+        const next = Boolean(value);
+        if (forGpu === next) return;
+        forGpu = next;
+        const validation = updateValidation();
+        lastValidation = validation;
+        onValidationChange?.(validation);
+      },
+      setIndex(nextIndex) {
+        if (destroyed || !Number.isInteger(nextIndex) || nextIndex < 0) return;
+        rowIndex = nextIndex;
+        syncAriaIndex();
+      },
+      updateProcesses(list, hist) {
+        if (destroyed) return;
+        processes = Array.isArray(list) ? list : [];
+        if (hist !== undefined) history = Array.isArray(hist) ? hist : [];
+        combo?.update(buildTargetOptions(processes, history));
+      },
+      focus({ open = false } = {}) {
+        if (destroyed) return;
+        if (combo && !open) {
+          combo.suppressFocusOpen = true;
+          input.focus();
+          combo.suppressFocusOpen = false;
+        } else {
+          input.focus();
+        }
+      },
+      destroy() {
+        if (destroyed) return;
+        destroyed = true;
+        modeSelect?.destroy();
+        combo?.destroy();
+        if (opts.append) rowRoot.remove();
+      }
+    };
+  }
+
   function mountTargetPicker(container, opts = {}) {
     // A source is a one-time hint, not a binding. Never reclaim an edited
     // draft, even if the text was cleared or IME composition has just begun.
@@ -408,19 +908,7 @@
     function syncModeUi() {
       const isDir = matchMode === 'dir';
       browseBtn.textContent = isDir ? '浏览文件夹…' : '浏览 .exe…';
-      if (matchMode === 'dir') {
-        input.placeholder = '输入目录路径（如 D:\\Games）或浏览文件夹…';
-      } else if (matchMode === 'path_glob') {
-        input.placeholder = '输入部分路径或路径通配（如 SteamLibrary/steamapps/common 或 Games/*/app.exe）…';
-      } else if (matchMode === 'regex') {
-        input.placeholder = '输入正斜杠路径正则（如 /Games/[^/]+/app\\.exe$）…';
-      } else if (matchMode === 'name') {
-        input.placeholder = '输入精确进程名（如 GameA.exe）…';
-      } else if (matchMode === 'wildcard') {
-        input.placeholder = '输入进程名通配符（如 game*.exe）…';
-      } else {
-        input.placeholder = '输入进程名、路径或通配符（如 game*.exe）…';
-      }
+      input.placeholder = PLACEHOLDERS[matchMode] || PLACEHOLDERS.path;
       toGlobBtn.disabled = matchMode === 'path_glob';
       toGlobBtn.title = matchMode === 'path_glob' ? '当前已是部分路径模式' : '将当前路径规范为正斜杠并切换为部分路径模式';
       toRegexBtn.disabled = matchMode === 'regex';
@@ -470,14 +958,22 @@
       ['wildcard', '通配符']
     ], {
       label: '匹配方式', value: matchMode, onChange: v => {
+        const prevMode = matchMode;
         if (source) {
           if (v === 'path') pattern = sourcePath;
           else if (v === 'dir') pattern = parentDir(sourcePath);
           else if (v === 'path_glob') pattern = normalizePathForMatch(sourcePath) || source.name;
-          else if (v === 'regex') pattern = OBS?.escapeToPathRegex?.(sourcePath || source.name) || source.name;
+          else if (v === 'regex') pattern = escapeToPathRegex(sourcePath || source.name) || source.name;
           else pattern = source.name;
           input.value = pattern;
           combo?.syncClear();
+        } else if (pattern) {
+          const converted = convertPatternBetweenModes(pattern, prevMode, v);
+          if (converted !== pattern) {
+            pattern = converted;
+            input.value = pattern;
+            combo?.syncClear();
+          }
         }
         matchMode = v;
         syncModeUi();
@@ -534,17 +1030,11 @@
       onInput: val => {
         pattern = val.trim();
         // Never hijack user into 'wildcard' when editing path_glob or regex!
-        if (matchMode !== 'path_glob' && matchMode !== 'regex') {
-          const hasWildcard = /[*?]/.test(pattern);
-          const hasSep = /[\\/]/.test(pattern);
-          const inferred = hasWildcard
-            ? (hasSep ? 'path_glob' : 'wildcard')
-            : (matchMode !== 'dir' && /^[a-z]:\\/i.test(pattern) ? 'path' : null);
-          if (inferred && inferred !== matchMode) {
-            matchMode = inferred;
-            modeSeg.inst?.setValue(matchMode);
-            syncModeUi();
-          }
+        const inferred = inferModeFromInput(pattern, matchMode);
+        if (inferred && inferred !== matchMode) {
+          matchMode = inferred;
+          modeSeg.inst?.setValue(matchMode);
+          syncModeUi();
         }
         updateHelperWarnings();
         emit();
@@ -555,6 +1045,12 @@
         modeSeg.inst?.setValue(matchMode); syncModeUi(); emit();
       }
     }) : null;
+
+    if (combo) {
+      input.addEventListener('click', () => {
+        if (!input.disabled && !input.readOnly && !combo.opened) combo.open();
+      });
+    }
 
     browseBtn.addEventListener('click', async () => {
       const isDir = matchMode === 'dir';
@@ -925,6 +1421,16 @@
         renderPreview();
       },
       getValue: () => ({ pattern, matchMode }),
+      focus({ open = false } = {}) {
+        if (!open && combo) {
+          const prev = combo.suppressFocusOpen;
+          combo.suppressFocusOpen = true;
+          try { input.focus(); } finally { combo.suppressFocusOpen = prev; }
+        } else {
+          input.focus();
+          if (open && combo && !combo.opened) combo.open();
+        }
+      },
       hasEdits() {
         // A resolved source path is the original target, not a manual edit.
         // Offline sandbox input is explicitly excluded from form dirty state.
@@ -1174,10 +1680,13 @@
   }
 
   root.CoreSpecRuleEditor = Object.freeze({
+    MATCH_MODE_OPTIONS, PLACEHOLDERS,
     isProtectedName, isProcessProtected, instanceProtection, verifiedInstance, gpuProtectionScope,
     isLocalExePath, isLocalDirPath, ensureDirBoundary, isPathUnderDir, isCatchAllWildcard, isCatchAllRule,
     normalizePathForMatch, matchPathGlob, matchProcessWithSpan,
+    inferModeFromInput, convertPatternBetweenModes, validateSingleCondition,
     wildcardToRegex, matchProcess, findShadowingRules, previewMatches, ruleProtectionReason,
-    formatHexMask, parseMaskBigInt, normalizeCluster, normalizeCores, mountTargetPicker, mountAffinityMatrix, mountRulePriorityControls
+    formatHexMask, parseMaskBigInt, normalizeCluster, normalizeCores,
+    mountTargetPicker, mountConditionRow, mountAffinityMatrix, mountRulePriorityControls
   });
 })(window);

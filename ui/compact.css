@@ -7,7 +7,7 @@
   }
 
   #view-overview .overview-top-grid {
-    grid-template-columns: minmax(0, 1.27fr) minmax(0, 1fr) minmax(178px, .93fr);
+    grid-template-columns: minmax(0, 1.20fr) minmax(0, 1.07fr) minmax(178px, .93fr);
     gap: 5px;
   }
   #view-overview .overview-top-grid .card {
@@ -44,6 +44,7 @@
   .filter-pills [data-cat="browser"], .filter-pills [data-cat="gpu"] { display: none; }
   .deck-toolbar-right .order-lock-slot { width: 68px; flex-basis: 68px; }
   #btnOrderLockChip { width: 68px; padding-inline: 2px; }
+  #btnOrderLockChip .cs-icon { display: none; }
 }
 
 @media (max-height: 680px) {
@@ -56,6 +57,7 @@
 @media (max-height: 480px) {
   /* Keep keyboard targets aligned with the taller of the two rail footers. */
   .nav-rail .nav-item { height: 32px; }
+  .rail-footer-desc.metric-flow { min-height: 1.45em; max-height: 1.45em; }
 }
 
 /* Large adapter collections must leave room for the live connection table. */
@@ -76,6 +78,27 @@
     line-height: 1.2;
     min-height: 2.4em;
     word-break: keep-all;
+  }
+}
+
+/* Half-screen compact overview: block ellipsis (CSS ellipsis does not apply to flex containers) so CPU subline never mid-clips digits. */
+@media (max-width: 1040px) {
+  #view-overview[data-header-mode="compact"] #kpiCpuSub {
+    display: block;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-height: 0;
+    line-height: 1.25;
+  }
+  #view-overview[data-header-mode="compact"] #kpiCpuSub .metric-item,
+  #view-overview[data-header-mode="compact"] #kpiCpuSub .metric-chunk {
+    display: inline;
+  }
+  #view-overview[data-header-mode="compact"] #kpiCpuSub .metric-sep {
+    position: static;
+    width: auto;
+    margin-inline: -2px;
   }
 }
 

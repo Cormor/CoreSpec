@@ -33,6 +33,8 @@ public interface IGovernanceControlAdapter
     (long CreateTime, string Path)? TryIdentifyNewProcess(uint pid) => null;
     (long CreateTime, string Path)? TryIdentifyNewProcess(uint pid, bool allowCrossScope) =>
         TryIdentifyNewProcess(pid);
+    /// <summary>Returns verified (ParentPid, ParentCreateTime) for an instance if ancestorCt &lt;= expectedCreateTime.</summary>
+    (uint ParentPid, long CreateTime)? TryGetParentProcess(uint pid, long expectedCreateTime) => null;
     bool TryAcquireVerifiedMediumToken(out IntPtr token);
     bool LaunchDeElevatedNoFocus(string path, IntPtr token);
     void ReleaseToken(IntPtr token);
@@ -189,7 +191,8 @@ public sealed class GovernanceControlAdapter : IGovernanceControlAdapter
         out string? scope, uint access = 0, bool allowCrossScope = false, bool forWrite = false) where T : class
     {
         scope = null;
-        if (ct <= 0 || pid <= 4 || pid == Environment.ProcessId) return null;
+        if (pid == Environment.ProcessId) { scope = ProcessGovernanceEngine.ScopeSelf; return null; }
+        if (ct <= 0 || pid <= 4) return null;
         var h = Kernel32Api.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | access, false, pid);
         if (h == IntPtr.Zero)
         {
@@ -208,8 +211,9 @@ public sealed class GovernanceControlAdapter : IGovernanceControlAdapter
             if (critical) { scope = ProcessGovernanceEngine.ScopeCritical; return null; }
             if (!Kernel32Api.QueryFullProcessImageNameW(h, 0, buf, ref n) || n == 0) return null;
             string path = new(buf, 0, (int)n);
-            if (ProcessGovernanceEngine.Protected(pid, Path.GetFileName(path)) ||
-                string.Equals(path, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(path, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase))
+            { scope = ProcessGovernanceEngine.ScopeSelf; return null; }
+            if (ProcessGovernanceEngine.Protected(pid, Path.GetFileName(path)))
             { scope = ProcessGovernanceEngine.ScopeProtected; return null; }
 
             bool checkScope = !allowCrossScope || (forWrite && !SelfElevated.Value);
@@ -274,6 +278,54 @@ public sealed class GovernanceControlAdapter : IGovernanceControlAdapter
             return read(h, path, integrity);
         }
         finally { Kernel32Api.CloseHandle(h); }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ProcessBasicInfo
+    {
+        public IntPtr ExitStatus;
+        public IntPtr PebBaseAddress;
+        public nuint AffinityMask;
+        public IntPtr BasePriority;
+        public nuint UniqueProcessId;
+        public nuint InheritedFromUniqueProcessId;
+    }
+
+    public unsafe (uint ParentPid, long CreateTime)? TryGetParentProcess(uint pid, long expectedCreateTime)
+    {
+        if (pid <= 4 || expectedCreateTime <= 0) return null;
+        IntPtr h = Kernel32Api.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (h == IntPtr.Zero) return null;
+        uint parentPid;
+        try
+        {
+            if (!Kernel32Api.GetProcessTimes(h, out var start, out _, out _, out _) ||
+                start.ToInt64() != expectedCreateTime)
+                return null;
+
+            ProcessBasicInfo pbi = default;
+            int status = NtApi.NtQueryInformationProcess(
+                h, 0 /* ProcessBasicInformation */,
+                (IntPtr)(&pbi), (uint)sizeof(ProcessBasicInfo), out _);
+            if (status != STATUS_SUCCESS) return null;
+            ulong rawParent = pbi.InheritedFromUniqueProcessId;
+            if (rawParent == 0 || rawParent > uint.MaxValue) return null;
+            parentPid = (uint)rawParent;
+        }
+        finally { Kernel32Api.CloseHandle(h); }
+
+        if (parentPid == pid || parentPid <= 4) return null;
+        IntPtr hp = Kernel32Api.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, parentPid);
+        if (hp == IntPtr.Zero) return null;
+        try
+        {
+            if (!Kernel32Api.GetProcessTimes(hp, out var parentStart, out _, out _, out _))
+                return null;
+            long parentCt = parentStart.ToInt64();
+            if (parentCt <= 0 || parentCt > expectedCreateTime) return null;
+            return (parentPid, parentCt);
+        }
+        finally { Kernel32Api.CloseHandle(hp); }
     }
 
     public (long CreateTime, string Path)? TryIdentifyNewProcess(uint pid) => TryIdentifyNewProcess(pid, false);
@@ -417,10 +469,10 @@ public sealed class GovernanceControlAdapter : IGovernanceControlAdapter
 public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
 {
     private const string Balance = "ProBalance", Limit = "CpuLimiter", WatchOwner = "Watchdog";
-    internal const string ScopeElevated = "SCOPE_ELEVATED", ScopeOtherUser = "SCOPE_OTHER_USER",
+    public const string ScopeSelf = "SCOPE_SELF", ScopeElevated = "SCOPE_ELEVATED", ScopeOtherUser = "SCOPE_OTHER_USER",
         ScopeOtherSession = "SCOPE_OTHER_SESSION", ScopeCritical = "SCOPE_CRITICAL",
         ScopeProtected = "SCOPE_PROTECTED", ScopeDenied = "SCOPE_DENIED", ScopeNeedsAdmin = "SCOPE_NEEDS_ADMIN";
-    internal static bool IsScope(string? code) => code is ScopeElevated or ScopeOtherUser or ScopeOtherSession
+    internal static bool IsScope(string? code) => code is ScopeSelf or ScopeElevated or ScopeOtherUser or ScopeOtherSession
         or ScopeCritical or ScopeProtected or ScopeDenied or ScopeNeedsAdmin;
     // -1: fixed for the lifetime of the process instance. Access stripping and the critical flag
     // can change at run time, so those are re-probed after a long back-off.
@@ -428,18 +480,23 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
     internal const int RepeatedUnverifiedRounds = 5;
     internal static long ScopeReprobeMs(string code) =>
         code is ScopeDenied or ScopeCritical or RepeatedUnverified ? 600000 : -1;
-    internal static string ScopeReason(string code) => code switch
+    public static string ScopeReason(string code) => code switch
     {
+        ScopeSelf => "核鉴自身及内嵌界面进程（防界面死锁 · 永久锁定，强制启用不生效）",
         ScopeElevated => "目标以 SYSTEM 或更高完整性级别运行，超出自动治理范围",
         ScopeNeedsAdmin => "核鉴未以管理员身份运行，无法调整管理员或跨用户/系统进程",
         ScopeOtherUser => "目标属于其他用户或系统账户，超出自动治理范围",
         ScopeOtherSession => "目标运行在其他会话（如系统服务），超出自动治理范围",
-        ScopeCritical => "目标是系统关键进程",
-        ScopeProtected => "目标在保护名单内",
+        ScopeCritical => "系统关键进程（永久锁定，强制启用不生效）",
+        ScopeProtected => "系统核心保护进程（永久锁定，强制启用不生效）",
         ScopeDenied => "系统拒绝访问目标进程",
         RepeatedUnverified => "连续 5 次无法核实目标身份或状态（如 vmmem 等特殊进程）",
         _ => code
     };
+    public static string BuildHardProtectedDetail(ProcessEntry p) =>
+        ProcessClassifier.IsRestartableShellL1(p.Name)
+            ? "桌面外壳进程（永久锁定，强制启用不生效）"
+            : ScopeReason(ScopeProtected);
     private readonly IGovernanceControlAdapter _control;
     private readonly IPowerPlanAdapter _power;
     private readonly IForegroundProcessProvider _foreground;
@@ -469,6 +526,18 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
 
     /// <summary>Raised after a frame or fast-start event finishes updating engine target state.</summary>
     public event Action? EngineFrameProcessed;
+
+    /// <summary>
+    /// Raised when governance applies, observes, or restores a verified hard affinity mask for a process.
+    /// Lock order: _writer -> SystemTelemetryEngine._stateLock (strictly unidirectional).
+    /// </summary>
+    public event Action<uint, long, ulong>? ProcessAffinityUpdated;
+
+    private void NotifyAffinityUpdated(uint pid, long createTime, ulong affinityMask)
+    {
+        if (pid <= 4 || createTime <= 0 || affinityMask == 0) return;
+        try { ProcessAffinityUpdated?.Invoke(pid, createTime, affinityMask); } catch { }
+    }
 
     public long ConfigRevision => Interlocked.Read(ref _revision);
 
@@ -521,6 +590,11 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
     // CoreSpec's own WebView2 tree (pid -> createTime), seeded with this process. The telemetry
     // owner flag lags behind new children; this closure keeps rules off our own UI processes.
     private Dictionary<uint, long> _owned = new() { [(uint)Environment.ProcessId] = 0 };
+    private int _webviewInitRefCount;
+    private long _webviewInitDeadlineMs;
+    private uint _ownedBrowserPid;
+    private const long WebViewInitWatchdogMs = 15_000;
+    private const int MaxOwnedParentChainHops = 4;
     private const string WebViewImage = "msedgewebview2.exe";
     private static readonly int[] FastRetryMs = { 250, 500, 1000, 2000 };
 
@@ -776,15 +850,16 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
                         }
                         else if (cur.AffinityMask != prevMask)
                         {
+                            if (cur.AffinityMask != 0) NotifyAffinityUpdated(pid, ct, cur.AffinityMask);
                             _log.Record("Always", name, pid, t.AppliedRuleId ?? "", "affinity", "SKIPPED",
                                 "硬亲和已被外部修改，跳过脱离回退");
                         }
                         else
                         {
                             var res = _control.Apply(pid, ct, new("affinity", Mask: cur.SystemAffinityMask), forceFlag);
-                            bool confirmed = res.Ok &&
-                                _control.TryReadCurrentControlState(pid, ct, forceFlag) is { } rb &&
-                                rb.AffinityMask == cur.SystemAffinityMask;
+                            var rb = res.Ok ? _control.TryReadCurrentControlState(pid, ct, forceFlag) : null;
+                            if (rb is { AffinityMask: > 0 }) NotifyAffinityUpdated(pid, ct, rb.AffinityMask);
+                            bool confirmed = rb != null && rb.AffinityMask == cur.SystemAffinityMask;
                             _log.Record("Always", name, pid, t.AppliedRuleId ?? "", "affinity",
                                 confirmed ? "SUCCESS" : "FAILED",
                                 confirmed ? "脱离规则→恢复默认硬亲和" : (res.Ok ? "回读未确认" : res.ErrorCode));
@@ -1175,6 +1250,12 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
             ?? (GovernanceRule?)_config.CpuLimiterRules.FirstOrDefault(x => string.Equals(x.Id, ruleId, StringComparison.OrdinalIgnoreCase))
             ?? _config.WatchdogRules.FirstOrDefault(x => string.Equals(x.Id, ruleId, StringComparison.OrdinalIgnoreCase));
         if (r == null) return "";
+        string note = (r.Note ?? "").Trim();
+        if (note.Length > 0)
+        {
+            string noteTag = SanitizeRuleTag(note);
+            if (noteTag.Length > 0) return noteTag;
+        }
         string raw = r.MatchMode switch
         {
             "path" => Path.GetFileName(r.Pattern),
@@ -1236,6 +1317,8 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
         if (ok && command.Action is "sets" or "affinity" or "priority")
         {
             var current = _control.TryReadCurrentControlState(p.Pid, p.CreateTime, allowCrossScope);
+            if (command.Action == "affinity" && current is { AffinityMask: > 0 })
+                NotifyAffinityUpdated(p.Pid, p.CreateTime, current.AffinityMask);
             ok = current != null && command.Action switch
             {
                 "sets" => Same(current.CpuSetIds, command.Sets!),
@@ -1253,7 +1336,8 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
     {
         if (t.Scope == null || now >= t.ScopeRetry) return false;
         // Re-probe once when a rule gains ForceScope for a previously fixed-skipped instance.
-        if (allowCrossScope && !t.ScopeCrossScopeAttempted && t.Scope != ScopeProtected) return false;
+        // Permanent hard locks (SCOPE_SELF / SCOPE_PROTECTED) are never overridden by ForceScope.
+        if (allowCrossScope && !t.ScopeCrossScopeAttempted && t.Scope is not (ScopeProtected or ScopeSelf)) return false;
         return true;
     }
 
@@ -1354,9 +1438,12 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
                 target.AppliedAffinityGroup = r.AffinityGroup;
                 target.AppliedRuleId = r.Id;
                 target.AppliedWithForceScope = allowCrossScope;
+                NotifyAffinityUpdated(p.Pid, p.CreateTime, cur.AffinityMask);
             }
             else
             {
+                if (cur is { AffinityMask: > 0 })
+                    NotifyAffinityUpdated(p.Pid, p.CreateTime, cur.AffinityMask);
                 ok &= Run(new("affinity", Mask: mask, Group: r.AffinityGroup), out bool applied);
                 if (applied)
                 {
@@ -1390,6 +1477,86 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
         if (ok && !(r.IoPriority.HasValue && watchIoActive)) { target.Revision = _revision; target.Slot = slot; target.Retry = 0; }
     }
 
+    public void BeginOwnedWebViewInit()
+    {
+        lock (_writer)
+        {
+            _webviewInitRefCount++;
+            _webviewInitDeadlineMs = _clock() + WebViewInitWatchdogMs;
+        }
+    }
+
+    public void RegisterOwnedWebViewTree(uint browserPid, IReadOnlyList<(uint Pid, long CreateTime)> ownedEntries)
+    {
+        lock (_writer)
+        {
+            _ownedBrowserPid = browserPid;
+            if (browserPid == 0) return;
+            if (ownedEntries != null)
+            {
+                for (int i = 0; i < ownedEntries.Count; i++)
+                {
+                    var (entryPid, entryCt) = ownedEntries[i];
+                    if (entryPid > 4 && entryCt >= 0)
+                        _owned[entryPid] = entryCt;
+                }
+            }
+            if (!_owned.ContainsKey(browserPid))
+                _owned[browserPid] = 0;
+        }
+    }
+
+    public void EndOwnedWebViewInit()
+    {
+        lock (_writer)
+        {
+            if (_webviewInitRefCount > 0) _webviewInitRefCount--;
+            if (_webviewInitRefCount == 0) _webviewInitDeadlineMs = 0;
+        }
+    }
+
+    private bool TryAbsorbOwnedWebViewDescendant(uint pid, long ct)
+    {
+        var chain = new List<(uint Pid, long Ct)>(MaxOwnedParentChainHops + 1) { (pid, ct) };
+        uint curPid = pid;
+        long curCt = ct;
+        for (int hop = 0; hop < MaxOwnedParentChainHops; hop++)
+        {
+            var parentInfo = _control.TryGetParentProcess(curPid, curCt);
+            if (parentInfo is not (uint parentPid, long parentCt))
+                return false;
+            if (parentPid <= 4 || parentPid == curPid || parentCt <= 0 || parentCt > curCt)
+                return false;
+
+            bool matchesOwnedBrowser = parentPid == _ownedBrowserPid &&
+                (!_owned.TryGetValue(parentPid, out long browserCt) || browserCt == 0 || browserCt == parentCt);
+            bool isKnownOwnedAncestor =
+                parentPid == (uint)Environment.ProcessId ||
+                matchesOwnedBrowser ||
+                (_owned.TryGetValue(parentPid, out long knownCt) && (knownCt == 0 || knownCt == parentCt));
+
+            if (isKnownOwnedAncestor)
+            {
+                if (matchesOwnedBrowser && (!_owned.TryGetValue(parentPid, out long prevCt) || prevCt == 0))
+                    _owned[parentPid] = parentCt;
+                for (int i = 0; i < chain.Count; i++)
+                    _owned[chain[i].Pid] = chain[i].Ct;
+                return true;
+            }
+
+            bool seen = false;
+            for (int i = 0; i < chain.Count; i++)
+            {
+                if (chain[i].Pid == parentPid) { seen = true; break; }
+            }
+            if (seen) return false;
+            chain.Add((parentPid, parentCt));
+            curPid = parentPid;
+            curCt = parentCt;
+        }
+        return false;
+    }
+
     private static bool IsOwnedChild(string name, uint parent, long ct, Dictionary<uint, long> owned) =>
         name.Equals(WebViewImage, StringComparison.OrdinalIgnoreCase) &&
         owned.TryGetValue(parent, out long parentCt) && parentCt <= ct;
@@ -1398,7 +1565,14 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
     {
         var next = new Dictionary<uint, long> { [(uint)Environment.ProcessId] = 0 };
         foreach (var p in rows)
-            if (p.IsSelfOrOwned || (_owned.TryGetValue(p.Pid, out long ct) && ct == p.CreateTime)) next[p.Pid] = p.CreateTime;
+        {
+            if (p.IsSelfOrOwned ||
+                (p.Pid == _ownedBrowserPid && _ownedBrowserPid != 0 && p.Name.Equals(WebViewImage, StringComparison.OrdinalIgnoreCase)) ||
+                (_owned.TryGetValue(p.Pid, out long ct) && (ct == p.CreateTime || (ct == 0 && p.Pid == _ownedBrowserPid))))
+            {
+                next[p.Pid] = p.CreateTime;
+            }
+        }
         for (bool grew = true; grew;)
         {
             grew = false;
@@ -1445,7 +1619,22 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
         if (expectedCt != 0 && ct != expectedCt) return false; // PID reused
         if (DateTime.UtcNow - DateTime.FromFileTimeUtc(ct) > TimeSpan.FromSeconds(10)) return false;
         string name = Path.GetFileName(path);
-        if (IsOwnedChild(name, parent, ct, _owned)) { _owned[pid] = ct; return false; }
+        if (name.Equals(WebViewImage, StringComparison.OrdinalIgnoreCase))
+        {
+            // Defense 1: Gate msedgewebview2.exe fast-start while CoreSpec is initializing its own WebView2 (15s watchdog).
+            if (_webviewInitRefCount > 0 && now < _webviewInitDeadlineMs)
+                return false;
+            if ((_owned.TryGetValue(pid, out long existingCt) && (existingCt == ct || existingCt == 0)) ||
+                (_ownedBrowserPid != 0 && pid == _ownedBrowserPid) ||
+                IsOwnedChild(name, parent, ct, _owned))
+            {
+                _owned[pid] = ct;
+                return false;
+            }
+            // Defense 2: 0-2s descendant tree parent-chain trace (up to 4 hops) to absorb grandchild WebView2 processes.
+            if (_ownedBrowserPid != 0 && TryAbsorbOwnedWebViewDescendant(pid, ct))
+                return false;
+        }
         var p = new ProcessEntry($"{pid}:{ct}", pid, parent, ct, name, name, "app", "L0", false, false, false, false,
             0, null, 0, 0, 0, 0, null, false, 0, 0, 0, 0, 0, 0, "", "", "", "", path, "", Array.Empty<double>());
         if (!Eligible(p)) return false;
@@ -1510,8 +1699,18 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
                 ? $"{ScopeReason(code!)}；已停止运行中校准"
                 : "设置被改回后无法重新写入（进程可能已锁定），保留现状并停止校准");
         }
-        if (t.AppliedHardAffinityMask is ulong mask && cur.AffinityMask != mask)
-            Fix(new("affinity", Mask: mask, Group: r.AffinityGroup));
+        if (t.AppliedHardAffinityMask is ulong mask)
+        {
+            if (cur.AffinityMask != mask)
+            {
+                if (cur.AffinityMask != 0) NotifyAffinityUpdated(p.Pid, p.CreateTime, cur.AffinityMask);
+                Fix(new("affinity", Mask: mask, Group: r.AffinityGroup));
+            }
+            else if (cur.AffinityMask != 0)
+            {
+                NotifyAffinityUpdated(p.Pid, p.CreateTime, cur.AffinityMask);
+            }
+        }
         if (t.AppliedSets is uint[] sets && !Same(cur.CpuSetIds, sets)) Fix(new("sets", Sets: sets));
     }
 
@@ -1839,16 +2038,20 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
             var pending = r;
             bool RestoreOne(Func<GovernanceControlState, bool> original,
                 Func<GovernanceControlState, bool> applied, GovernanceCommand cmd, bool released,
-                Action release, Func<GovernanceControlState, bool>? readable = null)
+                Action release, Func<GovernanceControlState, bool>? readable = null,
+                Action<GovernanceControlState>? onObserved = null)
             {
                 var state = _control.TryReadCurrentControlState(r.Pid, r.CreateTime);
                 if (state == null || (readable != null && !readable(state))) return false;
+                onObserved?.Invoke(state);
                 if (original(state)) { release(); return true; }
                 if (released) return false;
                 if (!applied(state)) { release(); return false; }
                 if (!_control.Apply(r.Pid, r.CreateTime, cmd).Ok) return false;
-                if (_control.TryReadCurrentControlState(r.Pid, r.CreateTime) is not { } check || !original(check))
+                if (_control.TryReadCurrentControlState(r.Pid, r.CreateTime) is not { } check)
                     return false;
+                onObserved?.Invoke(check);
+                if (!original(check)) return false;
                 release();
                 return true;
             }
@@ -1860,7 +2063,8 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
             if (r.OriginalAffinityMask is ulong mask)
                 ok &= RestoreOne(x => x.AffinityMask == mask, x => x.AffinityMask == r.AppliedAffinityMask,
                     new("affinity", Mask: mask), r.AffinityReleased,
-                    () => pending = pending with { AffinityReleased = true });
+                    () => pending = pending with { AffinityReleased = true },
+                    onObserved: x => NotifyAffinityUpdated(r.Pid, r.CreateTime, x.AffinityMask));
             if (r.OriginalCpuSetIds is { } ids)
                 ok &= ids.All(_uniqueSetIds.Contains) &&
                     RestoreOne(x => Same(x.CpuSetIds, ids), x => Same(x.CpuSetIds, r.AppliedCpuSetIds!),
@@ -2019,6 +2223,19 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
 
     private const int MaxInstancesPerRuleObservation = 200;
 
+    private readonly record struct HardProtectionInfo(bool IsProtected, string? ScopeCode, string StatusLabel, string Detail);
+
+    private HardProtectionInfo ClassifyHardProtection(ProcessEntry p)
+    {
+        if (p.IsSelfOrOwned || _owned.ContainsKey(p.Pid) || p.Pid == (uint)Environment.ProcessId)
+            return new(true, ScopeSelf, "自身保护", ScopeReason(ScopeSelf));
+        if (p.IsCritical)
+            return new(true, ScopeCritical, "系统关键", ScopeReason(ScopeCritical));
+        if (!Eligible(p))
+            return new(true, ScopeProtected, "系统硬锁", BuildHardProtectedDetail(p));
+        return new(false, null, "", "");
+    }
+
     /// <summary>
     /// Builds a read-only observation snapshot of all configured rules and live processes.
     /// Zero OpenProcess calls and zero system writes; safe in both active and standby (MasterEnabled == false) modes.
@@ -2041,7 +2258,7 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
             var staticHollow = GovernanceRuleArbiter.ComputeStaticHollowWarnings(compiled);
 
             var ruleBuckets = new Dictionary<string, List<MatchedInstanceItem>>(StringComparer.OrdinalIgnoreCase);
-            var ruleShadowSources = new Dictionary<string, Dictionary<string, (int Rank, string Pattern, bool PassThrough, bool Hollow, int Count)>>(StringComparer.OrdinalIgnoreCase);
+            var ruleShadowSources = new Dictionary<string, Dictionary<string, (int Rank, string Pattern, bool PassThrough, bool Hollow, int Count, string Note)>>(StringComparer.OrdinalIgnoreCase);
             var liveHollowWarnings = new Dictionary<string, string>(staticHollow, StringComparer.OrdinalIgnoreCase);
             foreach (var cr in compiled.Rules.Concat(compiled.Limiters).Concat(compiled.Watchdogs))
                 ruleBuckets[cr.Rule.Id] = new List<MatchedInstanceItem>();
@@ -2061,14 +2278,14 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
                 // R05-C: Enforce 50ms per-snapshot regex budget in observation path too (skip remaining without mutating/tripping).
                 var obsRegexBudget = compiled.HasEnabledRegexRules ? new FrameRegexBudget() : null;
 
-                var evalRows = new List<(ProcessEntry Proc, string CreateTimeStr, string Key, string ExePath, string NormPath, bool IsStaticProtected, Target? Target, ProcessArbitrationResult Arb)>(processes.Count);
+                var evalRows = new List<(ProcessEntry Proc, string CreateTimeStr, string Key, string ExePath, string NormPath, HardProtectionInfo HardProt, Target? Target, ProcessArbitrationResult Arb)>(processes.Count);
                 for (int i = 0; i < processes.Count; i++)
                 {
                     var p = processes[i];
                     if (p.Pid == 0) continue;
                     string ctStr = p.CreateTime.ToString(CultureInfo.InvariantCulture);
                     string procKey = $"{p.Pid}:{ctStr}";
-                    bool isStaticProtected = !Eligible(p) || _owned.ContainsKey(p.Pid);
+                    var hardProt = ClassifyHardProtection(p);
                     _targets.TryGetValue(Id(p), out var target);
                     string exePath = !string.IsNullOrEmpty(target?.VerifiedPath) ? target.VerifiedPath : (p.ExePath ?? "");
                     string normPath = GovernanceRuleMatcher.NormalizePathForMatch(exePath);
@@ -2080,7 +2297,7 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
                         onRegexTimeoutTripped: null,
                         tripOnBudgetExceeded: false);
 
-                    if (hasInstanceCountWatchdog && !isStaticProtected && !string.IsNullOrEmpty(exePath))
+                    if (hasInstanceCountWatchdog && !hardProt.IsProtected && !string.IsNullOrEmpty(exePath))
                     {
                         foreach (var w in arb.MatchedWatchdogs)
                         {
@@ -2089,7 +2306,7 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
                         }
                     }
 
-                    evalRows.Add((p, ctStr, procKey, exePath, normPath, isStaticProtected, target, arb));
+                    evalRows.Add((p, ctStr, procKey, exePath, normPath, hardProt, target, arb));
                 }
 
                 foreach (var row in evalRows)
@@ -2098,6 +2315,7 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
                     var key = Id(p);
                     var target = row.Target;
                     var arb = row.Arb;
+                    var hardProt = row.HardProt;
                     var procEntries = new List<ProcessObservationEntry>();
                     bool needsAdminHint = false;
                     bool hasEnabledRuleHit = false;
@@ -2123,10 +2341,10 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
                         // R05-A: Collect PerformanceMode trigger BEFORE skipping shadowed scheduling duplicates
                         // so a non-primary rule with both scheduling + PerformanceMode still reports its trigger
                         // (unless target is actively terminated by a Disallowed rule).
-                        if (disallowedHit == null && pr.PerformanceMode && !row.IsStaticProtected && !string.IsNullOrEmpty(row.ExePath))
+                        if (disallowedHit == null && pr.PerformanceMode && !hardProt.IsProtected && !string.IsNullOrEmpty(row.ExePath))
                         {
                             perfTriggers.Add(new PerformanceTriggerItem(
-                                p.Pid, row.CreateTimeStr, p.Name, row.ExePath, pr.Id, hit.Compiled.Rank));
+                                p.Pid, row.CreateTimeStr, p.Name, row.ExePath, pr.Id, hit.Compiled.Rank, pr.Note ?? ""));
                         }
 
                         // If a non-primary hit also appears in ShadowedPermanentHits, render it via the shadowed branch
@@ -2137,7 +2355,7 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
 
                         hasEnabledRuleHit = true;
                         var item = BuildPermanentInstanceItem(
-                            p, row.CreateTimeStr, row.ExePath, row.NormPath, row.IsStaticProtected,
+                            p, row.CreateTimeStr, row.ExePath, row.NormPath, hardProt,
                             target, pr, hit.Compiled.Rank, hit.MatchSpan, isPrimary,
                             hasActiveBalance, hasActiveLimit, arb.ConflictSource,
                             disallowedHit?.Compiled, cfg.MasterEnabled, configRev, now);
@@ -2149,12 +2367,13 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
 
                         string role = isActiveDisallowed
                             ? "primary"
-                            : (disallowedHit != null && cfg.MasterEnabled && !row.IsStaticProtected
+                            : (disallowedHit != null && cfg.MasterEnabled && !hardProt.IsProtected
                                 ? "shadowed"
                                 : (isPrimary ? "primary" : "overlay"));
                         procEntries.Add(new ProcessObservationEntry(
                             pr.Id, "Rule", hit.Compiled.Rank, GovernanceRuleMatcher.FormatPatternLabel(pr),
-                            FormatRuleLabel(pr), role, item.Status, item.StatusLabel, item.Detail));
+                            FormatRuleLabel(pr), role, item.Status, item.StatusLabel, item.Detail,
+                            pr.Note ?? "", item.ScopeCode));
                     }
 
                     // 2. Shadowed / PassThrough-cut enabled permanent rules
@@ -2169,38 +2388,41 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
                         if (sh.HollowShadow && !liveHollowWarnings.ContainsKey(sh.Winner.Rule.Id))
                         {
                             liveHollowWarnings[sh.Winner.Rule.Id] =
-                                $"未配置任何动作或策略却排在 #{sh.Compiled.Rank}（{GovernanceRuleMatcher.FormatPatternLabel(pr)}）之前，命中后将直接拦截下方规则；若需白名单请改用「不干预放行」，否则建议下移或删除。";
+                                $"未配置任何动作或策略却排在 #{sh.Compiled.Rank}「{GovernanceRuleMatcher.FormatRuleDisplayName(pr)}」之前，命中后将直接拦截下方规则；若需白名单请改用「不干预放行」，否则建议下移或删除。";
                         }
 
                         if (!ruleShadowSources.TryGetValue(pr.Id, out var srcMap))
                             ruleShadowSources[pr.Id] = srcMap = new(StringComparer.OrdinalIgnoreCase);
-                        var effectiveWinner = (!sh.PassThroughCut && disallowedHit != null && cfg.MasterEnabled && !row.IsStaticProtected)
+                        var effectiveWinner = (!sh.PassThroughCut && disallowedHit != null && cfg.MasterEnabled && !hardProt.IsProtected)
                             ? disallowedHit.Compiled
                             : sh.Winner;
                         bool effectiveHollow = ReferenceEquals(effectiveWinner, sh.Winner) && sh.HollowShadow;
                         string winnerDisplayPattern = GovernanceRuleMatcher.FormatPatternLabel(effectiveWinner.Rule);
+                        string winnerNote = effectiveWinner.Rule.Note ?? "";
                         if (srcMap.TryGetValue(effectiveWinner.Rule.Id, out var curSrc))
                             srcMap[effectiveWinner.Rule.Id] = curSrc with { Count = curSrc.Count + 1, Hollow = curSrc.Hollow || effectiveHollow };
                         else
-                            srcMap[effectiveWinner.Rule.Id] = (effectiveWinner.Rank, winnerDisplayPattern, sh.PassThroughCut, effectiveHollow, 1);
+                            srcMap[effectiveWinner.Rule.Id] = (effectiveWinner.Rank, winnerDisplayPattern, sh.PassThroughCut, effectiveHollow, 1, winnerNote);
 
                         string status;
                         string statusLabel;
                         string detail;
-                        string? scopeCode = row.IsStaticProtected ? ScopeProtected : null;
+                        string? scopeCode = hardProt.IsProtected ? hardProt.ScopeCode : null;
+                        bool itemIsProtected = hardProt.IsProtected;
+                        string shWinnerDisplay = GovernanceRuleMatcher.FormatRuleDisplayName(sh.Winner.Rule);
                         if (!cfg.MasterEnabled)
                         {
                             status = "standby";
                             statusLabel = sh.PassThroughCut ? $"待机 · 将被 #{sh.Winner.Rank} 截断" : $"待机 · 将被 #{sh.Winner.Rank} 遮蔽";
                             detail = sh.PassThroughCut
-                                ? $"开启治理后将被 #{sh.Winner.Rank}（{GovernanceRuleMatcher.FormatPatternLabel(sh.Winner.Rule)}）不干预放行截断"
-                                : $"开启治理后将被 #{sh.Winner.Rank}（{GovernanceRuleMatcher.FormatPatternLabel(sh.Winner.Rule)}）遮蔽";
+                                ? $"开启治理后将被 #{sh.Winner.Rank}「{shWinnerDisplay}」不干预放行截断"
+                                : $"开启治理后将被 #{sh.Winner.Rank}「{shWinnerDisplay}」遮蔽";
                         }
-                        else if (row.IsStaticProtected)
+                        else if (hardProt.IsProtected)
                         {
                             status = "skipped_scope";
-                            statusLabel = "范围跳过";
-                            detail = ScopeReason(ScopeProtected);
+                            statusLabel = hardProt.StatusLabel;
+                            detail = hardProt.Detail;
                             procSkipped = true;
                         }
                         else if (!sh.PassThroughCut && disallowedHit != null)
@@ -2208,8 +2430,16 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
                             if (target?.Scope != null)
                             {
                                 status = "skipped_scope";
-                                statusLabel = "范围跳过";
+                                statusLabel = target.Scope switch
+                                {
+                                    ScopeSelf => "自身保护",
+                                    ScopeCritical => "系统关键",
+                                    ScopeProtected => "系统硬锁",
+                                    _ => "范围跳过"
+                                };
                                 scopeCode = target.Scope;
+                                if (target.Scope is ScopeSelf or ScopeCritical or ScopeProtected)
+                                    itemIsProtected = true;
                                 detail = ScopeReason(target.Scope);
                                 if (target.Scope == ScopeNeedsAdmin) needsAdminHint = true;
                                 procSkipped = true;
@@ -2218,7 +2448,7 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
                             {
                                 status = "shadowed";
                                 statusLabel = $"被 #{disallowedHit.Compiled.Rank} 禁止压制";
-                                detail = $"同目标命中 #{disallowedHit.Compiled.Rank}（{GovernanceRuleMatcher.FormatPatternLabel(disallowedHit.Compiled.Rule)}）禁止运行规则，本规则已跳过";
+                                detail = $"同目标命中 #{disallowedHit.Compiled.Rank}「{GovernanceRuleMatcher.FormatRuleDisplayName(disallowedHit.Compiled.Rule)}」禁止运行规则，本规则已跳过";
                             }
                         }
                         else
@@ -2228,8 +2458,8 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
                                 ? $"被 #{sh.Winner.Rank} 放行截断"
                                 : $"被 #{sh.Winner.Rank} 遮蔽";
                             detail = sh.PassThroughCut
-                                ? $"已被 #{sh.Winner.Rank}（{GovernanceRuleMatcher.FormatPatternLabel(sh.Winner.Rule)}）不干预放行截断"
-                                : $"已被 #{sh.Winner.Rank}（{GovernanceRuleMatcher.FormatPatternLabel(sh.Winner.Rule)}）优先接管";
+                                ? $"已被 #{sh.Winner.Rank}「{shWinnerDisplay}」不干预放行截断"
+                                : $"已被 #{sh.Winner.Rank}「{shWinnerDisplay}」优先接管";
                         }
 
                         var item = new MatchedInstanceItem(
@@ -2242,7 +2472,7 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
                             Status: status,
                             StatusLabel: statusLabel,
                             Detail: detail,
-                            IsProtected: row.IsStaticProtected,
+                            IsProtected: itemIsProtected,
                             ScopeCode: scopeCode,
                             DeniedActions: Array.Empty<string>(),
                             WinnerRuleId: effectiveWinner.Rule.Id,
@@ -2252,13 +2482,15 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
                             ConflictRuleId: arb.ConflictSource?.RuleId,
                             ConflictRank: arb.ConflictSource?.Rank,
                             MetricText: null,
-                            ActiveProgressBucket: null);
+                            ActiveProgressBucket: null,
+                            WinnerNote: string.IsNullOrWhiteSpace(winnerNote) ? null : winnerNote);
 
                         ruleBuckets[pr.Id].Add(item);
                         procEntries.Add(new ProcessObservationEntry(
                             pr.Id, "Rule", sh.Compiled.Rank, GovernanceRuleMatcher.FormatPatternLabel(pr),
                             FormatRuleLabel(pr), "shadowed",
-                            item.Status, item.StatusLabel, item.Detail));
+                            item.Status, item.StatusLabel, item.Detail,
+                            pr.Note ?? "", item.ScopeCode));
                     }
 
                     // 3. Disabled permanent rules (standby preview only)
@@ -2269,7 +2501,7 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
                             Pid: p.Pid, CreateTime: row.CreateTimeStr, Name: p.Name,
                             ExePath: row.ExePath, NormalizedPath: row.NormPath, MatchSpan: hit.MatchSpan,
                             Status: "standby", StatusLabel: "规则已停用", Detail: "规则处于停用状态，未执行",
-                            IsProtected: row.IsStaticProtected, ScopeCode: row.IsStaticProtected ? ScopeProtected : null,
+                            IsProtected: hardProt.IsProtected, ScopeCode: hardProt.IsProtected ? hardProt.ScopeCode : null,
                             DeniedActions: Array.Empty<string>(), WinnerRuleId: null, WinnerRank: null, WinnerPattern: null,
                             PassThroughCut: false, ConflictRuleId: null, ConflictRank: null,
                             MetricText: null, ActiveProgressBucket: null);
@@ -2282,7 +2514,7 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
                         var lr = (CpuLimiterRule)hit.Compiled.Rule;
                         hasEnabledRuleHit = true;
                         var item = BuildLimiterInstanceItem(
-                            p, row.CreateTimeStr, row.ExePath, row.NormPath, row.IsStaticProtected,
+                            p, row.CreateTimeStr, row.ExePath, row.NormPath, hardProt,
                             target, lr, hit.MatchSpan, hasActiveLimit, cfg.MasterEnabled, now);
                         ruleBuckets[lr.Id].Add(item);
                         if (item.ScopeCode == ScopeNeedsAdmin) needsAdminHint = true;
@@ -2290,7 +2522,8 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
                         if (item.Status == "skipped_scope") procSkipped = true;
                         procEntries.Add(new ProcessObservationEntry(
                             lr.Id, "Limiter", hit.Compiled.Rank, GovernanceRuleMatcher.FormatPatternLabel(lr),
-                            $"限流 ≥{lr.CpuThresholdPct:0.#}%", "automation", item.Status, item.StatusLabel, item.Detail));
+                            $"限流 ≥{lr.CpuThresholdPct:0.#}%", "automation", item.Status, item.StatusLabel, item.Detail,
+                            lr.Note ?? "", item.ScopeCode));
                     }
 
                     foreach (var hit in arb.DisabledLimiters)
@@ -2299,7 +2532,7 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
                         ruleBuckets[lr.Id].Add(new MatchedInstanceItem(
                             p.Pid, row.CreateTimeStr, p.Name, row.ExePath, row.NormPath, hit.MatchSpan,
                             "standby", "规则已停用", "限流规则处于停用状态，未执行",
-                            row.IsStaticProtected, row.IsStaticProtected ? ScopeProtected : null,
+                            hardProt.IsProtected, hardProt.IsProtected ? hardProt.ScopeCode : null,
                             Array.Empty<string>(), null, null, null, false, null, null,
                             p.RatesPending ? "CPU 待采样" : $"CPU {p.CpuPct:0.0}%", null));
                     }
@@ -2311,7 +2544,7 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
                         hasEnabledRuleHit = true;
                         int instCount = watchInstanceCounts.GetValueOrDefault(wr.Id);
                         var item = BuildWatchdogInstanceItem(
-                            p, row.CreateTimeStr, row.ExePath, row.NormPath, row.IsStaticProtected,
+                            p, row.CreateTimeStr, row.ExePath, row.NormPath, hardProt,
                             target, wr, hit.MatchSpan, hasActiveWatchIo ? watchRec : null,
                             instCount, arb.ConflictSource, cfg.MasterEnabled, now);
                         ruleBuckets[wr.Id].Add(item);
@@ -2320,7 +2553,8 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
                         if (item.Status == "skipped_scope") procSkipped = true;
                         procEntries.Add(new ProcessObservationEntry(
                             wr.Id, "Watchdog", hit.Compiled.Rank, GovernanceRuleMatcher.FormatPatternLabel(wr),
-                            $"看门狗 {wr.Metric}→{wr.Action}", "automation", item.Status, item.StatusLabel, item.Detail));
+                            $"看门狗 {wr.Metric}→{wr.Action}", "automation", item.Status, item.StatusLabel, item.Detail,
+                            wr.Note ?? "", item.ScopeCode));
                     }
 
                     foreach (var hit in arb.DisabledWatchdogs)
@@ -2329,7 +2563,7 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
                         ruleBuckets[wr.Id].Add(new MatchedInstanceItem(
                             p.Pid, row.CreateTimeStr, p.Name, row.ExePath, row.NormPath, hit.MatchSpan,
                             "standby", "规则已停用", "看门狗规则处于停用状态，未执行",
-                            row.IsStaticProtected, row.IsStaticProtected ? ScopeProtected : null,
+                            hardProt.IsProtected, hardProt.IsProtected ? hardProt.ScopeCode : null,
                             Array.Empty<string>(), null, null, null, false, null, null,
                             FormatWatchdogMetric(wr, p, 0), null));
                     }
@@ -2360,10 +2594,11 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
             {
                 var list = ruleBuckets[cr.Rule.Id];
                 int total = list.Count;
-                int effectiveCount = 0, skippedCount = 0, shadowedCount = 0;
+                int effectiveCount = 0, skippedCount = 0, shadowedCount = 0, protectedSkippedCount = 0, selfSkippedCount = 0;
                 for (int i = 0; i < list.Count; i++)
                 {
-                    switch (list[i].Status)
+                    var inst = list[i];
+                    switch (inst.Status)
                     {
                         case "applied":
                         case "partial_denied":
@@ -2372,6 +2607,10 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
                             break;
                         case "skipped_scope":
                             skippedCount++;
+                            if (inst.IsProtected || inst.ScopeCode is ScopeSelf or ScopeCritical or ScopeProtected)
+                                protectedSkippedCount++;
+                            if (inst.ScopeCode == ScopeSelf)
+                                selfSkippedCount++;
                             break;
                         case "shadowed":
                             shadowedCount++;
@@ -2388,7 +2627,7 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
                 {
                     shadowSources = sMap
                         .OrderBy(kv => kv.Value.Rank)
-                        .Select(kv => new LiveShadowSource(kv.Key, kv.Value.Rank, kv.Value.Pattern, kv.Value.PassThrough, kv.Value.Hollow, kv.Value.Count))
+                        .Select(kv => new LiveShadowSource(kv.Key, kv.Value.Rank, kv.Value.Pattern, kv.Value.PassThrough, kv.Value.Hollow, kv.Value.Count, kv.Value.Note))
                         .ToArray();
                 }
 
@@ -2408,7 +2647,9 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
                     TruncatedCount: truncated,
                     HollowShadowWarning: hollowWarn,
                     LiveShadowedBy: shadowSources,
-                    Instances: capped);
+                    Instances: capped,
+                    ProtectedSkippedCount: protectedSkippedCount,
+                    SelfSkippedCount: selfSkippedCount);
             }
 
             var countsObj = new GovernanceSummaryCounts(matchedKeys.Count, appliedKeys.Count, skippedKeys.Count);
@@ -2440,7 +2681,7 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
         string createTimeStr,
         string exePath,
         string normPath,
-        bool isStaticProtected,
+        HardProtectionInfo hardProt,
         Target? target,
         ProcessRule pr,
         int rank,
@@ -2462,28 +2703,38 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
         string? winnerRuleId = null;
         int? winnerRank = null;
         string? winnerPattern = null;
+        string? winnerNote = null;
         string? conflictRuleId = pr.KeepRunning ? conflict?.RuleId : null;
         int? conflictRank = pr.KeepRunning ? conflict?.Rank : null;
+        bool isProtected = hardProt.IsProtected;
 
         if (!masterEnabled)
         {
             status = "standby";
             statusLabel = "待机未执行";
             detail = "智能治理总开关已关闭，仅实时预览命中";
-            if (isStaticProtected) scopeCode = ScopeProtected;
+            if (hardProt.IsProtected) scopeCode = hardProt.ScopeCode;
         }
-        else if (isStaticProtected)
+        else if (hardProt.IsProtected)
         {
             status = "skipped_scope";
-            statusLabel = "范围跳过";
-            scopeCode = ScopeProtected;
-            detail = ScopeReason(ScopeProtected);
+            statusLabel = hardProt.StatusLabel;
+            scopeCode = hardProt.ScopeCode;
+            detail = hardProt.Detail;
         }
         else if (target?.Scope != null)
         {
             status = "skipped_scope";
-            statusLabel = "范围跳过";
+            statusLabel = target.Scope switch
+            {
+                ScopeSelf => "自身保护",
+                ScopeCritical => "系统关键",
+                ScopeProtected => "系统硬锁",
+                _ => "范围跳过"
+            };
             scopeCode = target.Scope;
+            if (target.Scope is ScopeSelf or ScopeCritical or ScopeProtected)
+                isProtected = true;
             long delay = ScopeReprobeMs(target.Scope);
             detail = pr.ForceScope && target.Scope == ScopeDenied
                 ? "强制启用仍被系统拒绝访问（可能受内核保护）；10 分钟后重新检查"
@@ -2501,10 +2752,11 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
             {
                 status = "shadowed";
                 statusLabel = $"被 #{disallowedCompiled.Rank} 禁止压制";
-                detail = $"同目标命中 #{disallowedCompiled.Rank}（{GovernanceRuleMatcher.FormatPatternLabel(disallowedCompiled.Rule)}）禁止运行规则，本规则已跳过";
+                detail = $"同目标命中 #{disallowedCompiled.Rank}「{GovernanceRuleMatcher.FormatRuleDisplayName(disallowedCompiled.Rule)}」禁止运行规则，本规则已跳过";
                 winnerRuleId = disallowedCompiled.Rule.Id;
                 winnerRank = disallowedCompiled.Rank;
                 winnerPattern = GovernanceRuleMatcher.FormatPatternLabel(disallowedCompiled.Rule);
+                winnerNote = string.IsNullOrWhiteSpace(disallowedCompiled.Rule.Note) ? null : disallowedCompiled.Rule.Note;
                 conflictRuleId = disallowedCompiled.Rule.Id;
                 conflictRank = disallowedCompiled.Rank;
             }
@@ -2519,7 +2771,8 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
         {
             status = "shadowed";
             statusLabel = "冲突抑制";
-            detail = $"保活已被 #{conflict.Rank}（{conflict.Pattern}）终止规则抑制";
+            string conflictDisplay = !string.IsNullOrWhiteSpace(conflict.Note) ? conflict.Note.Trim() : conflict.Pattern;
+            detail = $"保活已被 #{conflict.Rank}「{conflictDisplay}」终止规则抑制";
         }
         else if (isPrimary && (hasActiveBalance || hasActiveLimit))
         {
@@ -2568,7 +2821,7 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
             Status: status,
             StatusLabel: statusLabel,
             Detail: detail,
-            IsProtected: isStaticProtected,
+            IsProtected: isProtected,
             ScopeCode: scopeCode,
             DeniedActions: denied,
             WinnerRuleId: winnerRuleId,
@@ -2578,7 +2831,8 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
             ConflictRuleId: conflictRuleId,
             ConflictRank: conflictRank,
             MetricText: null,
-            ActiveProgressBucket: null);
+            ActiveProgressBucket: null,
+            WinnerNote: winnerNote);
     }
 
     private static MatchedInstanceItem BuildLimiterInstanceItem(
@@ -2586,7 +2840,7 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
         string createTimeStr,
         string exePath,
         string normPath,
-        bool isStaticProtected,
+        HardProtectionInfo hardProt,
         Target? target,
         CpuLimiterRule lr,
         int[]? matchSpan,
@@ -2601,26 +2855,35 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
         string metricText = $"{cpuText} / 阈值 {lr.CpuThresholdPct:0.#}%";
         int? bucket = null;
         string? scopeCode = null;
+        bool isProtected = hardProt.IsProtected;
 
         if (!masterEnabled)
         {
             status = "standby";
             statusLabel = "待机未执行";
             detail = "智能治理总开关已关闭，仅预览命中";
-            if (isStaticProtected) scopeCode = ScopeProtected;
+            if (hardProt.IsProtected) scopeCode = hardProt.ScopeCode;
         }
-        else if (isStaticProtected)
+        else if (hardProt.IsProtected)
         {
             status = "skipped_scope";
-            statusLabel = "范围跳过";
-            scopeCode = ScopeProtected;
-            detail = ScopeReason(ScopeProtected);
+            statusLabel = hardProt.StatusLabel;
+            scopeCode = hardProt.ScopeCode;
+            detail = hardProt.Detail;
         }
         else if (target?.Scope != null)
         {
             status = "skipped_scope";
-            statusLabel = "范围跳过";
+            statusLabel = target.Scope switch
+            {
+                ScopeSelf => "自身保护",
+                ScopeCritical => "系统关键",
+                ScopeProtected => "系统硬锁",
+                _ => "范围跳过"
+            };
             scopeCode = target.Scope;
+            if (target.Scope is ScopeSelf or ScopeCritical or ScopeProtected)
+                isProtected = true;
             detail = ScopeReason(target.Scope);
         }
         else if (hasActiveLimit && target != null && now < target.LimitUntil &&
@@ -2660,7 +2923,7 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
 
         return new MatchedInstanceItem(
             p.Pid, createTimeStr, p.Name, exePath, normPath, matchSpan,
-            status, statusLabel, detail, isStaticProtected, scopeCode,
+            status, statusLabel, detail, isProtected, scopeCode,
             Array.Empty<string>(), null, null, null, false, null, null,
             metricText, bucket);
     }
@@ -2670,7 +2933,7 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
         string createTimeStr,
         string exePath,
         string normPath,
-        bool isStaticProtected,
+        HardProtectionInfo hardProt,
         Target? target,
         WatchdogRule wr,
         int[]? matchSpan,
@@ -2687,33 +2950,43 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
         string metricText = metric;
         int? bucket = null;
         string? scopeCode = null;
+        bool isProtected = hardProt.IsProtected;
 
         if (!masterEnabled)
         {
             status = "standby";
             statusLabel = "待机未执行";
             detail = "智能治理总开关已关闭，仅预览命中";
-            if (isStaticProtected) scopeCode = ScopeProtected;
+            if (hardProt.IsProtected) scopeCode = hardProt.ScopeCode;
         }
-        else if (isStaticProtected)
+        else if (hardProt.IsProtected)
         {
             status = "skipped_scope";
-            statusLabel = "范围跳过";
-            scopeCode = ScopeProtected;
-            detail = ScopeReason(ScopeProtected);
+            statusLabel = hardProt.StatusLabel;
+            scopeCode = hardProt.ScopeCode;
+            detail = hardProt.Detail;
         }
         else if (target?.Scope != null && wr.Action != "log")
         {
             status = "skipped_scope";
-            statusLabel = "范围跳过";
+            statusLabel = target.Scope switch
+            {
+                ScopeSelf => "自身保护",
+                ScopeCritical => "系统关键",
+                ScopeProtected => "系统硬锁",
+                _ => "范围跳过"
+            };
             scopeCode = target.Scope;
+            if (target.Scope is ScopeSelf or ScopeCritical or ScopeProtected)
+                isProtected = true;
             detail = ScopeReason(target.Scope);
         }
         else if (wr.Action == "restart" && conflict != null)
         {
             status = "shadowed";
             statusLabel = "冲突抑制";
-            detail = $"重启已被 #{conflict.Rank}（{conflict.Pattern}）终止规则抑制";
+            string conflictDisplay = !string.IsNullOrWhiteSpace(conflict.Note) ? conflict.Note.Trim() : conflict.Pattern;
+            detail = $"重启已被 #{conflict.Rank}「{conflictDisplay}」终止规则抑制";
         }
         else if (wr.Action == "lower_io" && activeWatchIo != null &&
                  (target?.WatchdogIoRuleId == null || string.Equals(target.WatchdogIoRuleId, wr.Id, StringComparison.OrdinalIgnoreCase)))
@@ -2753,7 +3026,7 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
 
         return new MatchedInstanceItem(
             p.Pid, createTimeStr, p.Name, exePath, normPath, matchSpan,
-            status, statusLabel, detail, isStaticProtected, scopeCode,
+            status, statusLabel, detail, isProtected, scopeCode,
             Array.Empty<string>(), null, null, null, false,
             wr.Action == "restart" ? conflict?.RuleId : null,
             wr.Action == "restart" ? conflict?.Rank : null,
@@ -2797,9 +3070,13 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
         if (!masterEnabled) return $"待机命中 {entries.Count} 条规则（总开关未开启）";
         var primary = entries.FirstOrDefault(e => e.Role is "primary" or "passthrough");
         if (primary != null)
-            return $"主规则 #{primary.Rank}（{primary.StatusLabel}）" + (entries.Count > 1 ? $" · 共命中 {entries.Count} 条" : "");
+        {
+            string title = !string.IsNullOrWhiteSpace(primary.Note) ? $"「{primary.Note.Trim()}」" : "";
+            return $"主规则 #{primary.Rank}{title}（{primary.StatusLabel}）" + (entries.Count > 1 ? $" · 共命中 {entries.Count} 条" : "");
+        }
         var first = entries[0];
-        return $"命中 #{first.Rank}（{first.StatusLabel}）" + (entries.Count > 1 ? $" · 共命中 {entries.Count} 条" : "");
+        string firstTitle = !string.IsNullOrWhiteSpace(first.Note) ? $"「{first.Note.Trim()}」" : "";
+        return $"命中 #{first.Rank}{firstTitle}（{first.StatusLabel}）" + (entries.Count > 1 ? $" · 共命中 {entries.Count} 条" : "");
     }
 
     private static int StatusSortOrder(string status) => status switch
@@ -2879,6 +3156,7 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
             MixString(pt.CreateTime);
             MixString(pt.RuleId);
             MixLong(pt.RuleRank);
+            MixString(pt.RuleNote);
         }
 
         foreach (var kv in obs.ByRule.OrderBy(k => k.Key, StringComparer.OrdinalIgnoreCase))
@@ -2893,12 +3171,15 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
             MixLong(r.EffectiveCount);
             MixLong(r.SkippedCount);
             MixLong(r.ShadowedCount);
+            MixLong(r.ProtectedSkippedCount);
+            MixLong(r.SelfSkippedCount);
             MixString(r.HollowShadowWarning);
             MixLong(r.LiveShadowedBy.Length);
             foreach (var src in r.LiveShadowedBy)
             {
                 MixString(src.RuleId);
                 MixLong(src.Rank);
+                MixString(src.Note);
                 MixLong(src.PassThrough ? 1 : 0);
                 MixLong(src.Hollow ? 1 : 0);
                 MixLong(src.Count);
@@ -2913,6 +3194,7 @@ public sealed class ProcessGovernanceEngine : IDisposable, IAsyncDisposable
                 foreach (var da in inst.DeniedActions) MixString(da);
                 MixString(inst.WinnerRuleId);
                 MixLong(inst.WinnerRank ?? -1);
+                MixString(inst.WinnerNote);
                 MixLong(inst.PassThroughCut ? 1 : 0);
                 MixString(inst.ConflictRuleId);
                 MixLong(inst.ConflictRank ?? -1);

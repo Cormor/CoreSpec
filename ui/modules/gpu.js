@@ -40,15 +40,48 @@
     return n;
   }
 
-  function sparkSvg(cls, w, h) {
+  function sparkSvg(cls, w, h, { withGrid = false } = {}) {
     const svg = document.createElementNS(SVG_NS, 'svg');
     svg.setAttribute('class', `lx-sparkline ${cls}`);
     svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
     svg.setAttribute('preserveAspectRatio', 'none'); // x maps to time, not the SVG's intrinsic aspect ratio.
     svg.setAttribute('aria-hidden', 'true');
+    let coldRefLine = null;
+    if (withGrid) {
+      for (const y of [1, Math.round(h / 2) + 0.5, h - 1]) {
+        const ln = document.createElementNS(SVG_NS, 'line');
+        ln.setAttribute('class', 'gpu-spark-grid');
+        ln.setAttribute('x1', '0');
+        ln.setAttribute('x2', String(w));
+        ln.setAttribute('y1', String(y));
+        ln.setAttribute('y2', String(y));
+        ln.setAttribute('vector-effect', 'non-scaling-stroke');
+        svg.append(ln);
+      }
+      coldRefLine = document.createElementNS(SVG_NS, 'line');
+      coldRefLine.setAttribute('class', 'gpu-spark-cold-ref');
+      coldRefLine.setAttribute('x1', String(Math.round(w * 0.88)));
+      coldRefLine.setAttribute('x2', String(w));
+      coldRefLine.setAttribute('y1', String(h));
+      coldRefLine.setAttribute('y2', String(h));
+      coldRefLine.setAttribute('vector-effect', 'non-scaling-stroke');
+      coldRefLine.setAttribute('hidden', '');
+      svg.append(coldRefLine);
+    }
     const path = document.createElementNS(SVG_NS, 'path');
     svg.append(path);
-    return { svg, path };
+    return { svg, path, coldRefLine };
+  }
+
+  function validPointCount(pts, now) {
+    if (!pts || !pts.length) return 0;
+    const minT = now - WINDOW_MS;
+    let c = 0;
+    for (let i = pts.length - 1; i >= 0; i--) {
+      if (pts[i].t < minT) break;
+      if (isNum(pts[i].v)) c++;
+    }
+    return c;
   }
 
   const isNum = v => typeof v === 'number' && Number.isFinite(v);
@@ -193,15 +226,37 @@
             onSelectProcess({ pid: p.pid, createTime: String(p.createTime), name, focusGpuPriority: true, readOnly: instanceReadOnly }, action);
         });
       }
+      const Icons = root.CoreSpecIcons;
+      const makeNameContent = () => {
+        const wrap = el('span', 'name-with-icon');
+        if (Icons) {
+          const slot = Icons.createAppIconSlot({
+            size: 16,
+            category: p.category || '',
+            name,
+            riskLevel: p.riskLevel || 'L0',
+            iconKey: p.iconKey || null
+          });
+          wrap._iconSlot = slot;
+          wrap.append(slot);
+        }
+        wrap.append(el('span', 'name-with-icon__text', name));
+        return wrap;
+      };
       if (overview) {
-        action.append(el('span', 'gpu-ov-proc-name', name), el('span', 'gpu-ov-proc-eng'), el('span', 'gpu-ov-proc-stat mono'));
+        const nameSpan = el('span', 'gpu-ov-proc-name', null, makeNameContent());
+        action._iconSlot = nameSpan.firstChild?._iconSlot || null;
+        action.append(nameSpan, el('span', 'gpu-ov-proc-eng'), el('span', 'gpu-ov-proc-stat mono'));
         return action;
       }
       const op = identified ? action : el('span', 'gpu-proc-readonly', '待核验');
       if (!identified) op.title = reason;
-      return el('tr', null, null, el('td', 'gpu-proc-name', name), el('td', 'lx-table__num mono', p.pid),
+      const nameTd = el('td', 'gpu-proc-name', null, makeNameContent());
+      const tr = el('tr', null, null, nameTd, el('td', 'lx-table__num mono', p.pid),
         el('td', 'lx-table__num mono'), el('td'), el('td', 'lx-table__num mono'),
         el('td', 'lx-table__num mono'), el('td', 'lx-table__num', null, op));
+      tr._iconSlot = nameTd.firstChild?._iconSlot || null;
+      return tr;
     }
 
     // Reconcile by process lifetime, never by visual slot. Keep a focused/pressed
@@ -262,7 +317,17 @@
               opts.onTargetReplaced?.(prev, next);
             }
           }
-        } else existing.delete(id);
+        } else {
+          existing.delete(id);
+          if (node._iconSlot && root.CoreSpecIcons) {
+            root.CoreSpecIcons.updateAppIconSlot(node._iconSlot, {
+              category: p.category || '',
+              name,
+              riskLevel: p.riskLevel || 'L0',
+              iconKey: p.iconKey || null
+            });
+          }
+        }
         const cells = node.children;
         const engine = translateEngine(p.primaryEngine);
         if (overview) {
@@ -293,14 +358,17 @@
       selectHost.hidden = true;
       const head = el('div', 'gpu-ov-head', null, nameEl, selectHost, metaEl);
       const pctEl = el('div', 'gpu-ov-pct mono', '—'), subEl = el('div', 'gpu-ov-sub', '等待采样…');
-      const { svg, path: sparkPath } = sparkSvg('gpu-ov-spark', 180, 42);
-      const hero = el('div', 'gpu-ov-hero', null, el('div', 'gpu-ov-readout', null, pctEl, subEl), svg);
+      const { svg, path: sparkPath, coldRefLine: ovColdLine } = sparkSvg('gpu-ov-spark', 180, 42, { withGrid: true });
+      const ovDot = el('span', 'gpu-spark-dot'); ovDot.hidden = true; ovDot.setAttribute('aria-hidden', 'true');
+      const ovColdHint = el('span', 'gpu-cold-hint gpu-cold-hint--ov', '积累 60s 曲线中…'); ovColdHint.hidden = true;
+      const sparkWrap = el('div', 'gpu-spark-wrap gpu-spark-wrap--ov', null, svg, ovColdHint, ovDot);
+      const hero = el('div', 'gpu-ov-hero', null, el('div', 'gpu-ov-readout', null, pctEl, subEl), sparkWrap);
       const ded = makeVramBar('专用显存', false), shr = makeVramBar('共享显存', true);
       const vram = el('div', 'gpu-vram-bars', null, ded.wrap, shr.wrap);
       const engStrip = el('div', 'gpu-ov-engines mono'), topProcs = el('div', 'gpu-ov-procs');
       const empty = el('div', 'gpu-empty', '暂未检测到可用物理显卡或正在初始化采样…'); empty.hidden = true;
       overviewHost.replaceChildren(el('div', 'gpu-ov', null, head, hero, vram, engStrip, topProcs, empty));
-      return { head, nameEl, selectHost, selectState: {}, metaEl, hero, pctEl, subEl, sparkPath, vram, ded, shr, engStrip, topProcs, empty };
+      return { head, nameEl, selectHost, selectState: {}, metaEl, hero, pctEl, subEl, sparkWrap, sparkPath, ovColdLine, ovDot, ovColdHint, vram, ded, shr, engStrip, topProcs, empty };
     }
 
     function buildDetail() {
@@ -308,9 +376,14 @@
       selectHost.hidden = true;
       const bar = el('div', 'gpu-cockpit-bar', null, devTitle, selectHost, specMeta);
       const mainPct = el('span', 'gpu-main-pct mono', '—'), mainEng = el('span', 'gpu-main-eng', '最忙引擎');
-      const { svg: mainSvg, path: mainPath } = sparkSvg('gpu-main-spark', 360, 88);
+      const { svg: mainSvg, path: mainPath, coldRefLine: mainColdLine } = sparkSvg('gpu-main-spark', 360, 88, { withGrid: true });
+      const mainDot = el('span', 'gpu-spark-dot'); mainDot.hidden = true; mainDot.setAttribute('aria-hidden', 'true');
+      const mainColdHint = el('span', 'gpu-cold-hint', '已接通实时读数 · 正在积累 60s 曲线'); mainColdHint.hidden = true;
+      const mainScale = el('div', 'gpu-spark-scale mono', null, el('span', '', '100%'), el('span', '', '50%'), el('span', '', '0%'));
+      mainScale.setAttribute('aria-hidden', 'true');
+      const mainSparkWrap = el('div', 'gpu-spark-wrap gpu-spark-wrap--main', null, mainSvg, mainScale, mainColdHint, mainDot);
       const axis = el('div', 'gpu-axis mono', null, el('span', '', '-60s'), el('span', '', '-30s'), el('span', '', '现在'));
-      const mainBox = el('div', 'gpu-main-box', null, el('div', 'gpu-main-head', null, mainPct, mainEng), mainSvg, axis);
+      const mainBox = el('div', 'gpu-main-box', null, el('div', 'gpu-main-head', null, mainPct, mainEng), mainSparkWrap, axis);
       const engList = el('div', 'gpu-engine-list');
       const caption = el('div', 'gpu-box-caption');
       const trendRow = el('div', 'gpu-trend-row', null, mainBox, el('div', 'gpu-engines-box', null, caption, engList));
@@ -336,7 +409,40 @@
         el('div', 'lx-table-scroll gpu-proc-scroll', null, el('table', 'lx-table lx-table--sticky lx-table--compact gpu-proc-table', null, thead, tbody)));
       const empty = el('div', 'gpu-empty', '暂未检测到可用物理显卡或正在初始化采样…'); empty.hidden = true;
       detailHost.replaceChildren(el('div', 'gpu-page', null, bar, trendRow, vramRow, sensorGrid, procSection, empty));
-      return { bar, devTitle, selectHost, selectState: {}, specMeta, trendRow, mainPct, mainEng, mainPath, engList, engineRows: new Map(), vramRow, ded, shr, sensorGrid, sensorCells, procSection, procTitle, filterChip, search, note, axis, caption, tbody, empty };
+      return { bar, devTitle, selectHost, selectState: {}, specMeta, trendRow, mainPct, mainEng, mainSparkWrap, mainPath, mainColdLine, mainDot, mainColdHint, mainScale, engList, engineRows: new Map(), vramRow, ded, shr, sensorGrid, sensorCells, procSection, procTitle, filterChip, search, note, axis, caption, tbody, empty };
+    }
+
+    function syncSparkDecor({ wrap, path, coldLine, dot, hint, pts, utilPct, w, h, now, replay }) {
+      const showLive = !replay;
+      if (wrap) wrap.style.display = showLive ? '' : 'none';
+      path.parentNode.style.display = showLive ? '' : 'none';
+      if (!showLive) {
+        if (dot) dot.hidden = true;
+        if (hint) hint.hidden = true;
+        if (coldLine) coldLine.setAttribute('hidden', '');
+        return;
+      }
+      path.setAttribute('d', sparkD(pts, w, h, now));
+      const hasVal = isNum(utilPct);
+      const count = validPointCount(pts, now);
+      const pctClamped = hasVal ? Math.max(0, Math.min(100, utilPct)) : 0;
+      const topPct = 100 - pctClamped;
+      if (dot) {
+        dot.hidden = !hasVal;
+        if (hasVal) dot.style.top = `${topPct.toFixed(1)}%`;
+      }
+      const isCold = hasVal && count < 3;
+      if (hint) hint.hidden = !isCold;
+      if (coldLine) {
+        if (isCold) {
+          const y = (h - 2) * (1 - pctClamped / 100) + 1;
+          coldLine.setAttribute('y1', y.toFixed(1));
+          coldLine.setAttribute('y2', y.toFixed(1));
+          coldLine.removeAttribute('hidden');
+        } else {
+          coldLine.setAttribute('hidden', '');
+        }
+      }
     }
 
     function renderOverview(gpu) {
@@ -358,8 +464,10 @@
       setText(ov.metaEl, [dev.pciLocation && `PCI ${dev.pciLocation}`, isNum(s.tempC) && `${Math.round(s.tempC)}°C`, isNum(s.powerW) && `${Math.round(s.powerW)}W`, isNum(s.fanPct) && `风扇 ${Math.round(s.fanPct)}%`].filter(Boolean).join(' · ') || (dev.isIntegrated ? '集成显卡' : '独立显卡'));
       setText(ov.pctEl, formatPct(dev.utilizationPct));
       setText(ov.subEl, engineStatus(dev));
-      ov.sparkPath.parentNode.style.display = last.replay ? 'none' : '';
-      if (!last.replay) ov.sparkPath.setAttribute('d', sparkD(rec && rec.main, 180, 42, now));
+      syncSparkDecor({
+        wrap: ov.sparkWrap, path: ov.sparkPath, coldLine: ov.ovColdLine, dot: ov.ovDot, hint: ov.ovColdHint,
+        pts: rec && rec.main, utilPct: dev.utilizationPct, w: 180, h: 42, now, replay: last.replay
+      });
       updateVram(ov.ded, ov.shr, dev);
       const engines = (dev.engines || []).slice(0, 4);
       while (ov.engStrip.childElementCount > engines.length) ov.engStrip.lastChild.remove();
@@ -399,11 +507,13 @@
       setText(dt.mainPct, formatPct(dev.utilizationPct));
       const measured = hasEngineData(dev);
       setText(dt.mainEng, engineStatus(dev));
-      dt.mainPath.parentNode.style.display = last.replay ? 'none' : '';
       dt.axis.hidden = last.replay;
       setText(dt.caption, last.replay ? 'GPU 引擎 · 历史读数' :
         measured ? 'GPU 引擎（点击筛选下方进程）' : 'GPU 引擎 · 暂无读数');
-      if (!last.replay) dt.mainPath.setAttribute('d', sparkD(rec && rec.main, 360, 88, now));
+      syncSparkDecor({
+        wrap: dt.mainSparkWrap, path: dt.mainPath, coldLine: dt.mainColdLine, dot: dt.mainDot, hint: dt.mainColdHint,
+        pts: rec && rec.main, utilPct: dev.utilizationPct, w: 360, h: 88, now, replay: last.replay
+      });
 
       const engines = dev.engines || [], seen = new Set(engines.map(e => e.type));
       if (!last.replay && engineFilter &&
@@ -413,16 +523,36 @@
         let row = dt.engineRows.get(eng.type);
         if (!row) {
           const { svg, path } = sparkSvg('gpu-engine-spark', 92, 20), pct = el('span', 'gpu-engine-pct mono', '—');
-          const btn = el('button', 'gpu-engine-row', null, el('span', 'gpu-engine-lbl', translateEngine(eng.type)), svg, pct);
+          const barFill = el('span', 'gpu-engine-bar-fill');
+          const bar = el('div', 'gpu-engine-bar', null, barFill);
+          bar.hidden = true;
+          bar.setAttribute('aria-hidden', 'true');
+          const vizHost = el('div', 'gpu-engine-viz', null, svg, bar);
+          const btn = el('button', 'gpu-engine-row', null, el('span', 'gpu-engine-lbl', translateEngine(eng.type)), vizHost, pct);
           btn.addEventListener('click', () => { engineFilter = engineFilter === eng.type ? null : eng.type; if (last) renderDetail(last.gpu); });
-          dt.engineRows.set(eng.type, row = { btn, path, pct });
+          dt.engineRows.set(eng.type, row = { btn, svg, path, bar, barFill, pct });
           dt.engList.append(btn);
         }
         row.btn.disabled = last.replay || !isNum(eng.utilPct);
         row.btn.setAttribute('aria-pressed', String(!last.replay && engineFilter === eng.type));
         setText(row.pct, formatPct(eng.utilPct));
-        if (last.replay) row.path.removeAttribute('d');
-        else row.path.setAttribute('d', sparkD(rec && rec.engines.get(eng.type), 92, 20, now));
+        const engPts = rec && rec.engines.get(eng.type);
+        const engCount = last.replay ? 0 : validPointCount(engPts, now);
+        const showColdBar = !last.replay && isNum(eng.utilPct) && engCount < 2;
+        if (last.replay) {
+          row.path.removeAttribute('d');
+          row.svg.style.display = 'none';
+          row.bar.hidden = true;
+        } else if (showColdBar) {
+          row.path.setAttribute('d', sparkD(engPts, 92, 20, now));
+          row.svg.style.display = 'none';
+          row.bar.hidden = false;
+          row.barFill.style.transform = `scaleX(${Math.max(0, Math.min(1, eng.utilPct / 100))})`;
+        } else {
+          row.bar.hidden = true;
+          row.svg.style.display = '';
+          row.path.setAttribute('d', sparkD(engPts, 92, 20, now));
+        }
       }
 
       updateVram(dt.ded, dt.shr, dev);

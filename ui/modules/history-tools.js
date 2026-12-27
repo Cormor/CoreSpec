@@ -124,8 +124,19 @@
     return '◆ ' + (spikeNames[kind] || '负载') + '尖峰' + peak;
   }
 
+  function normalizeCreateTime(value) {
+    if (typeof value === 'string') return value.trim();
+    if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return String(value);
+    return '';
+  }
+
+  function instanceTime(value) {
+    const text = normalizeCreateTime(value);
+    return (typeof value === 'string' || Number.isSafeInteger(value)) && /^[1-9]\d*$/.test(text) ? text : '';
+  }
+
   // Capture a stable window on open. No timer, live listener or background index.
-  function bindReview(state, seek, format, announce, focusTimeline) {
+  function bindReview(state, seek, format, announce, focusTimeline, onLeaderSelect) {
     const get = id => document.getElementById(id);
     const panel = get('reviewDialog');
     const cursor = get('reviewCursor');
@@ -143,12 +154,15 @@
     const events = get('reviewEvents'), eventReading = get('reviewEventReading');
     const previous = get('reviewPrev'), next = get('reviewNext');
     const description = scope.textContent;
+    const leaderSelect = typeof onLeaderSelect === 'function' ? onLeaderSelect : onLeaderSelect?.onLeaderSelect;
     const series = [
       ['cpu', 'CPU 时间', 'cpu-p'], ['mem', '物理内存', 'mem-phys'],
       ['commit', '虚拟提交', 'mem-commit'], ['disk', '磁盘读写', 'disk-read'], ['net', '物理网络', 'net-up']
     ];
     let ticks, tracks, capturedUnit, baseline, leaders, episodes;
     let preceding, following;
+    let pinRequested = false;
+    let keepReviewPin = false;
     const header = panel.querySelector('header');
     const dragCtrl = header && window.CoreSpecPortal?.makeDraggable?.(panel, header, {
       isDialog: true,
@@ -157,10 +171,16 @@
     const dialog = new window.LixingComponents.Dialog(panel, {
       initialFocus: cursor,
       onClose() {
+        const shouldRelease = pinRequested && !keepReviewPin;
+        pinRequested = false;
+        keepReviewPin = false;
         dragCtrl?.reset();
         ticks = tracks = baseline = leaders = episodes = null;
         rows.replaceChildren();
         showObservation(null);
+        if (shouldRelease) {
+          window.CoreSpecBridge?.invoke?.('history.releaseReviewPin', {}).catch(() => {});
+        }
       }
     });
     if (dragCtrl) {
@@ -169,10 +189,25 @@
       });
     }
 
+    function canFollowLatest(index) {
+      const tick = ticks?.[index];
+      if (!tick || index !== ticks.length - 1 || tick.pressure || tick.hasSpike) return false;
+      if (state.backendPaused || state.streamState === 'REPLAY' || state.snapshot?.isReplay) return false;
+      const current = state.snapshot?.timeline;
+      const liveLastTs = current?.length ? current[current.length - 1].timestampMs : 0;
+      return liveLastTs === tick.timestampMs;
+    }
+
+    function updateGoLabel(index) {
+      if (!panel.open || !ticks || index < 0 || index >= ticks.length) return;
+      go.textContent = canFollowLatest(index) ? '查看最新' : '回看此刻';
+    }
+
     // One lookup for the frozen set, no round trips while scrubbing. It is
     // deliberately independent of live sorting and the selection in the table.
     async function loadLeaders(source) {
       const timestamps = source.map(tick => tick.timestampMs);
+      pinRequested = true;
       const reply = await window.CoreSpecBridge.invoke('history.leaders', { timestamps }).catch(() => null);
       if (source !== ticks) return;
       const data = reply?.ok && Array.isArray(reply.data) ? reply.data : null;
@@ -270,7 +305,7 @@
       if (baseline !== null) reference.textContent = '基准 ' + ticks[baseline].timeLabel + offset;
       const event = eventAt(index);
       cursor.setAttribute('aria-valuetext', [tick.timeLabel, event, observation.title, baseline === null ? '' : reference.textContent].filter(Boolean).join('，'));
-      go.textContent = index === ticks.length - 1 && !tick.pressure && !tick.hasSpike ? '查看最新' : '回看此刻';
+      go.textContent = canFollowLatest(index) ? '查看最新' : '回看此刻';
       status.textContent = '';
       rows.style.setProperty('--cursor', (100 * index / (ticks.length - 1)) + '%');
       for (const track of tracks) track.render(index);
@@ -313,6 +348,36 @@
         '<span class="review-leader"><b></b><small></small></span>';
       const [name, graph, value, comparison, button, leader] = row.children;
       const [process, details] = leader.children;
+      const leaderBtn = document.createElement('button');
+      leaderBtn.type = 'button';
+      leaderBtn.className = 'review-leader-btn';
+      let currentLeader = null;
+      leaderBtn.onclick = () => {
+        if (!currentLeader || !ticks) return;
+        const idx = cursor.valueAsNumber;
+        const chosen = ticks[idx];
+        if (!chosen) return;
+        const timestampMs = chosen.timestampMs;
+        const current = state.snapshot?.timeline || [];
+        const curIdx = current.findIndex(tick => tick.timestampMs === timestampMs);
+        const offset = curIdx < 0
+          ? Math.max(1, ticks.length - 1 - idx)
+          : Math.max(1, current.length - 1 - curIdx);
+        const target = { ...currentLeader };
+        keepReviewPin = true;
+        dialog.close();
+        if (typeof leaderSelect === 'function') {
+          leaderSelect({
+            timestampMs,
+            offset,
+            metric: key,
+            leader: target
+          });
+        } else {
+          focusTimeline(false);
+          seek(offset, timestampMs);
+        }
+      };
       const dot = graph.querySelector('i');
       name.textContent = label;
       graph.querySelector('path').setAttribute('d', path);
@@ -341,13 +406,43 @@
         const frame = leaders?.[i];
         const item = frame?.timestampMs === ticks[i].timestampMs ? frame?.[key] : null;
         if (item?.name && item.pid > 0 && Number.isFinite(item.value) && item.value > 0) {
+          const valText = leaderValue(key, item.value);
+          const ct = instanceTime(item.createTime);
           process.textContent = item.name;
-          details.textContent = 'PID ' + item.pid + ' · ' + leaderValue(key, item.value);
-          leader.title = item.name + ' · ' + details.textContent;
+          details.textContent = 'PID ' + item.pid + ' · ' + valText;
+          if (ct) {
+            currentLeader = {
+              pid: item.pid,
+              createTime: ct,
+              name: item.name,
+              value: item.value,
+              key: item.pid + ':' + ct,
+              metric: key
+            };
+            leaderBtn.dataset.pid = String(item.pid);
+            leaderBtn.dataset.createTime = ct;
+            leaderBtn.title = item.name + ' · PID ' + item.pid + ' · ' + valText + ' · 点击定格此刻并在进程表定位';
+            leaderBtn.setAttribute('aria-label', item.name + '，PID ' + item.pid + '，' + valText + '，定格此刻并在进程表中定位');
+            leader.title = '';
+            if (leaderBtn.parentNode !== leader) {
+              leaderBtn.replaceChildren(process, details);
+              leader.replaceChildren(leaderBtn);
+            }
+          } else {
+            currentLeader = null;
+            leader.title = item.name + ' · ' + details.textContent;
+            if (process.parentNode !== leader) {
+              leader.replaceChildren(process, details);
+            }
+          }
         } else {
+          currentLeader = null;
           process.textContent = leaders ? '—' : '…';
           details.textContent = '';
           leader.title = leaders ? '未留存有效读数' : '正在读取同期进程';
+          if (process.parentNode !== leader) {
+            leader.replaceChildren(process, details);
+          }
         }
       }
       function render(i) {
@@ -370,7 +465,10 @@
       const index = timestampMs ? list.findIndex(tick => tick.timestampMs === timestampMs)
         : Math.max(0, list.length - 1 - state.replayOffsetSec);
       if (index < 0) return announce('该时刻已移出回顾范围。', 'info');
-      if (dialog.opened) dialog.close();
+      if (dialog.opened) {
+        keepReviewPin = true;
+        dialog.close();
+      }
       ticks = list.map(tick => tick.timeLabel ? tick : { ...tick, timeLabel: timeLabel(tick) });
       episodes = episodesOf(ticks);
       events.hidden = !episodes.length;
@@ -417,12 +515,14 @@
       cursor.focus({ preventScroll: true });
     };
     go.onclick = () => {
-      const chosen = ticks[cursor.valueAsNumber];
+      const idx = cursor.valueAsNumber;
+      const chosen = ticks[idx];
       const timestamp = chosen.timestampMs;
       const current = state.snapshot?.timeline || [];
       const index = current.findIndex(tick => tick.timestampMs === timestamp);
-      const follow = cursor.valueAsNumber === ticks.length - 1 && !chosen.pressure && !chosen.hasSpike;
-      const offset = follow ? 0 : index < 0 ? Math.max(1, ticks.length - 1 - cursor.valueAsNumber) : current.length - 1 - index;
+      const follow = canFollowLatest(idx);
+      const offset = follow ? 0 : index < 0 ? Math.max(1, ticks.length - 1 - idx) : (timestamp ? current.length - 1 - index : Math.max(1, current.length - 1 - index));
+      keepReviewPin = !follow;
       dialog.close();
       focusTimeline(follow);
       seek(offset, follow ? 0 : timestamp);
@@ -445,6 +545,7 @@
       }
     };
     open.close = () => dialog.close();
+    open.refreshAction = () => updateGoLabel(cursor.valueAsNumber);
     return open;
   }
 
@@ -529,7 +630,7 @@
     return refresh;
   }
 
-  function bind(state, seek, formatRate, announce, focusTimeline, getBounds) {
+  function bind(state, seek, formatRate, announce, focusTimeline, getBounds, onLeaderSelect) {
     const canvas = document.getElementById('timelineCanvas');
     const button = document.getElementById('historyPeak');
     const number = button.querySelector('strong');
@@ -539,11 +640,12 @@
       if (metric === 'disk') return window.CoreSpecViz.diskRateLabel(value);
       return value.toFixed(1) + '%';
     };
-    const open = bindReview(state, seek, format, announce, focusTimeline);
+    const open = bindReview(state, seek, format, announce, focusTimeline, onLeaderSelect);
     const disk = bindScope(document.getElementById('canvasDiskScope'), 'disk', state, getBounds, open, format, announce);
     const net = bindScope(document.getElementById('canvasNetSpec'), 'net', state, getBounds, open, format, announce);
     let last;
     function update() {
+      open.refreshAction();
       const list = ticks();
       const metric = state.timelineMetric;
       if (last && last.list === list && last.metric === metric && last.offset === state.replayOffsetSec &&

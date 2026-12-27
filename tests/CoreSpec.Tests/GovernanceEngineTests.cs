@@ -34,8 +34,11 @@ public sealed partial class GovernanceEngineTests : IDisposable
         public Action? BeforeWrite;
         public readonly Dictionary<uint, string> Codes = new();
         public readonly HashSet<string> DeniedActions = new();
+        public readonly Dictionary<(uint Pid, long Ct), (uint ParentPid, long CreateTime)> Parents = new();
         public (long CreateTime, string Path)? NewProcess;
         public (long CreateTime, string Path)? TryIdentifyNewProcess(uint pid) => NewProcess;
+        public (uint ParentPid, long CreateTime)? TryGetParentProcess(uint pid, long expectedCreateTime) =>
+            Parents.TryGetValue((pid, expectedCreateTime), out var parent) ? parent : null;
         public uint GetForegroundProcessId() => ForegroundPid;
         public bool HasExited(uint pid, long ct) => Exited.Contains(pid);
         public string TryQueryVerifiedExePath(uint pid, long ct) => Path;
@@ -846,5 +849,84 @@ public sealed partial class GovernanceEngineTests : IDisposable
         var cfgSoft = new GovernanceConfig { MasterEnabled = true, Rules = { Rule("mg") with { AffinityMask = null, AffinityGroup = null, CpuSetMode = "custom", CpuSetIds = new() { 200u, 263u } } } };
         eng2.ReloadConfig(cfgSoft);
         Assert.Equal(0x8000000000000001UL, os2.States[(101, 42)].AffinityMask); // Restored to real SystemAffinityMask
+    }
+
+    [Fact]
+    public void ProcessAffinityUpdated_SyncsAlwaysFoldRecalibrateLimiterAndDetachedRollback_AndRemovesFromP0Filter()
+    {
+        var updates = new List<(uint Pid, long Ct, ulong Mask)>();
+        Engine.ProcessAffinityUpdated += (pid, ct, mask) => updates.Add((pid, ct, mask));
+
+        // 1. Always hard-affinity apply: 0x3 (P0+E0) -> 0x2 (E0 only)
+        _os.States[(101, 42)] = new(NORMAL_PRIORITY_CLASS, 0x3UL, Array.Empty<uint>(), IoPriority: 2, SystemAffinityMask: 0x3UL);
+        _config.RecalibrateAffinity = true;
+        _config.Rules.Add(Rule("e-lock") with { AffinityMask = 0x2UL });
+        Engine.ReloadConfig(_config);
+        Frame(1000, rows: new[] { Row() with { AffinityMask = 0x3UL, CpuPct = 5.0 } });
+        Assert.Contains((101u, 42L, 0x2UL), updates);
+
+        // Verify ProcessProjectionStabilizer P0 filter immediately excludes the process once updated mask 0x2 is applied
+        var filterTopo = new CpuTopology("fake-pe", 2, 2, true, 1, 1, 3, new[]
+        {
+            new CoreTopologyInfo(0, 0, 1, CoreClusterType.Performance, "P0", 3000, 11, Group: 0, LogicalProcessorIndex: 0),
+            new CoreTopologyInfo(1, 1, 0, CoreClusterType.Efficiency, "E0", 2000, 22, Group: 0, LogicalProcessorIndex: 1)
+        });
+        Assert.True(filterTopo.AffinityFilterSupported);
+        var stabilizer = new ProcessProjectionStabilizer(() => _now, filterTopo);
+        var p0Filter = new TelemetryViewFilter { ActiveView = "overview", CoreFilterIndex = 0, MaxRows = 50 }.ToSnapshot();
+        var (beforeSync, _) = stabilizer.Project(new[] { Row() with { AffinityMask = 0x3UL, CpuPct = 5.0 } }, p0Filter);
+        Assert.Single(beforeSync);
+        var (afterSync, _) = stabilizer.Project(new[] { Row() with { AffinityMask = 0x2UL, CpuPct = 5.0 } }, p0Filter);
+        Assert.Empty(afterSync);
+        var e0Filter = new TelemetryViewFilter { ActiveView = "overview", CoreFilterIndex = 1, MaxRows = 50 }.ToSnapshot();
+        var (onE0, _) = stabilizer.Project(new[] { Row() with { AffinityMask = 0x2UL, CpuPct = 5.0 } }, e0Filter);
+        Assert.Single(onE0);
+
+        // 2. Recalibrate detects external drift back to 0x3 and re-pins to 0x2 -> emits update
+        updates.Clear();
+        Frame(1000); // Arm CalibrateAfter = _now + 60000
+        _os.States[(101, 42)] = _os.States[(101, 42)] with { AffinityMask = 0x3UL };
+        Frame(61000);
+        Assert.Equal(0x2UL, _os.States[(101, 42)].AffinityMask);
+        Assert.Contains((101u, 42L, 0x2UL), updates);
+
+        // 3. ReloadConfig no-op fold (process already at 0x2) still emits verified mask so stale cache heals
+        updates.Clear();
+        Engine.ReloadConfig(_config);
+        Frame(1000);
+        Assert.Contains((101u, 42L, 0x2UL), updates);
+
+        // 4. Detached permanent rule rollback restores SystemAffinityMask (0x3) and emits update
+        updates.Clear();
+        _config.Rules.Clear();
+        Engine.ReloadConfig(_config);
+        Assert.Equal(0x3UL, _os.States[(101, 42)].AffinityMask);
+        Assert.Contains((101u, 42L, 0x3UL), updates);
+
+        // 5. CpuLimiter temporary affinity reduce & restore both emit updated masks
+        updates.Clear();
+        _config.CpuLimiterRules.Add(new CpuLimiterRule
+        {
+            Id = "lim-aff",
+            Pattern = Name,
+            MatchMode = "name",
+            Enabled = true,
+            CpuThresholdPct = 10,
+            TriggerSeconds = 1,
+            TargetMode = "reduce_cores",
+            ReduceCoresBy = 1,
+            RestrictSeconds = 2,
+            CooldownSeconds = 5
+        });
+        Engine.ReloadConfig(_config);
+        Frame(1000, rows: new[] { Row() with { CpuPct = 40 } });
+        Frame(1500, rows: new[] { Row() with { CpuPct = 40 } });
+        Assert.Equal(0x2UL, _os.States[(101, 42)].AffinityMask);
+        Assert.Contains((101u, 42L, 0x2UL), updates);
+
+        updates.Clear();
+        Frame(2500, rows: new[] { Row() with { CpuPct = 5 } });
+        Assert.Equal(0x3UL, _os.States[(101, 42)].AffinityMask);
+        Assert.Contains((101u, 42L, 0x3UL), updates);
     }
 }

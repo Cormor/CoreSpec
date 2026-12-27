@@ -35,6 +35,9 @@ public sealed class SystemTelemetryEngine : IDisposable
     private readonly StorageTemperatureReader _storageTemp = new();
     private readonly CpuThermalBridgeReader _cpuThermal = new();
     private readonly object _hwSyncLock = new();
+    private int _hwCleanupInFlight;
+    private int _hwCleanupDispatchedCount;
+    internal int HwCleanupTimeoutMsForTest = 1500;
     private readonly DriveCapacityCache _driveCapacity;
     private volatile DiskDetails _diskDetails = DiskDetails.Empty;
     private volatile CpuThermalSnapshot _cachedCpuThermal = CpuThermalSnapshot.Unavailable;
@@ -82,6 +85,12 @@ public sealed class SystemTelemetryEngine : IDisposable
     private int _ringHead;
     private int _ringCount;
     private long _timelineVersion;
+    // Two-tier bounded replay frame pinning (<= 60 immutable HistoryFrame refs, zero deep copy)
+    private Dictionary<long, HistoryFrame>? _reviewWindowFrames;
+    private List<HistoryTickSummary>? _reviewWindowTimeline;
+    private Dictionary<long, HistoryFrame>? _pinnedReplayWindowFrames;
+    private List<HistoryTickSummary>? _pinnedReplayTimeline;
+    private HistoryFrame? _pinnedReplayFrame;
     private readonly List<SpikeEvent> _spikes = new(MaxSpikes);
     private readonly TrayObservationSampler _trayObservations = new();
     private bool _followUpEnabled = true;
@@ -253,7 +262,9 @@ public sealed class SystemTelemetryEngine : IDisposable
     private long _prevTimestampTicks;
     private int _tickCounter;
     private readonly uint _hostPid = (uint)Environment.ProcessId;
+    private readonly uint _selfSessionId = QuerySelfSessionId();
     private volatile WebViewRegistration _browser = new(0);
+    private Dictionary<uint, long>? _ownedSnapshotTree;
     private int _browserExitPending;
     private long _lastIdleCompactionTick;
     private volatile bool _tier1Active;
@@ -299,6 +310,7 @@ public sealed class SystemTelemetryEngine : IDisposable
     public event Action<uint>? OwnedWebViewBrowserPidChanged;
 
     public CpuTopology Topology => _topology;
+    public uint SelfSessionId => _selfSessionId;
     public bool IsElevated => _etw.IsElevated;
     public int SampleIntervalMs => _sampleIntervalMs;
     public string PerProcessNetStatus => _etw.Status;
@@ -308,6 +320,10 @@ public sealed class SystemTelemetryEngine : IDisposable
     public long GpuSampledFrames => _gpuSampler.SampledFrames;
     public GpuTelemetry LatestGpu => _gpuSampler.Latest;
     public NvmlProcessIdentity NvmlWorker => _gpuSampler.NvmlWorker;
+    public uint OwnedWebViewBrowserPid => _browser.Pid;
+    internal object HwSyncLockForTest => _hwSyncLock;
+    internal int HwCleanupInFlightForTest => Volatile.Read(ref _hwCleanupInFlight);
+    internal int HwCleanupDispatchedCountForTest => Volatile.Read(ref _hwCleanupDispatchedCount);
     public Task<bool> WaitForGpuResourcesReleasedAsync(int timeoutMs = 3000) => _gpuSampler.WaitForResourcesReleasedAsync(timeoutMs);
     internal bool IsTier1BuffersTrimmedForTest => Volatile.Read(ref _tier1BuffersTrimmed) == 1;
     internal bool IsUiBuffersTrimmedForTest => Volatile.Read(ref _uiBuffersTrimmed) == 1;
@@ -354,12 +370,17 @@ public sealed class SystemTelemetryEngine : IDisposable
         if (active) RequestImmediateConnectionRefresh();
     }
 
-    public SystemTelemetryEngine() : this(null) { }
+    public SystemTelemetryEngine() : this(null, null) { }
 
-    public SystemTelemetryEngine(Func<CancellationToken, INvmlSource?>? openNvml)
-        : this(openNvml, new DriveCapacityCache()) { }
+    public SystemTelemetryEngine(
+        Func<CancellationToken, INvmlSource?>? openNvml,
+        EtwNetworkTraceCollector? etwCollector = null)
+        : this(openNvml, new DriveCapacityCache(), etwCollector) { }
 
-    internal SystemTelemetryEngine(Func<CancellationToken, INvmlSource?>? openNvml, DriveCapacityCache driveCapacity)
+    internal SystemTelemetryEngine(
+        Func<CancellationToken, INvmlSource?>? openNvml,
+        DriveCapacityCache driveCapacity,
+        EtwNetworkTraceCollector? etwCollector = null)
     {
         _driveCapacity = driveCapacity;
         _topology = CpuTopologyDetector.Detect(out _cpuGroups);
@@ -371,7 +392,7 @@ public sealed class SystemTelemetryEngine : IDisposable
         _sensors.DiskClock.Start(Environment.TickCount64, 1000, coldStart: true);
         _net = new NetworkTelemetryCollector();
         _meta = new ProcessMetadataCache();
-        _etw = new EtwNetworkTraceCollector();
+        _etw = etwCollector ?? new EtwNetworkTraceCollector();
         _stabilizer = new ProcessProjectionStabilizer(topology: _topology);
         _gpuSampler = new GpuTelemetrySampler(() => _latestAllProcesses, null, openNvml);
 
@@ -989,6 +1010,30 @@ public sealed class SystemTelemetryEngine : IDisposable
         if (_tier1Active || _flyoutVisible) SignalWake();
     }
 
+    private static uint QuerySelfSessionId() =>
+        Kernel32Api.ProcessIdToSessionId((uint)Environment.ProcessId, out uint sessionId) ? sessionId : 0u;
+
+    public void ReleaseReviewPin()
+    {
+        lock (_stateLock)
+        {
+            _reviewWindowFrames = null;
+            _reviewWindowTimeline = null;
+        }
+    }
+
+    public void ClearReplayPin()
+    {
+        lock (_stateLock)
+        {
+            _pinnedReplayWindowFrames = null;
+            _pinnedReplayTimeline = null;
+            _pinnedReplayFrame = null;
+            _reviewWindowFrames = null;
+            _reviewWindowTimeline = null;
+        }
+    }
+
     public void SetOwnedWebViewBrowserPid(uint pid)
     {
         lock (_stateLock)
@@ -1005,17 +1050,80 @@ public sealed class SystemTelemetryEngine : IDisposable
                 _latestAllProcesses = rows;
             }
             _browser = registration;
+            _ownedSnapshotTree = null;
             Interlocked.Exchange(ref _browserExitPending, pid == 0 ? 1 : 0);
         }
         try { OwnedWebViewBrowserPidChanged?.Invoke(pid); } catch { }
+    }
+
+    public IReadOnlyList<(uint Pid, long CreateTime)> SetOwnedWebViewBrowserPidAndSnapshotTree(uint pid)
+    {
+        if (pid == 0)
+        {
+            SetOwnedWebViewBrowserPid(0);
+            return Array.Empty<(uint, long)>();
+        }
+
+        var rawSnapshot = new List<RawProcessRecord>(512);
+        if (!_disposed)
+        {
+            try { _ntReader.ReadAllProcesses(rawSnapshot, out _); }
+            catch { rawSnapshot.Clear(); }
+        }
+
+        var registration = new WebViewRegistration(pid);
+        var treeIndex = new OwnedProcessIndex();
+        var ownedSet = treeIndex.Refresh(rawSnapshot, _hostPid, registration);
+
+        var ownedEntries = new List<(uint Pid, long CreateTime)>(Math.Max(4, ownedSet.Count));
+        var snapTree = new Dictionary<uint, long>(Math.Max(4, ownedSet.Count));
+        for (int i = 0; i < rawSnapshot.Count; i++)
+        {
+            var r = rawSnapshot[i];
+            if (r.Pid == 0 || r.Pid == _hostPid || !ownedSet.Contains(r.Pid)) continue;
+            if (r.CreateTime > 0)
+            {
+                ownedEntries.Add((r.Pid, r.CreateTime));
+                snapTree[r.Pid] = r.CreateTime;
+            }
+            else
+            {
+                snapTree.TryAdd(r.Pid, 0);
+            }
+        }
+        snapTree.TryAdd(pid, 0);
+
+        lock (_stateLock)
+        {
+            var rows = OwnedProcessIndex.Adopt(_latestAllProcesses, _hostPid, registration);
+            if (!ReferenceEquals(rows, _latestAllProcesses))
+            {
+                if (_latestFrame is { } frame && ReferenceEquals(frame.AllProcesses, _latestAllProcesses))
+                    _latestFrame = frame with { AllProcesses = rows };
+                _latestAllProcesses = rows;
+            }
+            _browser = registration;
+            _ownedSnapshotTree = snapTree;
+            Interlocked.Exchange(ref _browserExitPending, 0);
+        }
+        try { OwnedWebViewBrowserPidChanged?.Invoke(pid); } catch { }
+        return ownedEntries;
     }
 
     public IReadOnlySet<uint> GetOwnedProcessIds()
     {
         WebViewRegistration browser;
         IReadOnlyList<ProcessEntry> rows;
-        lock (_stateLock) { browser = _browser; rows = _latestAllProcesses; }
-        return OwnedProcessIndex.ControlIds(rows, _hostPid, browser, NvmlWorker.Pid);
+        Dictionary<uint, long>? snapTree;
+        lock (_stateLock) { browser = _browser; rows = _latestAllProcesses; snapTree = _ownedSnapshotTree; }
+        var ids = OwnedProcessIndex.ControlIds(rows, _hostPid, browser, NvmlWorker.Pid);
+        if (snapTree is { Count: > 0 })
+        {
+            var merged = new HashSet<uint>(ids);
+            foreach (uint ownedPid in snapTree.Keys) merged.Add(ownedPid);
+            return merged;
+        }
+        return ids;
     }
 
     public void SetPaused(bool paused)
@@ -1137,21 +1245,35 @@ public sealed class SystemTelemetryEngine : IDisposable
             if (lockTaken) Monitor.Exit(_hwSyncLock);
         }
 
+        if (Interlocked.CompareExchange(ref _hwCleanupInFlight, 1, 0) != 0)
+            return;
+
+        Interlocked.Increment(ref _hwCleanupDispatchedCount);
+        int timeoutMs = Volatile.Read(ref HwCleanupTimeoutMsForTest);
         _ = Task.Run(() =>
         {
+            bool bgLockTaken = false;
             try
             {
-                lock (_hwSyncLock)
+                Monitor.TryEnter(_hwSyncLock, timeoutMs, ref bgLockTaken);
+                if (!bgLockTaken)
                 {
-                    if (!_hardwareViewActive || _disposed)
-                    {
-                        _storageTemp.ClearCache();
-                        _cpuThermal.Reset();
-                    }
+                    Trace.TraceWarning("TelemetryEngine.CleanupHardwareResourcesNonBlocking: timed out waiting for _hwSyncLock ({0}ms); skipping deferred cleanup.", timeoutMs);
+                    return;
+                }
+                if (!_hardwareViewActive || _disposed)
+                {
+                    _storageTemp.ClearCache();
+                    _cpuThermal.Reset();
                 }
             }
             catch
             {
+            }
+            finally
+            {
+                if (bgLockTaken) Monitor.Exit(_hwSyncLock);
+                Interlocked.Exchange(ref _hwCleanupInFlight, 0);
             }
         });
     }
@@ -2363,9 +2485,10 @@ public sealed class SystemTelemetryEngine : IDisposable
                     NetTotalBytesSec: netTotalRounded,
                     NetLoopbackBytesSec: netLoopRounded,
                     RowState: "normal",
-                    AffinityMask: meta?.AffinityMask ?? 0,
+                    AffinityMask: meta is { AffinityMask: > 0 } ? meta.AffinityMask : _meta.TryGetKnownAffinityMask(raw.Pid, raw.CreateTime),
                     SparkPeak: Math.Round(histRing?.PeakCpu() ?? 0, 2, MidpointRounding.AwayFromZero),
-                    RatesPending: !havePrevious);
+                    RatesPending: !havePrevious,
+                    SessionId: raw.SessionId);
 
                 allEntries.Add(entry);
 
@@ -2482,6 +2605,8 @@ public sealed class SystemTelemetryEngine : IDisposable
             }
             if (complete && (!respectPaused || !_paused) && _history.IsCurrent(swStart))
             {
+                if (ReferenceEquals(browserAtStart, _browser))
+                    _ownedSnapshotTree = null;
                 _latestFrame = _hardwareViewActive
                     ? captured
                     : captured with
@@ -2791,24 +2916,107 @@ public sealed class SystemTelemetryEngine : IDisposable
             timeline = BuildTimelineLocked();
             spikesCopy = _spikes.ToList();
             timelineVersion = _timelineVersion;
-            if (replayOffsetSec > 0 && _ringCount > 1)
+            bool wantsReplay = replayOffsetSec > 0 || replayTimestampMs > 0;
+            if (!wantsReplay)
             {
-                int offset = Math.Clamp(replayOffsetSec, 1, _ringCount - 1);
-                // A tick can move while the selection crosses WebView2. Never substitute
-                // a nearby tick if the selected timestamp has already rotated out.
-                if (replayTimestampMs > 0 && timeline[_ringCount - 1 - offset].TimestampMs != replayTimestampMs)
+                _pinnedReplayWindowFrames = null;
+                _pinnedReplayTimeline = null;
+                _pinnedReplayFrame = null;
+            }
+            else if (_ringCount > 1 || _pinnedReplayFrame != null || _reviewWindowFrames != null ||
+                     (replayTimestampMs > 0 && _ringCount > 0))
+            {
+                static int FindTimelineOffset(List<HistoryTickSummary> tl, long ts)
                 {
-                    // A timestamped event may still be the last committed tick
-                    // (paused, or before the next tick). It is not a live frame.
-                    offset = 0;
-                    while (offset < _ringCount && timeline[_ringCount - 1 - offset].TimestampMs != replayTimestampMs)
-                        offset++;
+                    for (int i = tl.Count - 1; i >= 0; i--)
+                    {
+                        if (tl[i].TimestampMs == ts) return tl.Count - 1 - i;
+                    }
+                    return -1;
                 }
-                if (offset < _ringCount)
+
+                // Tier 1: pinned replay window (keeps frame & arrow navigation stable regardless of live ring turnover)
+                if (_pinnedReplayWindowFrames != null && _pinnedReplayTimeline is { Count: > 0 } pinnedTl)
                 {
-                    int idx = (_ringHead - 1 - offset + HistoryCapacity) % HistoryCapacity;
-                    replayFrame = _ring[idx];
-                    replayOffsetSec = offset;
+                    if (replayTimestampMs > 0)
+                    {
+                        if (_pinnedReplayWindowFrames.TryGetValue(replayTimestampMs, out var pinnedHit))
+                        {
+                            replayFrame = pinnedHit;
+                            _pinnedReplayFrame = pinnedHit;
+                            timeline = pinnedTl;
+                            int off = FindTimelineOffset(pinnedTl, replayTimestampMs);
+                            replayOffsetSec = off >= 0 ? off : 0;
+                        }
+                    }
+                    else if (replayOffsetSec > 0 && pinnedTl.Count > 1)
+                    {
+                        int off = Math.Clamp(replayOffsetSec, 1, pinnedTl.Count - 1);
+                        long ts = pinnedTl[pinnedTl.Count - 1 - off].TimestampMs;
+                        if (_pinnedReplayWindowFrames.TryGetValue(ts, out var pinnedHit))
+                        {
+                            replayFrame = pinnedHit;
+                            _pinnedReplayFrame = pinnedHit;
+                            timeline = pinnedTl;
+                            replayOffsetSec = off;
+                        }
+                    }
+                }
+
+                // Tier 2: live ring (captures a bounded <=60-frame immutable reference window on first hit)
+                if (replayFrame == null && _ringCount > 0 && (replayTimestampMs > 0 || _ringCount > 1))
+                {
+                    int hitOffset = -1;
+                    if (replayTimestampMs > 0)
+                    {
+                        if (replayOffsetSec > 0 && replayOffsetSec < _ringCount &&
+                            timeline[_ringCount - 1 - replayOffsetSec].TimestampMs == replayTimestampMs)
+                        {
+                            hitOffset = replayOffsetSec;
+                        }
+                        else
+                        {
+                            hitOffset = FindTimelineOffset(timeline, replayTimestampMs);
+                        }
+                    }
+                    else if (replayOffsetSec > 0 && _ringCount > 1)
+                    {
+                        hitOffset = Math.Clamp(replayOffsetSec, 1, _ringCount - 1);
+                    }
+
+                    if (hitOffset >= 0 && hitOffset < _ringCount)
+                    {
+                        int idx = (_ringHead - 1 - hitOffset + HistoryCapacity) % HistoryCapacity;
+                        if (_ring[idx] is { } ringHit)
+                        {
+                            var snapMap = new Dictionary<long, HistoryFrame>(_ringCount);
+                            int start = (_ringHead - _ringCount + HistoryCapacity) % HistoryCapacity;
+                            for (int i = 0; i < _ringCount; i++)
+                            {
+                                var rf = _ring[(start + i) % HistoryCapacity];
+                                if (rf != null) snapMap[rf.Summary.TimestampMs] = rf;
+                            }
+                            _pinnedReplayWindowFrames = snapMap;
+                            _pinnedReplayTimeline = timeline;
+                            _pinnedReplayFrame = ringHit;
+                            replayFrame = ringHit;
+                            replayOffsetSec = hitOffset;
+                        }
+                    }
+                }
+
+                // Tier 3: review dialog window (promotes to pinned replay window if target already rotated out of live ring)
+                if (replayFrame == null && replayTimestampMs > 0 &&
+                    _reviewWindowFrames != null && _reviewWindowTimeline is { Count: > 0 } revTl &&
+                    _reviewWindowFrames.TryGetValue(replayTimestampMs, out var revHit))
+                {
+                    _pinnedReplayWindowFrames = _reviewWindowFrames;
+                    _pinnedReplayTimeline = revTl;
+                    _pinnedReplayFrame = revHit;
+                    replayFrame = revHit;
+                    timeline = revTl;
+                    int off = FindTimelineOffset(revTl, replayTimestampMs);
+                    replayOffsetSec = off >= 0 ? off : 0;
                 }
             }
         }
@@ -2864,6 +3072,28 @@ public sealed class SystemTelemetryEngine : IDisposable
             var historicalSelection = string.IsNullOrEmpty(filter.SelectedKey) ? null :
                 histProcsRaw.FirstOrDefault(p => p.Pid != 0 && p.CreateTime > 0 &&
                     string.Equals(p.Key, filter.SelectedKey, StringComparison.Ordinal));
+            bool? selectedLiveAlive = null;
+            if (historicalSelection != null)
+            {
+                lock (_stateLock)
+                {
+                    var liveProcs = _latestFrame?.AllProcesses;
+                    bool alive = false;
+                    if (liveProcs is { Count: > 0 })
+                    {
+                        for (int i = 0; i < liveProcs.Count; i++)
+                        {
+                            var lp = liveProcs[i];
+                            if (lp.Pid == historicalSelection.Pid && lp.CreateTime == historicalSelection.CreateTime)
+                            {
+                                alive = true;
+                                break;
+                            }
+                        }
+                    }
+                    selectedLiveAlive = alive;
+                }
+            }
             // True 60s historical Disk & Network summaries (NEVER reuse LIVE Disk/Network!)
             var histDisk = replayFrame.DiskSummary ?? new DiskTelemetry(
                 TotalReadMbSec: replayFrame.Summary.DiskReadMbSec,
@@ -2936,7 +3166,9 @@ public sealed class SystemTelemetryEngine : IDisposable
                 TimelineVersion: timelineVersion,
                 ResponsivenessPct: replayFrame.Summary.ResponsivenessPct,
                 ResponsivenessP95Ms: recorded.P95,
-                Governance: recorded.Governance);
+                Governance: recorded.Governance,
+                SelectedLiveAlive: selectedLiveAlive,
+                SelfSessionId: _selfSessionId);
         }
 
         if (frame == null)
@@ -3017,7 +3249,8 @@ public sealed class SystemTelemetryEngine : IDisposable
             TimelineVersion: timelineVersion,
             ResponsivenessPct: responsiveness.ResponsivenessPct,
             ResponsivenessP95Ms: responsiveness.P95LatencyMs,
-            Governance: ReadGovernanceSummary());
+            Governance: ReadGovernanceSummary(),
+            SelfSessionId: _selfSessionId);
     }
 
     private static readonly TailSummary EmptyPageTail = new(0, 0, 0, 0, 0, 0, 0);
@@ -3179,7 +3412,8 @@ public sealed class SystemTelemetryEngine : IDisposable
         FullCapturedFrame? frame;
         WebViewRegistration browser;
         IReadOnlyList<ProcessEntry> rows;
-        lock (_stateLock) { frame = _latestFrame; browser = _browser; rows = _latestAllProcesses; }
+        Dictionary<uint, long>? snapTree;
+        lock (_stateLock) { frame = _latestFrame; browser = _browser; rows = _latestAllProcesses; snapTree = _ownedSnapshotTree; }
 
         var match = frame?.AllProcesses.FirstOrDefault(p => p.Pid == pid && (createTime == 0 || p.CreateTime == createTime));
         string name = match?.Name ?? $"PID {pid}";
@@ -3191,19 +3425,23 @@ public sealed class SystemTelemetryEngine : IDisposable
         // A tray-only frame may have no process list. The last complete
         // scan can still establish ownership, never a fresh L0 clearance.
         bool knownOwner = pid == _hostPid || NvmlWorker.Matches(pid, ct) || browser.Matches(pid, ct) ||
+            (snapTree != null && snapTree.TryGetValue(pid, out long snapCt) && (snapCt <= 0 || ct <= 0 || snapCt == ct)) ||
             (ct > 0 && !ReferenceEquals(frame?.AllProcesses, rows) &&
              rows.Any(p => p.Pid == pid && p.CreateTime == ct && p.IsSelfOrOwned));
         bool? owned = knownOwner ? true : match?.IsSelfOrOwned;
 
         var conns = _net.GetProcessConnections(pid, ct);
-        var detail = _meta.InspectProcessDetail(pid, ct, name, match?.RiskLevel, suspended, conns, _topology, owned);
+        var detail = _meta.InspectProcessDetail(pid, ct, name, match?.RiskLevel, suspended, conns, _topology, owned, match?.SessionId);
+        if (detail.ReadReason == "ok" && detail.AffinityMask != 0 && ct > 0)
+            UpdateCachedProcessAffinity(pid, ct, detail.AffinityMask);
         if (owned == true || ReferenceEquals(browser, _browser)) return detail;
 
         // The on-demand query may have straddled late WebView registration.
         // Only strengthen protection, and only for the exact lifetime.
-        lock (_stateLock) { browser = _browser; rows = _latestAllProcesses; }
-        if (browser.Matches(pid, ct) || (ct > 0 && rows.Any(p =>
-                p.Pid == pid && p.CreateTime == ct && p.IsSelfOrOwned)))
+        lock (_stateLock) { browser = _browser; rows = _latestAllProcesses; snapTree = _ownedSnapshotTree; }
+        if (browser.Matches(pid, ct) ||
+            (snapTree != null && snapTree.TryGetValue(pid, out long snapCt2) && (snapCt2 <= 0 || ct <= 0 || snapCt2 == ct)) ||
+            (ct > 0 && rows.Any(p => p.Pid == pid && p.CreateTime == ct && p.IsSelfOrOwned)))
             return detail with { IsSelfOrOwned = true, RiskLevel = "L3" };
         return detail;
     }
@@ -3387,28 +3625,32 @@ public sealed class SystemTelemetryEngine : IDisposable
             Volatile.Write(ref _lastCpuTempTickMs, nowTickMs);
             _ = Task.Run(() =>
             {
+                bool cpuLockTaken = false;
                 try
                 {
-                    lock (_hwSyncLock)
+                    Monitor.TryEnter(_hwSyncLock, 1500, ref cpuLockTaken);
+                    if (!cpuLockTaken)
                     {
-                        if (_paused) return;
-                        if (_disposed || !_hardwareViewActive)
+                        Trace.TraceWarning("TelemetryEngine.CpuTempRefresh: timed out waiting for _hwSyncLock (1500ms); skipping CPU temp refresh.");
+                        return;
+                    }
+                    if (_paused) return;
+                    if (_disposed || !_hardwareViewActive)
+                    {
+                        _cpuThermal.Reset();
+                        return;
+                    }
+                    var cpuSnap = _cpuThermal.Sample(forceRefresh: false);
+                    lock (_stateLock)
+                    {
+                        if (!_disposed && !_paused && _hardwareViewActive)
                         {
-                            _cpuThermal.Reset();
-                            return;
+                            _cachedCpuThermal = cpuSnap;
                         }
-                        var cpuSnap = _cpuThermal.Sample(forceRefresh: false);
-                        lock (_stateLock)
-                        {
-                            if (!_disposed && !_paused && _hardwareViewActive)
-                            {
-                                _cachedCpuThermal = cpuSnap;
-                            }
-                        }
-                        if (_disposed || !_hardwareViewActive)
-                        {
-                            _cpuThermal.Reset();
-                        }
+                    }
+                    if (_disposed || !_hardwareViewActive)
+                    {
+                        _cpuThermal.Reset();
                     }
                 }
                 catch
@@ -3416,6 +3658,7 @@ public sealed class SystemTelemetryEngine : IDisposable
                 }
                 finally
                 {
+                    if (cpuLockTaken) Monitor.Exit(_hwSyncLock);
                     Interlocked.Exchange(ref _cpuTempRefreshRunning, 0);
                 }
             });
@@ -4255,8 +4498,30 @@ public sealed class SystemTelemetryEngine : IDisposable
             throw new ArgumentOutOfRangeException(nameof(timestamps));
 
         // Take only immutable references; matching and process scans stay off the sampler lock.
+        // Also snapshot the current <=60-frame ring into _reviewWindowFrames so clicking "回看此刻"
+        // stays pinned even if the user studies the review dialog for >60s.
         var frames = new HistoryFrame?[HistoryCapacity];
-        lock (_stateLock) Array.Copy(_ring, frames, HistoryCapacity);
+        lock (_stateLock)
+        {
+            Array.Copy(_ring, frames, HistoryCapacity);
+            if (_ringCount > 0)
+            {
+                var reviewMap = new Dictionary<long, HistoryFrame>(_ringCount);
+                var reviewTl = new List<HistoryTickSummary>(_ringCount);
+                int start = (_ringHead - _ringCount + HistoryCapacity) % HistoryCapacity;
+                for (int i = 0; i < _ringCount; i++)
+                {
+                    var rf = _ring[(start + i) % HistoryCapacity];
+                    if (rf != null)
+                    {
+                        reviewTl.Add(rf.Summary);
+                        reviewMap[rf.Summary.TimestampMs] = rf;
+                    }
+                }
+                _reviewWindowFrames = reviewMap;
+                _reviewWindowTimeline = reviewTl;
+            }
+        }
 
         var positions = new Dictionary<long, int>(timestamps.Length);
         for (int i = 0; i < timestamps.Length; i++)
@@ -4305,6 +4570,12 @@ public sealed class SystemTelemetryEngine : IDisposable
         }
         lock (_stateLock)
         {
+            _pinnedReplayWindowFrames = null;
+            _pinnedReplayTimeline = null;
+            _pinnedReplayFrame = null;
+            _reviewWindowFrames = null;
+            _reviewWindowTimeline = null;
+            _ownedSnapshotTree = null;
             _sensors.Memory.Retire();
             _gpuView.Apply(_gpuSampler, visible: false, paused: true);
         }

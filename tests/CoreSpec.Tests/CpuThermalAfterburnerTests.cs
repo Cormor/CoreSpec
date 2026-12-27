@@ -41,7 +41,7 @@ public class CpuThermalAfterburnerTests
             dwNumGpuEntries = 0,
             dwGpuEntrySize = 0
         };
-        MemoryMarshal.Write(buf.AsSpan(0, HeaderSize), ref header);
+        MemoryMarshal.Write(buf.AsSpan(0, HeaderSize), in header);
 
         int stride = (int)Math.Max(entSz, (uint)EntrySize);
         int baseOffset = (int)Math.Max(hdrSz, (uint)HeaderSize);
@@ -51,7 +51,7 @@ public class CpuThermalAfterburnerTests
             if (off + EntrySize > buf.Length) break;
             WriteAscii(buf, off + 0, 260, entries[i].Name);
             WriteAscii(buf, off + 260, 260, entries[i].Units);
-            MemoryMarshal.Write(buf.AsSpan(off + 1300, 4), ref entries[i].Data);
+            MemoryMarshal.Write(buf.AsSpan(off + 1300, 4), in entries[i].Data);
         }
 
         return buf;

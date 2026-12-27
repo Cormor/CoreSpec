@@ -203,4 +203,114 @@ public class HistoryReplayTests
         Assert.Equal("steam.exe", ev.CulpritName);
         Assert.Equal(2u, ev.CulpritPid);
     }
+
+    [Fact]
+    public void ReplayPin_Survives120Frames_VerifiesLeaderCreateTime_AndSelectedLiveAliveTriState()
+    {
+        using var engine = new SystemTelemetryEngine();
+        engine.SetTier1Active(true);
+        var baseLive = engine.SampleOnce(forceProcessScan: true);
+
+        const long histTs = 1_700_005_000_000;
+        var histTick = new HistoryTickSummary(
+            TimestampMs: histTs,
+            TimeLabel: "12:10:00",
+            CpuTimePct: 55.0,
+            CpuUtilityPct: 60.0,
+            EquivCores: 4.0,
+            PhysicalUsedPct: 62.0,
+            CommitPct: 68.0,
+            DiskTotalMbSec: 40.0,
+            NetPhysicalMbps: 25.0,
+            HasSpike: true,
+            SpikeLabel: "CPU 峰值",
+            PerProcessNetRecorded: true);
+
+        const long ctAlive = 133456789012345701L;
+        const long ctReusedOld = 133456789012345702L;
+        const long ctReusedNew = 133456789012349999L;
+        const long ctExited = 133456789012345703L;
+
+        var histProcs = new[]
+        {
+            new HistoryTopProcess(7001, ctAlive, "alive.exe", 42.0, 2.0, 200, 220, 5.0, 10, 10.0, 1_000, 500, 0, 1),
+            new HistoryTopProcess(7002, ctReusedOld, "reused.exe", 20.0, 1.0, 500, 400, 2.0, 5, 5.0, 500, 100, 0, 1),
+            new HistoryTopProcess(7003, ctExited, "exited.exe", 15.0, 0.8, 120, 600, 1.0, 2, 35.0, 9_000_000, 1_000_000, 0, 4)
+        };
+        engine.InjectHistoryFrameForTest(new HistoryFrame(histTick, new[] { 55.0 }, histProcs));
+
+        // 1. ReadHistoryLeaders returns 64-bit CreateTime for all 5 leaders and pins _reviewWindowFrames.
+        var leaders = Assert.Single(engine.ReadHistoryLeaders(new[] { histTs }));
+        Assert.Equal(ctAlive, leaders.Cpu!.Value.CreateTime);
+        Assert.Equal(ctReusedOld, leaders.Mem!.Value.CreateTime);
+        Assert.Equal(ctExited, leaders.Commit!.Value.CreateTime);
+        Assert.Equal(ctExited, leaders.Disk!.Value.CreateTime);
+        Assert.Equal(ctExited, leaders.Net!.Value.CreateTime);
+
+        // 2. Write 120 new frames (2 full ring wraps) while review dialog is open -> histTs still hits _reviewWindowFrames.
+        for (int i = 1; i <= 120; i++)
+        {
+            var t = histTick with { TimestampMs = histTs + i * 1000L, HasSpike = false, SpikeLabel = null };
+            engine.InjectHistoryFrameForTest(new HistoryFrame(t, new[] { 10.0 }, Array.Empty<HistoryTopProcess>()));
+        }
+
+        var filter = new TelemetryViewFilterSnapshot("all", "", "cpu", true, "", -1, 40, "overview", Array.Empty<string>(), false);
+        var replay = engine.BuildSnapshot(filter, replayOffsetSec: 1, replayTimestampMs: histTs);
+        Assert.True(replay.IsReplay);
+        Assert.Equal(histTs, replay.TimestampMs);
+
+        // 3. While pinned in replay, write 120 more frames and query repeatedly with varied filters -> never kicked back to live.
+        for (int i = 121; i <= 240; i++)
+        {
+            var t = histTick with { TimestampMs = histTs + i * 1000L, HasSpike = false, SpikeLabel = null };
+            engine.InjectHistoryFrameForTest(new HistoryFrame(t, new[] { 12.0 }, Array.Empty<HistoryTopProcess>()));
+        }
+
+        foreach (var sortBy in new[] { "cpu", "mem", "commit", "io" })
+        {
+            var r = engine.BuildSnapshot(filter with { SortBy = sortBy }, replayOffsetSec: 1, replayTimestampMs: histTs);
+            Assert.True(r.IsReplay);
+            Assert.Equal(histTs, r.TimestampMs);
+        }
+
+        // 4. Inject a live frame to verify SelectedLiveAlive tri-state (alive / exited / PID-reused) + live null.
+        static ProcessEntry LiveRow(uint pid, long ct, string name) =>
+            new($"{pid}:{ct}", pid, 0, ct, name, name, "app", "L0", false, false, false, false,
+                5, 5, 0.2, 100, 100, 120, 1.2, false, 0, 0, 2, 20, 8, 0, "", "", "", "", "", "", Array.Empty<double>());
+
+        var liveFrame = baseLive with
+        {
+            TimestampMs = histTs + 241_000L,
+            AllProcesses = new List<ProcessEntry>
+            {
+                LiveRow(7001, ctAlive, "alive.exe"),
+                LiveRow(7002, ctReusedNew, "new-owner.exe")
+            }
+        };
+        engine.InjectProcessFrameForTest(liveFrame);
+
+        var selAlive = engine.BuildSnapshot(filter with { SelectedKey = $"7001:{ctAlive}" }, replayOffsetSec: 1, replayTimestampMs: histTs);
+        Assert.True(selAlive.IsReplay);
+        Assert.True(selAlive.SelectedLiveAlive);
+
+        var selExited = engine.BuildSnapshot(filter with { SelectedKey = $"7003:{ctExited}" }, replayOffsetSec: 1, replayTimestampMs: histTs);
+        Assert.True(selExited.IsReplay);
+        Assert.False(selExited.SelectedLiveAlive);
+
+        var selPidReused = engine.BuildSnapshot(filter with { SelectedKey = $"7002:{ctReusedOld}" }, replayOffsetSec: 1, replayTimestampMs: histTs);
+        Assert.True(selPidReused.IsReplay);
+        Assert.False(selPidReused.SelectedLiveAlive);
+
+        // Live frame (not replay) keeps SelectedLiveAlive == null and releases replay pin.
+        var backToLive = engine.BuildSnapshot(filter with { SelectedKey = $"7001:{ctAlive}" }, replayOffsetSec: 0, replayTimestampMs: 0);
+        Assert.False(backToLive.IsReplay);
+        Assert.Null(backToLive.SelectedLiveAlive);
+        // Verify ring actually kept advancing while pinned (newest timeline timestamp is at +240s).
+        Assert.Equal(histTs + 240_000L, backToLive.Timeline[^1].TimestampMs);
+
+        // 5. After ClearReplayPin (or returning to live), old evicted timestamp & invalid timestamp both return IsReplay == false.
+        engine.ClearReplayPin();
+        Assert.False(engine.BuildSnapshot(filter, replayOffsetSec: 1, replayTimestampMs: histTs).IsReplay);
+        Assert.False(engine.BuildSnapshot(filter, replayOffsetSec: 1, replayTimestampMs: 1).IsReplay);
+    }
 }

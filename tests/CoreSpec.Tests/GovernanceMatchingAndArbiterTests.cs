@@ -1489,4 +1489,140 @@ public sealed class GovernanceMatchingAndArbiterTests : IDisposable
         eng.ProcessSnapshotForTest(new GovernanceInputSnapshot(1, now, 10, 20, true, Array.Empty<ProcessEntry>()));
         Assert.Empty(os.Launches);
     }
+
+    [Fact]
+    public async Task RuleNote_PromotedToBaseClass_SanitizedAndPropagatedAcrossDtosAndScopeCode()
+    {
+        // 1. GovernanceRule.Note works across ProcessRule, CpuLimiterRule, WatchdogRule with sanitization & legacy load.
+        string cfgPath = Path.Combine(_dir, "note-store.json");
+        string longNote = "规则名称\t含\r\n控制字符_" + new string('名', 90);
+        var saveCfg = new GovernanceConfig
+        {
+            MasterEnabled = true,
+            Rules = { new ProcessRule { Id = "r1", Pattern = TargetName, CpuPriority = "above_normal", Note = longNote } },
+            CpuLimiterRules = { new CpuLimiterRule { Id = "l1", Pattern = TargetName, CpuThresholdPct = 50, TriggerSeconds = 5, Note = "限流\n规则" } },
+            WatchdogRules = { new WatchdogRule { Id = "w1", Pattern = TargetName, Metric = "cpu_pct", Threshold = 80, Action = "terminate", Note = "看门狗\t止损" } }
+        };
+        var store = new GovernanceStore(cfgPath);
+        store.Save(saveCfg);
+        var loaded = store.Load();
+        Assert.True(loaded.Rules[0].Note.Length <= 80);
+        Assert.DoesNotContain("\r", loaded.Rules[0].Note);
+        Assert.DoesNotContain("\n", loaded.Rules[0].Note);
+        Assert.DoesNotContain("\t", loaded.Rules[0].Note);
+        Assert.Equal("限流规则", loaded.CpuLimiterRules[0].Note);
+        Assert.Equal("看门狗止损", loaded.WatchdogRules[0].Note);
+
+        // Legacy JSON missing "note" loads cleanly as empty string and falls back to FormatPatternLabel.
+        string legacyPath = Path.Combine(_dir, "legacy-no-note.json");
+        File.WriteAllText(legacyPath, "{\"version\":1,\"masterEnabled\":true,\"rules\":[{\"id\":\"r0\",\"enabled\":true,\"matchMode\":\"name\",\"pattern\":\"plain.exe\"}],\"cpuLimiterRules\":[{\"id\":\"l0\",\"enabled\":true,\"matchMode\":\"name\",\"pattern\":\"lim.exe\",\"cpuThresholdPct\":60,\"triggerSeconds\":5}],\"watchdogRules\":[{\"id\":\"w0\",\"enabled\":true,\"matchMode\":\"name\",\"pattern\":\"wd.exe\",\"metric\":\"cpu_pct\",\"threshold\":90,\"action\":\"log\"}]}");
+        var legacy = new GovernanceStore(legacyPath).Load();
+        Assert.Equal("", legacy.Rules[0].Note);
+        Assert.Equal("", legacy.CpuLimiterRules[0].Note);
+        Assert.Equal("", legacy.WatchdogRules[0].Note);
+        Assert.Equal("plain.exe", GovernanceRuleMatcher.FormatRuleDisplayName(legacy.Rules[0]));
+        Assert.Equal("限流规则", GovernanceRuleMatcher.FormatRuleDisplayName(loaded.CpuLimiterRules[0]));
+
+        // 2. Named rule propagates Note to LiveShadowSource, MatchedInstanceItem.WinnerNote, ProcessObservationEntry.Note/ScopeCode,
+        //    PerformanceTriggerItem.RuleNote, ConflictSourceInfo.Note, and DryRunWinnerChange FromNote/ToNote.
+        var os = new FakeControl();
+        os.Codes[912] = "SCOPE_OTHER_SESSION";
+        var log = new GovernanceActionLog(persist: false);
+        long now = 100_000;
+        var cfg = new GovernanceConfig
+        {
+            MasterEnabled = true,
+            PerformanceMode = new() { Enabled = true },
+            Rules =
+            {
+                new ProcessRule { Id = "r-named", Enabled = true, MatchMode = "name", Pattern = TargetName, CpuPriority = "high", PerformanceMode = true, KeepRunning = true, KeepRunningPath = TargetExe, Note = "主力游戏优先" },
+                new ProcessRule { Id = "r-shadowed", Enabled = true, MatchMode = "wildcard", Pattern = "*", CpuPriority = "idle", Note = "低优兜底" }
+            },
+            WatchdogRules =
+            {
+                new WatchdogRule { Id = "wd-term", Enabled = true, MatchMode = "name", Pattern = TargetName, Metric = "cpu_pct", Threshold = 80, Action = "terminate", Note = "看门狗强杀" }
+            }
+        };
+
+        var compiled = GovernanceRuleMatcher.Compile(cfg);
+        var arb = GovernanceRuleArbiter.Evaluate(compiled, TargetName, TargetExe);
+        Assert.True(arb.HasConflict);
+        var conflict = arb.ConflictSource;
+        Assert.NotNull(conflict);
+        Assert.Equal("看门狗强杀", conflict!.Note);
+
+        using var eng = new ProcessGovernanceEngine(os, SingleGroupTopology, cfg,
+            new GovernanceRecoveryLedger(Path.Combine(_dir, "ut3-rec.json")), log, os, os, () => now);
+        var pOk = Proc(911, 50001, TargetName, TargetExe);
+        var pOtherSess = Proc(912, 50002, TargetName, TargetExe);
+        var procs = new[] { pOk, pOtherSess };
+        eng.ProcessSnapshotForTest(new GovernanceInputSnapshot(1, now, 20, 40, true, procs));
+
+        var obs = eng.BuildObservationSnapshot(procs, 1, now + 500, true, "");
+        Assert.Equal(2, obs.PerformanceTriggers.Length);
+        Assert.All(obs.PerformanceTriggers, pt => Assert.Equal("主力游戏优先", pt.RuleNote));
+
+        var shadowedObs = obs.ByRule["r-shadowed"];
+        var shadowSrc = Assert.Single(shadowedObs.LiveShadowedBy);
+        Assert.Equal("主力游戏优先", shadowSrc.Note);
+        var shadowedInst = Assert.Single(shadowedObs.Instances, i => i.Pid == 911);
+        Assert.Equal("主力游戏优先", shadowedInst.WinnerNote);
+        Assert.Contains("主力游戏优先", shadowedInst.Detail);
+
+        var procObsOk = obs.ByProcess[pOk.Key];
+        Assert.Contains(procObsOk.Entries, e => e.RuleId == "r-named" && e.Note == "主力游戏优先");
+        Assert.Contains("主力游戏优先", procObsOk.EffectiveSummary);
+
+        var procObsSkipped = obs.ByProcess[pOtherSess.Key];
+        var skippedEntry = Assert.Single(procObsSkipped.Entries, e => e.RuleId == "r-named");
+        Assert.Equal("SCOPE_OTHER_SESSION", skippedEntry.ScopeCode);
+        Assert.Equal("主力游戏优先", skippedEntry.Note);
+
+        // 3. Host governance.dryRun propagates FromNote and ToNote in DryRunWinnerChange.
+        Directory.CreateDirectory(_dir);
+        using var telemetry = new SystemTelemetryEngine();
+        telemetry.SetTier1Active(true);
+        var baseLive = telemetry.SampleOnce(forceProcessScan: true);
+        telemetry.InjectProcessFrameForTest(baseLive with
+        {
+            TimestampMs = now + 1000,
+            AllProcesses = new List<ProcessEntry> { pOk }
+        });
+        var logger = new BoundedLogger(Path.Combine(_dir, "ut3-logs"));
+        var procCtrl = new ProcessController(new SuspendedLedgerStore(Path.Combine(_dir, "ut3-susp.json")), logger);
+        var govStore = new GovernanceStore(Path.Combine(_dir, "ut3-gov.json"));
+        govStore.Save(cfg);
+        var session = new GovernanceSession(telemetry, procCtrl, eng, govStore, log: log, power: os, config: cfg);
+        var messages = new List<string>();
+        var host = new MainConsoleHost(
+            telemetry, procCtrl, new StartupManager(), new ServiceManager(), new AutoStartManager("CoreSpec_UnitTest_UT3_Unused"),
+            new SettingsStore(Path.Combine(_dir, "ut3-settings.json")), new EmbeddedAssetStore(), logger,
+            _ => { }, () => { }, initialView: "governance", governanceEngine: eng)
+        {
+            Governance = session,
+            OutboundMessageObserverForTest = json => messages.Add(json)
+        };
+
+        string reqId = Guid.NewGuid().ToString("N");
+        var draftRule = new ProcessRule { Id = "r-new-top", Enabled = true, MatchMode = "name", Pattern = TargetName, CpuPriority = "idle", Note = "临时插队规则" };
+        using var payloadDoc = JsonDocument.Parse(JsonSerializer.Serialize(
+            new { kind = "Rule", rule = draftRule, insertBeforeRuleId = "r-named" },
+            new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+        await host.DispatchCommandForTestAsync(reqId, "governance.dryRun", payloadDoc.RootElement.Clone());
+        JsonElement? dryReply = null;
+        for (int i = messages.Count - 1; i >= 0; i--)
+        {
+            using var replyDoc = JsonDocument.Parse(messages[i]);
+            if (replyDoc.RootElement.TryGetProperty("type", out var t) && t.GetString() == "reply" &&
+                replyDoc.RootElement.TryGetProperty("reqId", out var rid) && rid.GetString() == reqId)
+            { dryReply = replyDoc.RootElement.Clone(); break; }
+        }
+        Assert.NotNull(dryReply);
+        Assert.True(dryReply!.Value.GetProperty("ok").GetBoolean());
+        var changes = dryReply.Value.GetProperty("data").GetProperty("winnerChanges");
+        Assert.True(changes.GetArrayLength() >= 1);
+        var change = changes[0];
+        Assert.Equal("主力游戏优先", change.GetProperty("fromNote").GetString());
+        Assert.Equal("临时插队规则", change.GetProperty("toNote").GetString());
+    }
 }

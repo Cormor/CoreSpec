@@ -21,7 +21,7 @@ internal sealed class NvmlSession
     private readonly string? _image;
     private readonly byte[]? _initialHash;
     private readonly bool _measure;
-    private readonly BoundedLogger _log = new();
+    private readonly BoundedLogger? _log;
     private Func<uint[]?>? _childCpuSetsProvider;
     private Action<IntPtr>? _childAffinityApplier;
     internal string Mode { get; private set; } = "unused";
@@ -30,9 +30,10 @@ internal sealed class NvmlSession
     internal int SensorCount { get; private set; }
     internal double PeakWorkerPrivateWsMb { get; private set; }
 
-    internal NvmlSession(bool measure = false)
+    internal NvmlSession(bool measure = false, BoundedLogger? logger = null)
     {
         _measure = measure;
+        _log = logger;
         (_image, _initialHash) = CaptureWorkerIdentity();
     }
 
@@ -104,7 +105,7 @@ internal sealed class NvmlSession
             }
         }
         if (cancellation.IsCancellationRequested) return null;
-        _log.Warn("NVML", $"Falling back to in-process NvmlReader.Open() (reason={fallbackReason}, mode={Mode}).");
+        _log?.Warn("NVML", $"Falling back to in-process NvmlReader.Open() (reason={fallbackReason}, mode={Mode}).");
         Trace.TraceWarning("NVML falling back to in-process NvmlReader.Open() (reason={0}, mode={1}).", fallbackReason, Mode);
         return NvmlReader.Open();
     }
@@ -270,6 +271,299 @@ internal sealed class NvmlSession
         return reply;
     }
 
+    internal sealed class PipeChannel : IDisposable
+    {
+        private readonly Stream _requests;
+        private readonly BinaryReader _replies;
+        private readonly SafeFileHandle? _replyHandle;
+        private readonly TimeSpan _timeout;
+        private readonly Action? _cancelPendingReadOverride;
+        private readonly object _lock = new();
+        private Task? _pendingRead;
+        private bool _readActive;
+        private bool _disposed;
+        private bool _requestsDisposed;
+        private bool _repliesDisposeClaimed;
+        private volatile bool _repliesDisposed;
+
+        internal PipeChannel(
+            Stream requests,
+            BinaryReader replies,
+            TimeSpan? timeout = null,
+            Action? cancelPendingReadOverride = null)
+        {
+            _requests = requests;
+            _replies = replies;
+            _replyHandle = replies.BaseStream is FileStream fs ? fs.SafeFileHandle : null;
+            _timeout = timeout ?? TimeSpan.FromSeconds(2);
+            _cancelPendingReadOverride = cancelPendingReadOverride;
+        }
+
+        internal bool HasPendingRead
+        {
+            get
+            {
+                lock (_lock)
+                {
+                    return _readActive || (_pendingRead is { IsCompleted: false });
+                }
+            }
+        }
+
+        internal bool AreRepliesDisposed => _repliesDisposed;
+
+        internal void CloseRequests()
+        {
+            bool disposeNow;
+            lock (_lock)
+            {
+                disposeNow = !_requestsDisposed;
+                _requestsDisposed = true;
+            }
+            if (disposeNow)
+            {
+                try { _requests.Dispose(); }
+                catch (IOException) { }
+                catch (ObjectDisposedException) { }
+            }
+        }
+
+        internal void CancelPendingRead()
+        {
+            if (_cancelPendingReadOverride != null)
+            {
+                bool shouldInvoke;
+                lock (_lock) shouldInvoke = !_repliesDisposeClaimed;
+                if (shouldInvoke)
+                {
+                    try { _cancelPendingReadOverride(); } catch { }
+                }
+                return;
+            }
+
+            if (!OperatingSystem.IsWindows()) return;
+
+            SafeFileHandle? handle = null;
+            bool addedRef = false;
+            lock (_lock)
+            {
+                if (_repliesDisposeClaimed || _replyHandle == null || _replyHandle.IsInvalid || _replyHandle.IsClosed)
+                    return;
+                try
+                {
+                    _replyHandle.DangerousAddRef(ref addedRef);
+                    handle = _replyHandle;
+                }
+                catch (ObjectDisposedException)
+                {
+                    return;
+                }
+            }
+
+            try
+            {
+                if (addedRef && handle != null)
+                    Kernel32Api.CancelIoEx(handle.DangerousGetHandle(), IntPtr.Zero);
+            }
+            finally
+            {
+                if (addedRef && handle != null)
+                    handle.DangerousRelease();
+            }
+        }
+
+        internal T Request<T>(byte command, Func<BinaryReader, T> receive, CancellationToken cancellation)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            lock (_lock)
+            {
+                if (_disposed) throw new ObjectDisposedException(nameof(PipeChannel));
+                if (_readActive) throw new InvalidOperationException("Concurrent NVML pipe read is not supported.");
+                _readActive = true;
+            }
+
+            try
+            {
+                _requests.WriteByte(command);
+                _requests.Flush();
+            }
+            catch
+            {
+                ReleaseReadActive(completedTask: null);
+                throw;
+            }
+
+            Task<T>? readTask = null;
+            BinaryReader? disposeNow = null;
+            int requestAborted = 0;
+            lock (_lock)
+            {
+                if (_disposed)
+                {
+                    disposeNow = ReleaseReadActiveLocked(completedTask: null);
+                }
+                else
+                {
+                    Task<T>? self = null;
+                    self = new Task<T>(() =>
+                    {
+                        try
+                        {
+                            if (Volatile.Read(ref requestAborted) != 0)
+                                throw new OperationCanceledException();
+                            return receive(_replies);
+                        }
+                        finally
+                        {
+                            ReleaseReadActive(self);
+                        }
+                    });
+                    readTask = self;
+                    _pendingRead = readTask;
+                }
+            }
+
+            if (readTask == null)
+            {
+                if (disposeNow != null)
+                {
+                    try { disposeNow.Dispose(); } catch { }
+                    finally { _repliesDisposed = true; }
+                }
+                throw new ObjectDisposedException(nameof(PipeChannel));
+            }
+
+            try
+            {
+                readTask.Start(TaskScheduler.Default);
+            }
+            catch
+            {
+                ReleaseReadActive(readTask);
+                throw;
+            }
+
+            try
+            {
+                return readTask.WaitAsync(_timeout, cancellation).GetAwaiter().GetResult();
+            }
+            catch
+            {
+                Volatile.Write(ref requestAborted, 1);
+                if (readTask.IsCompleted)
+                {
+                    _ = readTask.Exception;
+                }
+                else
+                {
+                    _ = readTask.ContinueWith(
+                        static t => _ = t.Exception,
+                        CancellationToken.None,
+                        TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                        TaskScheduler.Default);
+                    CancelPendingRead();
+                    // Close the narrow TOCTOU window where readTask passed the requestAborted check
+                    // just before entering Win32 ReadFile and missed the first CancelIoEx.
+                    _ = Task.Run(async () =>
+                    {
+                        for (int i = 0; i < 10 && !readTask.IsCompleted; i++)
+                        {
+                            await Task.Delay(25).ConfigureAwait(false);
+                            if (readTask.IsCompleted) break;
+                            CancelPendingRead();
+                        }
+                    });
+                }
+                throw;
+            }
+        }
+
+        private void ReleaseReadActive(Task? completedTask)
+        {
+            BinaryReader? deferredDispose;
+            lock (_lock)
+            {
+                deferredDispose = ReleaseReadActiveLocked(completedTask);
+            }
+            if (deferredDispose != null)
+            {
+                try { deferredDispose.Dispose(); } catch { }
+                finally { _repliesDisposed = true; }
+            }
+        }
+
+        private BinaryReader? ReleaseReadActiveLocked(Task? completedTask)
+        {
+            _readActive = false;
+            if (completedTask != null && ReferenceEquals(_pendingRead, completedTask))
+                _pendingRead = null;
+            if (_disposed && !_repliesDisposeClaimed)
+            {
+                _repliesDisposeClaimed = true;
+                return _replies;
+            }
+            return null;
+        }
+
+        public void Dispose() => Dispose(waitTimeoutMs: 1000);
+
+        internal void Dispose(int waitTimeoutMs)
+        {
+            CloseRequests();
+
+            Task? pending;
+            lock (_lock)
+            {
+                _disposed = true;
+                pending = _pendingRead;
+            }
+
+            if (pending != null && !pending.IsCompleted)
+            {
+                int remaining = Math.Max(0, waitTimeoutMs);
+                long deadline = Environment.TickCount64 + remaining;
+                CancelPendingRead();
+                while (!pending.IsCompleted)
+                {
+                    int slice = (int)Math.Min(25, Math.Max(0, deadline - Environment.TickCount64));
+                    if (slice <= 0) break;
+                    try
+                    {
+                        if (pending.Wait(slice)) break;
+                    }
+                    catch (AggregateException)
+                    {
+                        break;
+                    }
+                    if (!pending.IsCompleted)
+                        CancelPendingRead();
+                }
+            }
+            if (pending != null && pending.IsCompleted)
+            {
+                _ = pending.Exception;
+            }
+
+            BinaryReader? repliesToDispose = null;
+            lock (_lock)
+            {
+                if (pending != null && pending.IsCompleted && ReferenceEquals(_pendingRead, pending))
+                    _pendingRead = null;
+                if (!_readActive && !_repliesDisposeClaimed)
+                {
+                    _repliesDisposeClaimed = true;
+                    repliesToDispose = _replies;
+                }
+            }
+
+            if (repliesToDispose != null)
+            {
+                try { repliesToDispose.Dispose(); } catch { }
+                finally { _repliesDisposed = true; }
+            }
+        }
+    }
+
     private sealed class Worker : INvmlSource
     {
         private readonly NvmlSession _session;
@@ -277,9 +571,8 @@ internal sealed class NvmlSession
         private readonly SafeFileHandle _job = new(Kernel32Api.CreateJobObjectW(IntPtr.Zero, null), true);
         private Process? _process;
         private SafeProcessHandle? _processHandle;
-        private Stream? _requests;
-        private BinaryReader? _replies;
-        private bool _closed;
+        private PipeChannel? _channel;
+        private int _closed;
         private volatile bool _exited;
         private NvmlProcessIdentity _identity;
         NvmlProcessIdentity INvmlSource.Worker => _exited ? default : _identity;
@@ -318,8 +611,9 @@ internal sealed class NvmlSession
                     RedirectStandardOutput = true
                 }) ?? throw new InvalidOperationException();
                 _session.Exited = false;
-                _requests = _process.StandardInput.BaseStream;
-                _replies = new BinaryReader(_process.StandardOutput.BaseStream);
+                _channel = new PipeChannel(
+                    _process.StandardInput.BaseStream,
+                    new BinaryReader(_process.StandardOutput.BaseStream));
                 if (!Kernel32Api.AssignProcessToJobObject(_job.DangerousGetHandle(), _process.Handle) ||
                     !Kernel32Api.GetProcessTimes(_process.Handle, out var creation, out _, out _, out _) || creation.ToInt64() <= 0)
                     throw new InvalidOperationException("Failed to attach job or read creation time for standard worker.");
@@ -329,7 +623,7 @@ internal sealed class NvmlSession
                 else if (preferredCpuSets is { Length: > 0 })
                     SelfSchedulerPolicy.ApplyCpuSetsToHandle(_process.Handle, preferredCpuSets);
                 _identity = new((uint)_process.Id, creation.ToInt64());
-                if (Request(Hello, _replies.ReadByte) != Hello) throw new InvalidDataException();
+                if (_channel.Request(Hello, static r => r.ReadByte(), _cancellation) != Hello) throw new InvalidDataException();
             }
             finally
             {
@@ -345,8 +639,7 @@ internal sealed class NvmlSession
                     {
                         try { _session.Exited = _exited = _process.HasExited; } catch { }
                     }
-                    _requests?.Dispose(); _requests = null;
-                    _replies?.Dispose(); _replies = null;
+                    _channel?.Dispose(); _channel = null;
                     _process.Dispose(); _process = null;
                 }
             }
@@ -492,13 +785,14 @@ internal sealed class NvmlSession
                 parentStdinWrite = IntPtr.Zero;
                 var repHandle = new SafeFileHandle(parentStdoutRead, ownsHandle: true);
                 parentStdoutRead = IntPtr.Zero;
-                _requests = new FileStream(reqHandle, FileAccess.Write, bufferSize: 256);
-                _replies = new BinaryReader(new FileStream(repHandle, FileAccess.Read, bufferSize: 4096));
+                _channel = new PipeChannel(
+                    new FileStream(reqHandle, FileAccess.Write, bufferSize: 256),
+                    new BinaryReader(new FileStream(repHandle, FileAccess.Read, bufferSize: 4096)));
 
                 if (Kernel32Api.ResumeThread(hThread) == uint.MaxValue)
                     throw new InvalidOperationException("ResumeThread failed.");
 
-                if (Request(Hello, _replies.ReadByte) != Hello)
+                if (_channel.Request(Hello, static r => r.ReadByte(), _cancellation) != Hello)
                     throw new InvalidDataException("Restricted worker handshake failed.");
             }
             finally
@@ -521,22 +815,12 @@ internal sealed class NvmlSession
             }
         }
 
-        // Exactly one outstanding read. On timeout or cancellation the owning
-        // sampler (never the STA) closes the job, unblocking the pipe reader.
-        private T Request<T>(byte command, Func<T> receive)
-        {
-            _cancellation.ThrowIfCancellationRequested();
-            _requests!.WriteByte(command);
-            _requests.Flush();
-            return Task.Run(receive).WaitAsync(TimeSpan.FromSeconds(2), _cancellation).GetAwaiter().GetResult();
-        }
-
         public IReadOnlyList<NvmlGpuSnapshot> ReadAll()
         {
-            if (_closed) return Array.Empty<NvmlGpuSnapshot>();
+            if (Volatile.Read(ref _closed) != 0) return Array.Empty<NvmlGpuSnapshot>();
             try
             {
-                var rows = Request(Read, () => ReadReply(_replies!));
+                var rows = _channel!.Request(Read, ReadReply, _cancellation);
                 if (rows != null)
                 {
                     _session.Replies++;
@@ -567,18 +851,22 @@ internal sealed class NvmlSession
 
         public void Dispose()
         {
-            if (_closed) return;
-            _closed = true;
-            try { _requests?.Dispose(); } catch (IOException) { }
+            if (Interlocked.Exchange(ref _closed, 1) != 0) return;
+            bool hadPendingRead = _channel?.HasPendingRead ?? false;
+            _channel?.CloseRequests();
             try
             {
-                if (_process != null) _process.WaitForExit(350);
-                else if (_processHandle is { IsInvalid: false, IsClosed: false })
-                    Kernel32Api.WaitForSingleObject(_processHandle.DangerousGetHandle(), 350);
+                if (!hadPendingRead)
+                {
+                    if (_process != null) _process.WaitForExit(350);
+                    else if (_processHandle is { IsInvalid: false, IsClosed: false })
+                        Kernel32Api.WaitForSingleObject(_processHandle.DangerousGetHandle(), 350);
+                }
             }
             finally
             {
                 _job.Dispose();
+                _channel?.CancelPendingRead();
                 if (_process != null)
                 {
                     _session.Exited = _exited = _process.WaitForExit(1000);
@@ -592,7 +880,7 @@ internal sealed class NvmlSession
                     _session.Exited = _exited = wait == NativeConstants.WAIT_OBJECT_0;
                     _processHandle.Dispose();
                 }
-                _replies?.Dispose();
+                _channel?.Dispose(waitTimeoutMs: 1000);
             }
         }
     }

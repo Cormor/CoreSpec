@@ -1,7 +1,9 @@
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Security.Principal;
+using System.Text;
 using CoreSpec.Native;
 
 namespace CoreSpec.Telemetry;
@@ -103,15 +105,168 @@ public sealed record EtwHarvestResult(
 /// - Send (10, 26, 42, 58): LocalPort = sport, RemotePort = dport
 /// - Recv (11, 27, 43, 59): LocalPort = dport, RemotePort = sport
 /// </summary>
+internal interface IEtwSessionOps
+{
+    uint StartTrace(out ulong handle, string sessionName, IntPtr props);
+    uint ControlTrace(ulong handle, string? sessionName, IntPtr props, uint controlCode);
+    uint EnableTrace(ulong handle, ref Guid providerId, uint controlCode, byte level, ulong matchAnyKeyword);
+    ulong OpenTrace(ref EVENT_TRACE_LOGFILEW logfile);
+    uint CloseTrace(ulong traceHandle);
+    int GetLastWin32Error();
+}
+
+internal sealed class NativeEtwSessionOps : IEtwSessionOps
+{
+    public static readonly NativeEtwSessionOps Instance = new();
+
+    public uint StartTrace(out ulong handle, string sessionName, IntPtr props) =>
+        EtwApi.StartTraceW(out handle, sessionName, props);
+
+    public uint ControlTrace(ulong handle, string? sessionName, IntPtr props, uint controlCode) =>
+        EtwApi.ControlTraceW(handle, sessionName, props, controlCode);
+
+    public uint EnableTrace(ulong handle, ref Guid providerId, uint controlCode, byte level, ulong matchAnyKeyword) =>
+        EtwApi.EnableTraceEx2(handle, ref providerId, controlCode, level, matchAnyKeyword, 0, 0, IntPtr.Zero);
+
+    public ulong OpenTrace(ref EVENT_TRACE_LOGFILEW logfile) =>
+        EtwApi.OpenTraceW(ref logfile);
+
+    public uint CloseTrace(ulong traceHandle) =>
+        EtwApi.CloseTrace(traceHandle);
+
+    public int GetLastWin32Error() => Marshal.GetLastWin32Error();
+}
+
+internal static unsafe class EtwSessionQueryHelper
+{
+    public const int QueryExtraBufferBytes = 4096;
+    public const int MaxQueryBufferBytes = 65536;
+
+    public static bool TryQuerySession(
+        IEtwSessionOps ops,
+        string sessionName,
+        out EVENT_TRACE_PROPERTIES props,
+        out string logFileName)
+    {
+        props = default;
+        logFileName = "";
+        int propsStructSize = Marshal.SizeOf<EVENT_TRACE_PROPERTIES>();
+        int totalSize = propsStructSize + QueryExtraBufferBytes;
+
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            IntPtr propsPtr = Marshal.AllocHGlobal(totalSize);
+            try
+            {
+                new Span<byte>((void*)propsPtr, totalSize).Clear();
+                var header = (EVENT_TRACE_PROPERTIES*)propsPtr;
+                header->Wnode.BufferSize = (uint)totalSize;
+                header->LoggerNameOffset = (uint)propsStructSize;
+
+                uint status = ops.ControlTrace(0, sessionName, propsPtr, EtwApi.EVENT_TRACE_CONTROL_QUERY);
+                if (status == EtwApi.ERROR_MORE_DATA && attempt == 0)
+                {
+                    uint needed = header->Wnode.BufferSize;
+                    if (needed > (uint)totalSize && needed <= (uint)MaxQueryBufferBytes)
+                    {
+                        totalSize = (int)needed;
+                        continue;
+                    }
+                    return false;
+                }
+
+                if (status != EtwApi.ERROR_SUCCESS)
+                    return false;
+
+                props = *header;
+                if (!TryReadBoundedUnicodeString(propsPtr, totalSize, propsStructSize, props.LogFileNameOffset, out logFileName))
+                    return false;
+
+                return true;
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(propsPtr);
+            }
+        }
+
+        return false;
+    }
+
+    internal static bool TryReadBoundedUnicodeString(
+        IntPtr basePtr,
+        int totalSize,
+        int minOffset,
+        uint offset,
+        out string value)
+    {
+        value = "";
+        if (offset == 0) return true;
+        if (offset < (uint)minOffset || offset > (uint)(totalSize - 2) || (offset & 1u) != 0)
+            return false;
+
+        int maxChars = (totalSize - (int)offset) / 2;
+        if (maxChars <= 0) return false;
+
+        char* start = (char*)((byte*)basePtr + offset);
+        int len = 0;
+        while (len < maxChars && start[len] != '\0')
+            len++;
+
+        // Fail-closed if the string is not NUL-terminated within the buffer.
+        if (len == maxChars)
+            return false;
+
+        value = len == 0 ? "" : new string(start, 0, len);
+        return true;
+    }
+
+    public static uint StopVerifiedSessionByName(IEtwSessionOps ops, string sessionName)
+    {
+        int propsStructSize = Marshal.SizeOf<EVENT_TRACE_PROPERTIES>();
+        int totalSize = propsStructSize + QueryExtraBufferBytes;
+        IntPtr propsPtr = Marshal.AllocHGlobal(totalSize);
+        try
+        {
+            new Span<byte>((void*)propsPtr, totalSize).Clear();
+            var header = (EVENT_TRACE_PROPERTIES*)propsPtr;
+            header->Wnode.BufferSize = (uint)totalSize;
+            header->LoggerNameOffset = (uint)propsStructSize;
+            return ops.ControlTrace(0, sessionName, propsPtr, EtwApi.EVENT_TRACE_CONTROL_STOP);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(propsPtr);
+        }
+    }
+}
+
 public sealed unsafe class EtwNetworkTraceCollector : IDisposable
 {
     public const string DefaultSessionName = "CoreSpec_NetTrace_v1";
+    public static readonly Guid SessionGuid = new("6E4B9D2A-7F1C-4E83-A5B2-3C9F1D8E4A71");
     public static readonly Guid KernelNetworkProviderGuid = new("7dd42a49-5329-4832-8dfd-43d979153a88");
     private const ulong KernelNetworkKeywords = 0x10UL | 0x20UL;
+    private const uint ForbiddenNetLogFileModes =
+        EtwApi.EVENT_TRACE_FILE_MODE_SEQUENTIAL |
+        EtwApi.EVENT_TRACE_FILE_MODE_CIRCULAR |
+        EtwApi.EVENT_TRACE_FILE_MODE_APPEND |
+        EtwApi.EVENT_TRACE_FILE_MODE_NEWFILE |
+        EtwApi.EVENT_TRACE_FILE_MODE_PREALLOCATE |
+        EtwApi.EVENT_TRACE_BUFFERING_MODE |
+        EtwApi.EVENT_TRACE_PRIVATE_LOGGER_MODE |
+        EtwApi.EVENT_TRACE_SYSTEM_LOGGER_MODE;
 
     private readonly string _sessionName;
+    private readonly bool _allowOrphanReclaim;
+    private readonly bool _cleanupLegacySession;
+    private readonly Func<bool>? _hasOtherLiveSameUserInstance;
+    private readonly Func<bool>? _hasOtherLiveAnyInstance;
+    private readonly IEtwSessionOps _ops;
+    private readonly bool _startConsumerThread;
     private readonly object _lifecycleLock = new();
     private readonly EtwStartGate _startGate = new();
+    private bool _legacyCleanupAttempted;
 
     private readonly ConcurrentDictionary<uint, PidAccumulator> _pidAccum = new();
     private readonly ConcurrentDictionary<TcpConnRateKey, ConnAccumulator> _tcpConnAccum = new();
@@ -138,6 +293,7 @@ public sealed unsafe class EtwNetworkTraceCollector : IDisposable
     private double _eventsPerSec;
     private bool _disposed;
 
+    public string SessionName => _sessionName;
     public bool IsElevated { get; }
     public string Status => _running && _consumerExited ? "error" : _status;
     public string LastError => _lastError;
@@ -145,15 +301,117 @@ public sealed unsafe class EtwNetworkTraceCollector : IDisposable
     public long EventsLost => Volatile.Read(ref _eventsLost);
     public double EventsPerSec => Volatile.Read(ref _eventsPerSec);
 
-    public EtwNetworkTraceCollector(string sessionName = DefaultSessionName)
+    public static string GetCurrentUserSessionName()
+    {
+        try
+        {
+            string? sid = WindowsIdentity.GetCurrent().User?.Value;
+            if (!string.IsNullOrWhiteSpace(sid))
+                return $"{DefaultSessionName}_{sid}";
+        }
+        catch
+        {
+        }
+        return DefaultSessionName;
+    }
+
+    public EtwNetworkTraceCollector(
+        string sessionName = DefaultSessionName,
+        bool allowOrphanReclaim = false,
+        Func<bool>? hasOtherLiveSameUserInstance = null,
+        bool cleanupLegacySession = false,
+        Func<bool>? hasOtherLiveAnyInstance = null)
+        : this(
+            sessionName,
+            allowOrphanReclaim,
+            hasOtherLiveSameUserInstance,
+            cleanupLegacySession,
+            hasOtherLiveAnyInstance,
+            NativeEtwSessionOps.Instance,
+            isElevatedOverride: null,
+            startConsumerThread: true)
+    {
+    }
+
+    internal EtwNetworkTraceCollector(
+        string sessionName,
+        bool allowOrphanReclaim,
+        Func<bool>? hasOtherLiveSameUserInstance,
+        bool cleanupLegacySession,
+        Func<bool>? hasOtherLiveAnyInstance,
+        IEtwSessionOps ops,
+        bool? isElevatedOverride = null,
+        bool startConsumerThread = false)
     {
         _sessionName = string.IsNullOrWhiteSpace(sessionName) ? DefaultSessionName : sessionName;
-        IsElevated = DetectIsElevated();
+        _allowOrphanReclaim = allowOrphanReclaim;
+        _hasOtherLiveSameUserInstance = hasOtherLiveSameUserInstance;
+        _cleanupLegacySession = cleanupLegacySession;
+        _hasOtherLiveAnyInstance = hasOtherLiveAnyInstance;
+        _ops = ops ?? NativeEtwSessionOps.Instance;
+        _startConsumerThread = startConsumerThread;
+        IsElevated = isElevatedOverride ?? DetectIsElevated();
         _status = IsElevated ? "paused_tier0" : "elevation_required";
         if (!IsElevated)
         {
             _lastError = "查看单进程网速需要管理员权限";
         }
+    }
+
+    public static Guid ComputeSessionGuid(string? sessionName)
+    {
+        if (string.IsNullOrWhiteSpace(sessionName) ||
+            string.Equals(sessionName, DefaultSessionName, StringComparison.OrdinalIgnoreCase))
+        {
+            return SessionGuid;
+        }
+        Span<byte> hash = stackalloc byte[32];
+        SHA256.HashData(Encoding.UTF8.GetBytes($"{SessionGuid:D}|{sessionName.Trim().ToUpperInvariant()}"), hash);
+        Span<byte> bytes = hash[..16];
+        bytes[7] = (byte)((bytes[7] & 0x0F) | 0x50); // version 5 style deterministic tag
+        bytes[8] = (byte)((bytes[8] & 0x3F) | 0x80); // RFC 4122 variant
+        return new Guid(bytes);
+    }
+
+    public static bool IsOwnedNetworkSession(
+        in EVENT_TRACE_PROPERTIES props,
+        string? logFileName,
+        bool allowLegacySignature,
+        string? sessionName = null)
+    {
+        if ((props.LogFileMode & EtwApi.EVENT_TRACE_REAL_TIME_MODE) == 0) return false;
+        if ((props.LogFileMode & ForbiddenNetLogFileModes) != 0) return false;
+        if (!string.IsNullOrEmpty(logFileName)) return false;
+
+        if (props.Wnode.Guid == SessionGuid ||
+            (!string.IsNullOrWhiteSpace(sessionName) && props.Wnode.Guid == ComputeSessionGuid(sessionName)))
+            return true;
+
+        if (!allowLegacySignature)
+            return false;
+
+        // Legacy v2.7.2 CoreSpec_NetTrace_v1 had random Wnode.Guid; Windows ETW may auto-raise
+        // MinimumBuffers/MaximumBuffers on multi-core hosts and set EVENT_TRACE_USE_PAGED_MEMORY.
+        return props.BufferSize == 64 &&
+               props.FlushTimer == 1 &&
+               props.EnableFlags == 0 &&
+               props.Wnode.ClientContext == 1 &&
+               props.MinimumBuffers >= 4 &&
+               props.MaximumBuffers >= 32;
+    }
+
+    public static bool TryCleanupOrphanSession(string sessionName, bool allowLegacySignature) =>
+        TryCleanupOrphanSession(sessionName, allowLegacySignature, NativeEtwSessionOps.Instance);
+
+    internal static bool TryCleanupOrphanSession(string sessionName, bool allowLegacySignature, IEtwSessionOps ops)
+    {
+        if (string.IsNullOrWhiteSpace(sessionName)) return false;
+        if (!EtwSessionQueryHelper.TryQuerySession(ops, sessionName, out var queried, out string logFileName))
+            return false;
+        if (!IsOwnedNetworkSession(in queried, logFileName, allowLegacySignature, sessionName))
+            return false;
+        uint stopStatus = EtwSessionQueryHelper.StopVerifiedSessionByName(ops, sessionName);
+        return stopStatus == EtwApi.ERROR_SUCCESS || stopStatus == EtwApi.ERROR_WMI_INSTANCE_NOT_FOUND;
     }
 
     public static bool DetectIsElevated()
@@ -202,18 +460,31 @@ public sealed unsafe class EtwNetworkTraceCollector : IDisposable
             if (_traceThread?.IsAlive == true) return false;
 
             _stopping = false;
+            TryCleanupLegacySessionOnceLocked();
+
             int propsStructSize = Marshal.SizeOf<EVENT_TRACE_PROPERTIES>();
             int totalSize = propsStructSize + 512;
             IntPtr propsPtr = Marshal.AllocHGlobal(totalSize);
             try
             {
-                InitTraceProperties(propsPtr, (uint)totalSize, (uint)propsStructSize);
-                uint status = EtwApi.StartTraceW(out ulong sessionHandle, _sessionName, propsPtr);
+                InitTraceProperties(propsPtr, (uint)totalSize, (uint)propsStructSize, _sessionName);
+                uint status = _ops.StartTrace(out ulong sessionHandle, _sessionName, propsPtr);
+
+                if (status == EtwApi.ERROR_ALREADY_EXISTS && CanAttemptOrphanReclaimLocked())
+                {
+                    bool allowLegacy = IsCoreSpecNetSessionName(_sessionName);
+                    if (TryCleanupOrphanSession(_sessionName, allowLegacy, _ops))
+                    {
+                        InitTraceProperties(propsPtr, (uint)totalSize, (uint)propsStructSize, _sessionName);
+                        status = _ops.StartTrace(out sessionHandle, _sessionName, propsPtr);
+                    }
+                }
+
                 _startGate.RecordStart(status, Environment.TickCount64);
 
                 if (status == EtwApi.ERROR_ALREADY_EXISTS)
                 {
-                    // A matching name is not proof that the existing session belongs to us.
+                    // Either another live CoreSpec owns the session or a foreign session collided.
                     _status = "error";
                     _lastError = "单进程网速采集通道正被占用，将自动重试。仍可查看网卡总速率。";
                     return false;
@@ -236,15 +507,12 @@ public sealed unsafe class EtwNetworkTraceCollector : IDisposable
                 _sessionHandle = sessionHandle;
 
                 Guid provider = KernelNetworkProviderGuid;
-                uint enableStatus = EtwApi.EnableTraceEx2(
+                uint enableStatus = _ops.EnableTrace(
                     _sessionHandle,
                     ref provider,
                     EtwApi.EVENT_CONTROL_CODE_ENABLE_PROVIDER,
                     EtwApi.TRACE_LEVEL_INFORMATION,
-                    KernelNetworkKeywords,
-                    0,
-                    0,
-                    IntPtr.Zero);
+                    KernelNetworkKeywords);
 
                 if (enableStatus != EtwApi.ERROR_SUCCESS)
                 {
@@ -268,10 +536,10 @@ public sealed unsafe class EtwNetworkTraceCollector : IDisposable
                     EventRecordCallback = Marshal.GetFunctionPointerForDelegate(_recordCallback)
                 };
 
-                ulong traceHandle = EtwApi.OpenTraceW(ref logfile);
+                ulong traceHandle = _ops.OpenTrace(ref logfile);
                 if (traceHandle == EtwApi.INVALID_PROCESSTRACE_HANDLE)
                 {
-                    int err = Marshal.GetLastWin32Error();
+                    int err = _ops.GetLastWin32Error();
                     FreeLoggerName();
                     StopSessionLocked();
                     _status = err == EtwApi.ERROR_ACCESS_DENIED ? "elevation_required" : "error";
@@ -287,12 +555,15 @@ public sealed unsafe class EtwNetworkTraceCollector : IDisposable
                 _status = "active";
                 _lastError = "";
 
-                _traceThread = new Thread(TraceThreadMain)
+                if (_startConsumerThread)
                 {
-                    IsBackground = true,
-                    Name = "CoreSpec.EtwNetTrace"
-                };
-                _traceThread.Start(traceHandle);
+                    _traceThread = new Thread(TraceThreadMain)
+                    {
+                        IsBackground = true,
+                        Name = "CoreSpec.EtwNetTrace"
+                    };
+                    _traceThread.Start(traceHandle);
+                }
                 return true;
             }
             finally
@@ -336,7 +607,7 @@ public sealed unsafe class EtwNetworkTraceCollector : IDisposable
             // 3. CloseTrace
             if (_traceHandle != EtwApi.INVALID_PROCESSTRACE_HANDLE)
             {
-                EtwApi.CloseTrace(_traceHandle);
+                _ops.CloseTrace(_traceHandle);
                 _traceHandle = EtwApi.INVALID_PROCESSTRACE_HANDLE;
             }
 
@@ -671,11 +942,51 @@ public sealed unsafe class EtwNetworkTraceCollector : IDisposable
         }
     }
 
-    private static void InitTraceProperties(IntPtr propsPtr, uint totalSize, uint propsStructSize)
+    private static bool IsCoreSpecNetSessionName(string name) =>
+        string.Equals(name, DefaultSessionName, StringComparison.OrdinalIgnoreCase) ||
+        name.StartsWith(DefaultSessionName + "_", StringComparison.OrdinalIgnoreCase);
+
+    private bool CanAttemptOrphanReclaimLocked()
+    {
+        if (!_allowOrphanReclaim) return false;
+        if (_hasOtherLiveSameUserInstance != null)
+        {
+            try
+            {
+                if (_hasOtherLiveSameUserInstance()) return false;
+            }
+            catch
+            {
+                // Fail-closed: cannot prove no other live CoreSpec exists.
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private void TryCleanupLegacySessionOnceLocked()
+    {
+        if (_legacyCleanupAttempted || !_cleanupLegacySession) return;
+        _legacyCleanupAttempted = true;
+        if (string.Equals(_sessionName, DefaultSessionName, StringComparison.OrdinalIgnoreCase)) return;
+        if (_hasOtherLiveAnyInstance == null) return;
+        try
+        {
+            if (_hasOtherLiveAnyInstance()) return;
+            TryCleanupOrphanSession(DefaultSessionName, allowLegacySignature: true, _ops);
+        }
+        catch
+        {
+            // Never block primary session startup on legacy cleanup.
+        }
+    }
+
+    private static void InitTraceProperties(IntPtr propsPtr, uint totalSize, uint propsStructSize, string? sessionName = null)
     {
         new Span<byte>((void*)propsPtr, (int)totalSize).Clear();
         var props = (EVENT_TRACE_PROPERTIES*)propsPtr;
         props->Wnode.BufferSize = totalSize;
+        props->Wnode.Guid = ComputeSessionGuid(sessionName);
         props->Wnode.Flags = EtwApi.WNODE_FLAG_TRACED_GUID;
         props->Wnode.ClientContext = 1; // QPC
         props->BufferSize = 64;         // 64 KB
@@ -694,8 +1005,8 @@ public sealed unsafe class EtwNetworkTraceCollector : IDisposable
         IntPtr propsPtr = Marshal.AllocHGlobal(totalSize);
         try
         {
-            InitTraceProperties(propsPtr, (uint)totalSize, (uint)propsStructSize);
-            EtwApi.ControlTraceW(_sessionHandle, null, propsPtr, EtwApi.EVENT_TRACE_CONTROL_STOP);
+            InitTraceProperties(propsPtr, (uint)totalSize, (uint)propsStructSize, _sessionName);
+            _ops.ControlTrace(_sessionHandle, null, propsPtr, EtwApi.EVENT_TRACE_CONTROL_STOP);
         }
         finally
         {

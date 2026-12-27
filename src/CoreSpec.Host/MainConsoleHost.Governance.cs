@@ -192,7 +192,7 @@ public sealed partial class MainConsoleHost
     private GovernanceObservationSnapshot BuildCurrentObservation(GovernanceSession g, FullCapturedFrame? explicitFrame = null)
     {
         long seq = Interlocked.Increment(ref _obsSampleSeq);
-        if (_replayOffsetSec > 0)
+        if (IsReplayActive)
             return g.Engine.BuildObservationSnapshot(null, seq, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), false, "REPLAY");
         if (_engine.IsPaused)
             return g.Engine.BuildObservationSnapshot(null, seq, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), false, "PAUSED");
@@ -209,7 +209,33 @@ public sealed partial class MainConsoleHost
                 _visibleProcessCols.Contains("ruleBadge");
             onlyKey = _viewFilter.SelectedKey;
         }
-        return g.Engine.BuildObservationSnapshot(frame.AllProcesses, seq, frame.TimestampMs, true, "", includeAll, onlyKey);
+        var obs = g.Engine.BuildObservationSnapshot(frame.AllProcesses, seq, frame.TimestampMs, true, "", includeAll, onlyKey);
+        if (obs.ByRule.Count == 0) return obs;
+
+        Dictionary<string, RuleObservation>? enrichedRules = null;
+        foreach (var kv in obs.ByRule)
+        {
+            var r = kv.Value;
+            if (r.Instances.Length == 0) continue;
+            MatchedInstanceItem[]? patched = null;
+            for (int i = 0; i < r.Instances.Length; i++)
+            {
+                var inst = r.Instances[i];
+                if (inst.IconKey != null || string.IsNullOrEmpty(inst.ExePath)) continue;
+                string? ik = RegisterIconKey(inst.ExePath);
+                if (ik != null)
+                {
+                    patched ??= (MatchedInstanceItem[])r.Instances.Clone();
+                    patched[i] = inst with { IconKey = ik };
+                }
+            }
+            if (patched != null)
+            {
+                enrichedRules ??= new Dictionary<string, RuleObservation>(obs.ByRule, StringComparer.OrdinalIgnoreCase);
+                enrichedRules[kv.Key] = r with { Instances = patched };
+            }
+        }
+        return enrichedRules == null ? obs : obs with { ByRule = enrichedRules };
     }
 
     /// <summary>按前端给出的完整 id 序列重排规则；必须与当前规则集合恰好一致，否则视为规则已变化。</summary>
@@ -476,7 +502,7 @@ public sealed partial class MainConsoleHost
 
         if (includeLive)
         {
-            if (_replayOffsetSec > 0) liveReason = "REPLAY";
+            if (IsReplayActive) liveReason = "REPLAY";
             else if (_engine.IsPaused) liveReason = "PAUSED";
             else
             {
@@ -501,10 +527,20 @@ public sealed partial class MainConsoleHost
                         {
                             string st;
                             string reason;
-                            if (p.IsSelfOrOwned || p.IsCritical || p.RiskLevel == "L3" || ProcessGovernanceEngine.Protected(p.Pid, p.Name))
+                            if (p.IsSelfOrOwned || p.Pid == (uint)Environment.ProcessId)
                             {
                                 st = "protected";
-                                reason = "系统关键或受保护进程，自动治理将跳过";
+                                reason = ProcessGovernanceEngine.ScopeReason(ProcessGovernanceEngine.ScopeSelf);
+                            }
+                            else if (p.IsCritical)
+                            {
+                                st = "protected";
+                                reason = ProcessGovernanceEngine.ScopeReason(ProcessGovernanceEngine.ScopeCritical);
+                            }
+                            else if (p.RiskLevel == "L3" || ProcessGovernanceEngine.Protected(p.Pid, p.Name))
+                            {
+                                st = "protected";
+                                reason = ProcessGovernanceEngine.BuildHardProtectedDetail(p);
                             }
                             else if (forGpu && ProcessClassifier.IsGpuPriorityProtected(p.Pid, p.Name))
                             {
@@ -644,7 +680,7 @@ public sealed partial class MainConsoleHost
                 Array.Empty<DryRunAddedInstance>(), Array.Empty<DryRunRemovedInstance>(), Array.Empty<DryRunWinnerChange>(), Array.Empty<string>());
         }
 
-        if (_replayOffsetSec > 0)
+        if (IsReplayActive)
             return new DryRunResponse(true, null, false, "REPLAY", 0, 0, 0,
                 Array.Empty<DryRunAddedInstance>(), Array.Empty<DryRunRemovedInstance>(), Array.Empty<DryRunWinnerChange>(), Array.Empty<string>());
         if (_engine.IsPaused)
@@ -718,7 +754,9 @@ public sealed partial class MainConsoleHost
                     winnerChanges.Add(new DryRunWinnerChange(
                         p.Pid, ctStr, p.Name, exePath,
                         fromW?.Rule.Id, fromW?.Rank, fromW != null ? GovernanceRuleMatcher.FormatPatternLabel(fromW.Rule) : null,
-                        toW?.Rule.Id, toW?.Rank, toW != null ? GovernanceRuleMatcher.FormatPatternLabel(toW.Rule) : null));
+                        toW?.Rule.Id, toW?.Rank, toW != null ? GovernanceRuleMatcher.FormatPatternLabel(toW.Rule) : null,
+                        FromNote: fromW != null && !string.IsNullOrWhiteSpace(fromW.Rule.Note) ? fromW.Rule.Note.Trim() : null,
+                        ToNote: toW != null && !string.IsNullOrWhiteSpace(toW.Rule.Note) ? toW.Rule.Note.Trim() : null));
                 }
             }
         }

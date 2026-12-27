@@ -1222,7 +1222,7 @@ async function runDpiMatrixCheck(browser, scale, viewport) {
     await page.waitForSelector('.re-matches-toggle:not([hidden])');
     await page.click('.re-matches-toggle');
     await page.waitForSelector('.re-matches-panel:not([hidden])');
-    await page.waitForTimeout(260);
+    await page.waitForFunction(() => getComputedStyle(document.querySelector('.re-matches-panel')).overflowY === 'auto', { timeout: 2000 });
     await assertNestedChain(page, {
       label: 'RuleEditor .re-matches-panel -> #mainArea',
       inner: '.re-matches-panel',

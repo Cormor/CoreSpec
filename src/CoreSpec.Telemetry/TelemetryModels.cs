@@ -207,7 +207,8 @@ public sealed record NetworkConnectionEntry(
     string Domain,      // "LOOPBACK", "LAN", "WAN", "LISTEN"
     double DownBytesSec = 0,
     double UpBytesSec = 0,
-    [property: JsonConverter(typeof(Int64StringJsonConverter))] long CreateTime = 0);
+    [property: JsonConverter(typeof(Int64StringJsonConverter))] long CreateTime = 0,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? IconKey = null);
 
 public sealed record NetworkRatePoint(long T, double? DownBytesSec, double? UpBytesSec, bool BreakBefore = false);
 
@@ -300,7 +301,8 @@ public sealed record GpuProcessEntry(
     double? SharedMb,
     string? RiskLevel = null,
     bool? IsCritical = null,
-    bool? IsSelfOrOwned = null);
+    bool? IsSelfOrOwned = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? IconKey = null);
 
 public sealed record GpuTelemetry(
     bool Enabled,
@@ -354,7 +356,9 @@ public sealed record ProcessEntry(
     string RowState = "normal", // "normal" | "grace_leaving" | "grace_exited" | "pinned_hold"
     [property: JsonConverter(typeof(UInt64StringJsonConverter))] ulong AffinityMask = 0,
     double SparkPeak = 0,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool RatesPending = false);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool RatesPending = false,
+    uint SessionId = 0,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? IconKey = null);
 
 public sealed record TailSummary(
     int ProcessCount,
@@ -532,7 +536,9 @@ public sealed record TelemetrySnapshot(
     double? ResponsivenessP95Ms = null,
     GovernanceSummarySnapshot? Governance = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool DetailsOmitted = false,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SelectionEnd? SelectionEnd = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SelectionEnd? SelectionEnd = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? SelectedLiveAlive = null,
+    uint SelfSessionId = 0);
 
 public sealed record FastTelemetrySnapshot(
     long FrameSeq,
@@ -583,7 +589,9 @@ public sealed record ProcessDetailInfo(
     bool GpuPriorityReadOnly = true,
     string ReadReason = "unverified",
     IReadOnlyDictionary<string, string>? ReadFailures = null,
-    bool? IsSelfOrOwned = null, bool? IsWindowsProtected = null)
+    bool? IsSelfOrOwned = null, bool? IsWindowsProtected = null,
+    uint? SessionId = null, bool? IsCrossScopeCandidate = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? IconKey = null)
 {
     // No match in the process snapshot means unknown ownership, not an L0
     // application. This gate never grants the right to change a GPU class.
@@ -608,7 +616,8 @@ public sealed record TelemetryViewFilterSnapshot(
     string NetSearch = "",
     string NetSortBy = "downBytesSec",
     bool NetSortDesc = true,
-    bool IncludeCpuHist = false);
+    bool IncludeCpuHist = false,
+    string? LocateKey = null);
 
 public sealed class TelemetryViewFilter
 {
@@ -628,6 +637,7 @@ public sealed class TelemetryViewFilter
     public string NetSortBy { get; set; } = "downBytesSec";
     public bool NetSortDesc { get; set; } = true;
     public bool IncludeCpuHist { get; set; }
+    public string? LocateKey { get; set; }
 
     public TelemetryViewFilterSnapshot ToSnapshot() => new(
         Category: Category ?? "all",
@@ -645,7 +655,8 @@ public sealed class TelemetryViewFilter
         NetSearch: NetSearch ?? "",
         NetSortBy: NetSortBy ?? "downBytesSec",
         NetSortDesc: NetSortDesc,
-        IncludeCpuHist: IncludeCpuHist);
+        IncludeCpuHist: IncludeCpuHist,
+        LocateKey: LocateKey);
 }
 
 public sealed record GovernanceInputSnapshot(

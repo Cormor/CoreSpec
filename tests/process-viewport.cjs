@@ -62,7 +62,7 @@ async function followRow(page) {
   await reached();
   const cols = () => page.evaluate(() => [...procColGroup.children].map(el => el.style.width));
   const narrow = await cols();
-  await press('6');
+  await press('7');
   await page.waitForSelector('#view-about.active');
   await view(1440,900);
   await page.evaluate(() => app.tables.process.applyColWidths());

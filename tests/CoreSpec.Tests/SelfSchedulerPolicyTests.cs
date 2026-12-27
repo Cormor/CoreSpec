@@ -297,22 +297,18 @@ public sealed class SelfSchedulerPolicyTests
                     Assert.True(Kernel32Api.GetProcessAffinityMask(self, out nuint afterReset, out _));
                     Assert.Equal((ulong)sysMask, (ulong)afterReset);
 
-                    // 8. ApplySoftPreferenceToHandle (preferECores=true) unlocks inherited E-core hard mask to sysMask
-                    //    and reports EffectiveHardMask for cache sync...
-                    Assert.True(Kernel32Api.SetProcessAffinityMask(self, (nuint)expectedEMask));
-                    var softUnlock = SelfSchedulerPolicy.ApplySoftPreferenceToHandle(self, plan, preferECores: true);
-                    Assert.Equal(SelfSchedulerPolicy.AffinityApplyStatus.Applied, softUnlock.Status);
-                    Assert.Equal((ulong)sysMask, softUnlock.EffectiveHardMask);
-                    Assert.True(Kernel32Api.GetProcessAffinityMask(self, out nuint afterSoftUnlock, out _));
-                    Assert.Equal((ulong)sysMask, (ulong)afterSoftUnlock);
+                    // 8. Child/WebView2 handle pinning via ApplyAffinityToHandle (preferECores=true) locks to E-core hard mask
+                    //    even if the process currently holds full sysMask (and returns EffectiveHardMask for cache sync).
+                    var pinFromFull = SelfSchedulerPolicy.ApplyAffinityToHandle(self, plan, pinToECores: true);
+                    Assert.Equal(SelfSchedulerPolicy.AffinityApplyStatus.Applied, pinFromFull.Status);
+                    Assert.Equal(expectedEMask, pinFromFull.EffectiveHardMask);
+                    Assert.True(Kernel32Api.GetProcessAffinityMask(self, out nuint afterPinFromFull, out _));
+                    Assert.Equal(expectedEMask, (ulong)afterPinFromFull);
 
-                    // 9. ...and preserves a custom external affinity mask even when preferECores=true.
-                    Assert.True(Kernel32Api.SetProcessAffinityMask(self, (nuint)singleBit));
-                    var softPreserveCustom = SelfSchedulerPolicy.ApplySoftPreferenceToHandle(self, plan, preferECores: true);
-                    Assert.True(softPreserveCustom.IsTerminal);
-                    Assert.Equal(0UL, softPreserveCustom.EffectiveHardMask);
-                    Assert.True(Kernel32Api.GetProcessAffinityMask(self, out nuint afterSoftCustom, out _));
-                    Assert.Equal(singleBit, (ulong)afterSoftCustom);
+                    // 9. Re-applying when already pinned to E-cores is a terminal no-op that still reports EffectiveHardMask.
+                    var pinAlreadyLocked = SelfSchedulerPolicy.ApplyAffinityToHandle(self, plan, pinToECores: true);
+                    Assert.Equal(SelfSchedulerPolicy.AffinityApplyStatus.NoOpTerminal, pinAlreadyLocked.Status);
+                    Assert.Equal(expectedEMask, pinAlreadyLocked.EffectiveHardMask);
                 }
             }
         }
@@ -378,7 +374,7 @@ public sealed class SelfSchedulerPolicyTests
     }
 
     [Fact]
-    public void BuildAffinityPlan_RespectsCpuSetParkedAndRealTimeFlags_WithSafeFallback()
+    public void BuildAffinityPlan_RetainsTransientlyParkedECores_ExcludesOnlyStaticRealTime()
     {
         static byte[] MakeCpuSetRecords(params (uint Id, byte EffClass, byte Flags)[] rows)
         {
@@ -398,47 +394,104 @@ public sealed class SelfSchedulerPolicyTests
             return buf;
         }
 
+        // CS-01: 2P + 6E where 4 E-cores are dynamically Parked (0x01) at idle boot and 1 E-core is static RealTime (0x08).
+        // Parked cores MUST remain in the affinity plan (5 usable E-cores >= 4 -> HardAffinity);
+        // only static RealTime (id=205) is excluded.
         var plan8 = ProcessorGroupPlan.FromCounts(new[] { 8 }, 8);
-        var partialFlagged = CpuTopologyDetector.Build(
-            "PartialFlagged",
+        var idleBoot = CpuTopologyDetector.Build(
+            "IdleBootParked",
             plan8,
             MakeCpuSetRecords(
                 (100, 1, 0x00),
                 (101, 1, 0x00),
-                (200, 0, 0x01), // Parked
-                (201, 0, 0x08), // RealTime
-                (202, 0, 0x00),
-                (203, 0, 0x00),
-                (204, 0, 0x00),
-                (205, 0, 0x00)),
+                (200, 0, 0x01), // Dynamically Parked
+                (201, 0, 0x01), // Dynamically Parked
+                (202, 0, 0x01), // Dynamically Parked
+                (203, 0, 0x01), // Dynamically Parked
+                (204, 0, 0x00), // Active E
+                (205, 0, 0x08)), // Static RealTime
             Array.Empty<PROCESSOR_POWER_INFORMATION>(),
             8);
-        var flaggedIds = CpuTopologyDetector.GetUnavailableAffinityCpuSetIds(partialFlagged);
-        Assert.Equal(new uint[] { 200, 201 }, flaggedIds.OrderBy(x => x));
-        Assert.True(partialFlagged.AffinityFilterSupported);
+        var excludedIds = CpuTopologyDetector.GetUnavailableAffinityCpuSetIds(idleBoot);
+        Assert.Equal(new uint[] { 205 }, excludedIds.OrderBy(x => x));
+        Assert.True(idleBoot.AffinityFilterSupported);
 
-        var partialPlan = SelfSchedulerPolicy.BuildAffinityPlan(partialFlagged);
-        Assert.Equal(SelfSchedulerPolicy.SelfAffinityMode.HardAffinity, partialPlan.Mode);
-        Assert.Equal(new uint[] { 202, 203, 204, 205 }, partialPlan.CpuSetIds);
-        Assert.Equal(0b11110000UL, partialPlan.HardMask);
+        var affPlan = SelfSchedulerPolicy.BuildAffinityPlan(idleBoot);
+        Assert.Equal(SelfSchedulerPolicy.SelfAffinityMode.HardAffinity, affPlan.Mode);
+        Assert.Equal(new uint[] { 200, 201, 202, 203, 204 }, affPlan.CpuSetIds);
+        Assert.Equal(0b0111_1100UL, affPlan.HardMask);
 
-        // If ALL E-cores are flagged Parked/RealTime, retain all E-cores safely (never empty set).
+        // If ALL E-cores are statically flagged RealTime, retain all E-cores safely (never empty set).
         var plan6 = ProcessorGroupPlan.FromCounts(new[] { 6 }, 6);
-        var allFlagged = CpuTopologyDetector.Build(
-            "AllFlagged",
+        var allRealTime = CpuTopologyDetector.Build(
+            "AllRealTime",
             plan6,
             MakeCpuSetRecords(
                 (100, 1, 0x00),
                 (101, 1, 0x00),
-                (200, 0, 0x01),
-                (201, 0, 0x01),
+                (200, 0, 0x08),
+                (201, 0, 0x08),
                 (202, 0, 0x08),
                 (203, 0, 0x08)),
             Array.Empty<PROCESSOR_POWER_INFORMATION>(),
             6);
-        var fallbackPlan = SelfSchedulerPolicy.BuildAffinityPlan(allFlagged);
+        var fallbackPlan = SelfSchedulerPolicy.BuildAffinityPlan(allRealTime);
         Assert.Equal(SelfSchedulerPolicy.SelfAffinityMode.HardAffinity, fallbackPlan.Mode);
         Assert.Equal(new uint[] { 200, 201, 202, 203 }, fallbackPlan.CpuSetIds);
+    }
+
+    [Fact]
+    public void SetPreferEfficiencyCores_WhilePaused_RefreshesWebViewTreeAndCancelsPriorDelay()
+    {
+        using var engine = new SystemTelemetryEngine();
+        using var policy = new SelfSchedulerPolicy(HybridTopology, preferEfficiencyCores: true);
+        var dispatches = new List<(uint Pid, long Epoch, CancellationToken Token)>();
+        policy.WebViewTreeDispatcherForTest = (pid, epoch, ct) => dispatches.Add((pid, epoch, ct));
+        policy.AttachEngine(engine);
+
+        engine.SetPaused(true);
+        engine.SetOwnedWebViewBrowserPid(9876);
+        Assert.Single(dispatches);
+        Assert.Equal(9876u, dispatches[0].Pid);
+        Assert.False(dispatches[0].Token.IsCancellationRequested);
+
+        // Toggling preference while paused MUST dispatch a fresh WebView2 tree pass and cancel the prior pass token.
+        policy.SetPreferEfficiencyCores(false);
+        Assert.Equal(2, dispatches.Count);
+        Assert.Equal(9876u, dispatches[1].Pid);
+        Assert.True(dispatches[1].Epoch > dispatches[0].Epoch);
+        Assert.True(dispatches[0].Token.IsCancellationRequested);
+        Assert.False(dispatches[1].Token.IsCancellationRequested);
+
+        // Dispose cancels the active WebView2 pass token immediately (releasing 2 MiB snapshot buffer).
+        policy.Dispose();
+        Assert.True(dispatches[1].Token.IsCancellationRequested);
+    }
+
+    [Fact]
+    public void PruneOwnedEntries_StaleScanBeforeChildRecorded_DoesNotEvictNewChild()
+    {
+        using var policy = new SelfSchedulerPolicy(HybridTopology, preferEfficiencyCores: true);
+        long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+        long tRecorded = t0 + 1000;
+        var applied = new SelfSchedulerPolicy.AffinityApplyOutcome(
+            SelfSchedulerPolicy.AffinityApplyStatus.Applied,
+            EffectiveHardMask: 0b111111UL);
+        var failed = new SelfSchedulerPolicy.AffinityApplyOutcome(
+            SelfSchedulerPolicy.AffinityApplyStatus.Failed);
+
+        Assert.True(policy.RecordChildOutcomeForTest(7001, 555001, isNvmlWorker: false, applied, recordedAtTicks: tRecorded));
+        Assert.False(policy.RecordChildOutcomeForTest(7002, 555002, isNvmlWorker: false, failed, recordedAtTicks: tRecorded));
+
+        // Older scan started before children were recorded (t0 < tRecorded) must NOT evict them.
+        policy.PruneOwnedEntriesForTest(Array.Empty<ProcessEntry>(), scanStartTicks: t0);
+        Assert.True(policy.IsChildAppliedForTest(7001, 555001));
+        Assert.Equal(1, policy.GetChildFailureCountForTest(7002, 555002));
+
+        // Newer scan started after children were recorded (tRecorded + 1) evicts exited children.
+        policy.PruneOwnedEntriesForTest(Array.Empty<ProcessEntry>(), scanStartTicks: tRecorded + 1);
+        Assert.False(policy.IsChildAppliedForTest(7001, 555001));
+        Assert.Equal(0, policy.GetChildFailureCountForTest(7002, 555002));
     }
 
     [Fact]
@@ -494,5 +547,34 @@ public sealed class SelfSchedulerPolicyTests
         Assert.Equal(87, errQuote);
         Assert.False(ProcessController.StartExplorerWithFullAffinity("C:\\Bad\nPath", true, out int errCtrl));
         Assert.Equal(87, errCtrl);
+    }
+
+    [Fact]
+    public void LogPlanSummary_ReportsUnifiedWebViewModeMatchingHostPlan()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"corespec-sched-planlog-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var logger = new BoundedLogger(tempDir);
+            using (var hybrid = new SelfSchedulerPolicy(BuildInterleavedArrowLakeTopology(), preferEfficiencyCores: true, logger))
+            {
+                using var engine = new SystemTelemetryEngine();
+                hybrid.AttachEngine(engine);
+            }
+            using (var uniform = new SelfSchedulerPolicy(UniformTopology, preferEfficiencyCores: true, logger))
+            {
+                uniform.ApplyInitialSelfPolicy();
+            }
+
+            string logText = string.Join("\n", Directory.GetFiles(tempDir).Select(File.ReadAllText));
+            Assert.Contains("hostMode=HardAffinity webViewMode=HardAffinity", logText);
+            Assert.Contains("hostMode=None webViewMode=Default", logText);
+            Assert.DoesNotContain("webViewMode=SoftCpuSets", logText);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
     }
 }

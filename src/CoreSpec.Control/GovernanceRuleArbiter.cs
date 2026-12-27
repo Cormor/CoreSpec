@@ -13,7 +13,7 @@ public sealed record ShadowedRuleHit(
     bool HollowShadow,
     bool HasOverlay);
 
-public sealed record ConflictSourceInfo(string RuleId, int Rank, string Pattern, string Kind);
+public sealed record ConflictSourceInfo(string RuleId, int Rank, string Pattern, string Kind, string Note = "");
 
 public sealed class ProcessArbitrationResult
 {
@@ -162,7 +162,7 @@ public static class GovernanceRuleArbiter
             var pr = (ProcessRule)hit.Compiled.Rule;
             if (pr.Disallowed || pr.MaxInstances > 0)
             {
-                conflict = new ConflictSourceInfo(pr.Id, hit.Compiled.Rank, GovernanceRuleMatcher.FormatPatternLabel(pr), "Rule");
+                conflict = new ConflictSourceInfo(pr.Id, hit.Compiled.Rank, GovernanceRuleMatcher.FormatPatternLabel(pr), "Rule", pr.Note ?? "");
                 break;
             }
         }
@@ -173,7 +173,7 @@ public static class GovernanceRuleArbiter
                 var wd = (WatchdogRule)hit.Compiled.Rule;
                 if (string.Equals(wd.Action, "terminate", StringComparison.OrdinalIgnoreCase))
                 {
-                    conflict = new ConflictSourceInfo(wd.Id, hit.Compiled.Rank, GovernanceRuleMatcher.FormatPatternLabel(wd), "Watchdog");
+                    conflict = new ConflictSourceInfo(wd.Id, hit.Compiled.Rank, GovernanceRuleMatcher.FormatPatternLabel(wd), "Watchdog", wd.Note ?? "");
                     break;
                 }
             }

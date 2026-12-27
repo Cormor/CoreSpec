@@ -144,7 +144,7 @@ async function exerciseStream(page) {
     const current = await page.evaluate(() => badge());
     assert.equal(current.mode,mode);
     assert.ok(current.hit && current.running <= 1,JSON.stringify(current));
-    assert.match(current.text,{live:/实时/,paused:/已暂停/,replay:/回放/}[mode]);
+    assert.match(current.text,{live:/实时/,paused:/已暂停/,replay:/已定格|回放/}[mode]);
     assert.equal(current.count,count,JSON.stringify(current));
     return current.text;
   };

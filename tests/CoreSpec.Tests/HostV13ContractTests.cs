@@ -862,11 +862,11 @@ public sealed partial class HostV13ContractTests
         await Task.Delay(250);
         fx.Engine.SampleOnce(forceProcessScan: true);
 
-        // 1. ui.ready returns appVersion 2.7.2 and MinimizeToTrayOnClose=true
+        // 1. ui.ready returns appVersion 2.8.0 and MinimizeToTrayOnClose=true
         var readyReply = await fx.InvokeAsync("ui.ready");
         Assert.True(readyReply.GetProperty("ok").GetBoolean());
         var readyData = readyReply.GetProperty("data");
-        Assert.Equal("2.7.2", readyData.GetProperty("appVersion").GetString());
+        Assert.Equal("2.8.0", readyData.GetProperty("appVersion").GetString());
         Assert.Equal("NOT_INITIALIZED", (await fx.InvokeAsync("governance.getState")).GetProperty("errorCode").GetString());
         Assert.True(readyData.GetProperty("settings").GetProperty("minimizeToTrayOnClose").GetBoolean());
 
@@ -874,7 +874,16 @@ public sealed partial class HostV13ContractTests
         var hit = search.GetProperty("data")[0];
         Assert.Equal(target.RootPid, hit.GetProperty("pid").GetUInt32());
         Assert.Equal(target.RootCreateTime.ToString(CultureInfo.InvariantCulture), hit.GetProperty("createTime").GetString());
-        Assert.Equal(5, hit.EnumerateObject().Count());
+        int hitProps = hit.EnumerateObject().Count();
+        if (hit.TryGetProperty("iconKey", out var iconKeyProp))
+        {
+            Assert.Equal(6, hitProps);
+            Assert.Equal(16, iconKeyProp.GetString()?.Length);
+        }
+        else
+        {
+            Assert.Equal(5, hitProps);
+        }
         Assert.Equal(JsonValueKind.Number, hit.GetProperty("cpuPct").ValueKind);
         Assert.Equal(JsonValueKind.Number, hit.GetProperty("privateWsMb").ValueKind);
         var instances = await fx.InvokeAsync("process.search", new { query = hit.GetProperty("name").GetString(), exactName = true });
